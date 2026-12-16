@@ -1,19 +1,24 @@
-# CSS CRUD
+# Stateful CSS
 
-The aim of this repo is to do CRUD (create, read, update and delete data) in CSS. Depending on how you define CRUD,
-it may not be CRUD yet. But this is work towards it.
+CSS normally only styles a page. Here it runs programs. It keeps data, and each click works out the
+new data from the old. There's no JavaScript.
 
-**[Try the database](https://naelissegal.github.io/css-crud/database/library/library.xhtml)**,
-**[play chess](https://naelissegal.github.io/css-crud/chess/chess.html)** or
-**[program the computer](https://naelissegal.github.io/css-crud/computer/c12/index.xhtml)** in Chrome. The pages
-have no JavaScript. CSS does all the work.
+    old data + a click = new data
 
-## What works so far
+You write that rule in CSS, and the engine in this repo does the remembering, which CSS can't
+normally do. With that one idea you can build a database, a chess opponent, or a small computer that
+runs its own assembler. All three are here.
+
+**[Try the database](https://naelissegal.github.io/stateful-css/database/library/library.xhtml)**,
+**[play chess](https://naelissegal.github.io/stateful-css/chess/chess.html)** or
+**[program the computer](https://naelissegal.github.io/stateful-css/computer/c12/index.xhtml)** in Chrome.
+
+## What's here
 
 ### A database
 
-`database/` makes a database page from one file that describes its tables and fields. On the page,
-CSS:
+`database/` makes a database page from one file that describes its tables and fields. It can create,
+read, update and delete rows (CRUD), with [some limits](#limits-of-the-database). On the page, CSS:
 
 - **adds, changes and removes rows.** Each row gets a serial number that's never given out again.
 - **keeps the rules:** required fields, unique fields, a maximum for numbers and a maximum length
@@ -50,7 +55,7 @@ All of these need a recent version of Chrome (tested on Chrome 158). This code d
 Safari, although it can with different code that's less clean (not in this repo). You can also
 download this repo (Code > Download ZIP) and open the pages from it.
 
-## Why it isn't full CRUD yet
+## Limits of the database
 
 - **The space is fixed.** CSS can't make new HTML elements, so every row and every click has to be
   in the page from the start. When they're used up, the page is full.
@@ -65,7 +70,7 @@ every change that happened, in order, and work out the current data from that li
 works like this: the bank keeps the list of payments, and your balance is worked out from it.
 
 Here the list of changes is the page's clicks. Each click opens a `<details>` element, and it stays
-open. HTML only remembers which ones are open. CSS reads them in order and works out the data after
+open. (The computer ticks checkboxes instead.) HTML only remembers which ones are open. CSS reads them in order and works out the data after
 each one: which rows a table has, or where every chess piece is. CSS also decides which clicks count.
 A click that breaks a rule changes nothing. The list of clicks lasts as long as the page does, so a
 reload clears it.
@@ -118,9 +123,8 @@ chess positions and the computer's moves aren't stored in the page. CSS works th
 When you open a saved page, CSS works the data out again from the saved clicks.
 ## Using it for other things
 
-The engine doesn't know anything about chess. It can run other things that work like this:
-
-    old data + a click = new data
+The engine doesn't know anything about chess. It can run anything that fits the rule at the top: old
+data + a click = new data.
 
 The database in `database/` is one example, with the CSS written out from a list of tables. The
 stock list below shows the idea at its smallest. You choose:
@@ -223,3 +227,5 @@ without building again, but a full build will replace your changes. Add `--page-
 Inspired by Pascal Thormeier's
 [CSS as the backend](https://dev.to/thormeier/dont-try-this-at-home-css-as-the-backend-what-3oih).
 His CSS runs on a server, read by JavaScript. Here the browser runs the CSS, with no JavaScript.
+
+This repo used to be called CSS CRUD.

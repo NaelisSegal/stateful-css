@@ -4,7 +4,7 @@ A database where CSS does the work. You describe tables and fields in one file, 
 makes a page. On that page, CSS adds, changes and removes rows, checks every rule, and refuses
 clicks that break one. There is no JavaScript in the page.
 
-**[Try the library example](https://naelissegal.github.io/css-crud/database/library/library.xhtml)**
+**[Try the library example](https://naelissegal.github.io/stateful-css/database/library/library.xhtml)**
 in Chrome, or open `database/library/library.xhtml`. It has two tables, authors and books, and
 each book refers to its author.
 
