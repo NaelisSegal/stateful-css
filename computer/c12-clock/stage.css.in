@@ -14,7 +14,7 @@
 --raS:if(style(--oS:3) or style(--oS:5) or style(--oS:11) or style(--oS:12) or style(--oS:2):[reg a];else:0);
 --rbS:if(style(--oS:-1) or style(--oS:1) or style(--oS:3) or style(--oS:11) or style(--oS:12) or style(--oS:13) or style(--oS:14) or style(--oS:15):0;else:[reg b]);
 --rcS:if(style(--oS:0) or style(--oS:6) or style(--oS:7) or style(--oS:8) or style(--oS:9) or style(--oS:10):[reg c];else:0);
---atS:if(style(--oS:4) or style(--oS:5):mod(var(--rbS) + var(--cS),4096);else:-1);
+--atS:if(style(--oS:4) or style(--oS:5):mod(var(--rbS) + var(--cS),%WORDS%);else:-1);
 
 /* Where the result goes: --eS is a memory address, --tS a register, -1 is neither. */
 --eS:if(style(--oS:5):var(--atS);else:-1);
@@ -31,11 +31,11 @@
  style(--oS:3):mod(var(--raS) + mod(mod(var(--wS),256) + 128,256) - 128,65536);
  style(--oS:1):mod(var(--wS),256);
  style(--oS:6):mod(var(--rbS) + var(--rcS),65536);
- style(--oS:0):if(style(--aS:11):mod(var(--ipP) + 1,4096);style(--rbS:-1) or style(--rcS:-1):0;
+ style(--oS:0):if(style(--aS:11):mod(var(--ipP) + 1,%WORDS%);style(--rbS:-1) or style(--rcS:-1):0;
   else:--misc(var(--aS),var(--rbS),var(--rcS)));
  style(--oS:5):var(--raS);
  style(--oS:7):mod(var(--rbS) - var(--rcS),65536);
- style(--oS:14):mod(var(--ipP) + 1,4096);
+ style(--oS:14):mod(var(--ipP) + 1,%WORDS%);
  style(--oS:15):mod(var(--wS),4096);
  style(--oS:8):mod(var(--rbS) * var(--rcS),65536);
  style(--oS:2):calc(256 * mod(var(--wS),256) + mod(var(--raS),256));
@@ -53,9 +53,9 @@
 --yS:if(style(--wS:1):1;style(--wS:2):2;else:var(--yP));
 --kS:calc(var(--kP) + min(1,1 + var(--oS)));
 --ipS:if(style(--oS:-1):var(--ipP);
- style(--oS:12):mod(var(--ipP) + 1 + min(1,var(--raS)) * (mod(mod(var(--wS),256) + 128,256) - 128),4096);
- style(--oS:11):mod(var(--ipP) + 1 + (1 - min(1,var(--raS))) * (mod(mod(var(--wS),256) + 128,256) - 128),4096);
+ style(--oS:12):mod(var(--ipP) + 1 + min(1,var(--raS)) * (mod(mod(var(--wS),256) + 128,256) - 128),%WORDS%);
+ style(--oS:11):mod(var(--ipP) + 1 + (1 - min(1,var(--raS))) * (mod(mod(var(--wS),256) + 128,256) - 128),%WORDS%);
  style(--oS:13) or style(--oS:14):mod(var(--wS),4096);
- style(--wS:3):mod([link],4096);
- style(--oS:0) and (style(--aS:10) or style(--aS:11)):mod(var(--rbS),4096);
- else:mod(var(--ipP) + 1,4096));
+ style(--wS:3):[link];
+ style(--oS:0) and (style(--aS:10) or style(--aS:11)):var(--rbS);
+ else:mod(var(--ipP) + 1,%WORDS%));

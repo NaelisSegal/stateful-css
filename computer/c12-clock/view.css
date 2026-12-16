@@ -18,7 +18,7 @@ section{background:var(--panel);flex:1 1 340px;box-sizing:border-box;min-width:0
 .rewind{anchor-name:--rewind}
 .keypad,.row{display:grid;gap:5px;margin-top:8px}
 .keypad{grid-template-columns:repeat(9,1fr);margin-top:14px}
-.row{grid-template-columns:repeat(2,1fr)}
+.browse{grid-template-columns:repeat(4,1fr)}
 .left .row{grid-template-columns:1fr 1fr 2fr 2fr 1fr 1.8fr}
 .controls{grid-template-columns:1.25fr 1fr 1fr 1fr}
 .app b{font:14px var(--font);background:#304045;border-radius:4px;height:36px;display:grid;place-items:center}
@@ -32,7 +32,7 @@ pre{background:var(--panel);padding:16px}
 @supports not (color:if(else:red)){.unsupported{display:block}.columns{display:none}}
 
 @counter-style word{system:numeric;symbols:"0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "A" "B" "C" "D" "E" "F";pad:4 "0"}
-@counter-style loc{system:extends word;pad:3 "0"}
+@counter-style loc{system:extends word;pad:4 "0"}
 
 /* ---- what the machine shows, laid over the empty slots of the panel ---- */
 .show{position:absolute;top:anchor(top);left:anchor(left);width:anchor-size(width);height:anchor-size(height);
@@ -53,7 +53,7 @@ pre{background:var(--panel);padding:16px}
 .size::before{content:counter(length) " chars"}
 .left-over{position-anchor:--free;counter-reset:free calc(%TURNS% - var(--at))}
 .left-over::before{content:counter(free) " clicks left"}
-.value{position-anchor:--output;color:#ffd895;font-size:17px;counter-reset:out var(--m4095)}
+.value{position-anchor:--output;color:#ffd895;font-size:17px;counter-reset:out --ram(4095)}
 .value::before{content:counter(out,word) "  /  " counter(out)}
 .status,.stats{position-anchor:--message;padding:10px 12px;font:14px/24px var(--font)}
 .status{color:var(--accent);counter-reset:line var(--r14)}
@@ -71,4 +71,4 @@ pre{background:var(--panel);padding:16px}
  else:"Paused");}
 .stats{padding-top:36px;color:var(--dim);counter-reset:pc var(--pc) low var(--cyc) total calc(65536 * var(--mega) + var(--cyc))}
 .stats::before{content:"PC " counter(pc,loc) "    Instructions " counter(total)}
-@media(max-width:820px){.regs,.mem{font-size:12px}section{padding-inline:12px}.app{max-width:440px}header span{font-size:10px}}
+@media(max-width:820px){.regs,.mem{font-size:12px}section{padding-inline:12px}.browse b{font-size:12px}.app{max-width:440px}header span{font-size:10px}}

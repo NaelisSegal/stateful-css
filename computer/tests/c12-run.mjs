@@ -10,50 +10,18 @@
 // so timings from there say little about what a person at the page gets.
 import {execFileSync} from 'node:child_process';
 import path from 'node:path';
+import {tab} from './tab.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
-const cdp = 'http://127.0.0.1:9222';
-
-async function tab(url) {
-  const t = await (await fetch(cdp + '/json/new?about:blank', {method: 'PUT'})).json();
-  const ws = new WebSocket(t.webSocketDebuggerUrl);
-  await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
-  let id = 0;
-  const wait = new Map(), subs = new Set();
-  ws.onmessage = e => {
-    const m = JSON.parse(e.data);
-    if (m.id && wait.has(m.id)) {
-      const [ok, no] = wait.get(m.id);
-      wait.delete(m.id);
-      m.error ? no(Error(JSON.stringify(m.error))) : ok(m.result);
-    } else for (const f of subs) f(m);
-  };
-  const send = (method, params = {}) => new Promise((ok, no) => {
-    wait.set(++id, [ok, no]);
-    ws.send(JSON.stringify({id, method, params}));
-  });
-  await send('Page.enable');
-  const loaded = new Promise(ok => subs.add(m => m.method === 'Page.loadEventFired' && ok()));
-  await send('Page.navigate', {url});
-  await loaded;
-  return {
-    async run(fn) {
-      const r = await send('Runtime.evaluate', {expression: `(${fn})()`, returnByValue: true, awaitPromise: true});
-      if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
-      return r.result.value;
-    },
-    async close() { await fetch(cdp + '/json/close/' + t.id); ws.close(); },
-  };
-}
-
 const suites = process.argv.slice(2);
 if (!suites.length) suites.push('demo');
 let failed = 0;
 for (const suite of suites) {
   const fn = execFileSync('node', [path.join(import.meta.dirname, 'c12-browser.mjs'), suite], {cwd: root, maxBuffer: 1e8}).toString();
-  const t = await tab('file://' + path.join(root, 'c12/index.xhtml'));
+  const t = await tab();
   try {
-    console.log(JSON.stringify(await t.run(fn)));
+    await t.goto('file://' + path.join(root, 'c12/index.xhtml'));
+    console.log(JSON.stringify(await t.evaluate(`(${fn})()`)));
   } catch (e) {
     failed++;
     console.log(suite, 'FAILED', String(e.message || e).slice(0, 400));

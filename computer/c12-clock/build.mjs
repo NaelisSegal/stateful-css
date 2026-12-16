@@ -6,6 +6,7 @@
 // and writes the rules for each bus value, memory word and key. It never runs a program.
 import fs from 'node:fs';
 import path from 'node:path';
+import { memory } from './memory.mjs';
 import * as M from './machine.mjs';
 const { STAGES: N, BLOCK, STORES, LINE, LINES, WORDS, TURNS, PAGE, TAKE, PORT, SOURCE, SOURCE_MAX, SHOWN, state, stores, labels, chars, demo, firmware } = M;
 
@@ -61,27 +62,7 @@ for (const n of 'before near i rel k is and'.split(' ')) prop(n, true);
 for (const n of 'pvk fresh same undo do go'.split(' ')) prop(n, true);
 prop('count');
 
-// memory: a line's animation runs in the step after a write to it
-for (let g = 0; g < LINES / 16; g++) {
-  prop('hit' + g);
-  add(`.ram{--hit${g}:if(style(--up:0):1;${rep(STORES, i => `style(--group${i}:${g})`, ' or ')}:1;else:0)}`);
-}
-for (let i = 0; i < STORES; i++) { prop('group' + i); add(`.ram{--group${i}:round(down,(var(--l${i}) + 15) / 16 - 1)}`); }
-add(`.ram{${rep(LINES, n => `--p${n}:if(style(--hit${n >> 4}:0):var(--hold);style(--up:0) or ${rep(STORES, i => `style(--l${i}:${n + 1})`, ' or ')}:var(--load);else:var(--hold));`, '\n')}}`);
-// A line written in two steps running would keep its first value: Chrome reads a running
-// animation again only when something about it changes, so its duration changes every step.
-add(`.ram{--hold:1ms infinite paused;--load:if(style(--beat:0):2ms infinite;else:3ms infinite);animation:${rep(LINES, n => `line${n} var(--p${n})`, ',')}}`);
-// the step after that, the line is paused, and Chrome reads its value once more: it finds
-// the same words in the older half of the log
-for (let n = 0; n < LINES; n++) add(`@keyframes line${n}{0%,100%{${rep(LINE, w =>
-  `--m${n * LINE + w}:if(style(--up:0):var(--boot${n * LINE + w},0);${['', 'o'].map(p => rep(STORES, i => `style(--${p}l${i}:${n + 1}):var(--${p}d${i}_${w});`)).join('')}else:var(--boot${n * LINE + w},0));`)}}}`);
-
-// reading a word: one hex digit of the address at a time
-for (let h = 0; h < 16; h++) for (let m = 0; m < 16; m++)
-  fn(`ram${h}-${m}`, ['l'], `if(${rep(15, l => `style(--l:${l}):var(--m${h * 256 + m * 16 + l});`)}else:var(--m${h * 256 + m * 16 + 15}))`);
-for (let h = 0; h < 16; h++) fn(`ram${h}`, ['m', 'l'], `if(${rep(15, m => `style(--m:${m}):--ram${h}-${m}(var(--l));`)}else:--ram${h}-15(var(--l)))`);
-fn('ram', ['at'], `--digits(round(down,var(--at) / 256),mod(round(down,var(--at) / 16),16),mod(var(--at),16))`);
-fn('digits', ['h', 'm', 'l'], `if(${rep(15, h => `style(--h:${h}):--ram${h}(var(--m),var(--l));`)}else:--ram15(var(--m),var(--l)))`);
+memory({ add, prop, fn, rep });
 fn('and', ['l', 'h'], `calc(${rep(16, i => `${2 ** i} * mod(round(down,var(--l) / ${2 ** i}),2) * mod(round(down,var(--h) / ${2 ** i}),2)`, ' + ')})`);
 add(read('alu.css.in'));
 
@@ -120,10 +101,10 @@ for (let j = 1; j <= TAKE; j++) {
   const p = j - 1;
   for (const n of ['key', 'typed', 'letter', 'len', 'window', 'edit']) prop(n + j);
   add(`.cpu{--key${j}:if(${j === 1 ? 'style(--do:99):0;else:var(--do)' : `style(--key${p} < 3) or style(--up:0) or style(--undo:1) or style(--st:0):0;style(--turn${j}:0):0;style(--new${j} < 3):0;else:var(--new${j})`});
---typed${j}:if(style(--key${j} < 8) or style(--len${p}:${SOURCE_MAX}):0;else:1);
+--typed${j}:if(style(--key${j} < 8) or style(--key${j} >= ${8 + chars.length}) or style(--len${p}:${SOURCE_MAX}):0;else:1);
 --letter${j}:if(style(--typed${j}:0):0;${Array.from(chars, (c, i) => `style(--key${j}:${i + 8}):${c.charCodeAt(0)};`).join('')}else:0);
 --len${j}:if(style(--typed${j}:1):calc(var(--len${p}) + 1);style(--key${j}:4):0;style(--key${j}:5):max(0,var(--len${p}) - 1);else:var(--len${p}));
---window${j}:if(style(--key${j}:6):mod(var(--window${p}) - 1,256);style(--key${j}:7):mod(var(--window${p}) + 1,256);else:var(--window${p}));
+--window${j}:mod(var(--window${p}) + if(style(--key${j}:6):-1;style(--key${j}:7):1;style(--key${j}:48):-256;style(--key${j}:49):256;else:0),${WORDS / 16});
 --edit${j}:if(style(--typed${j}:1) or style(--key${j}:3) or style(--key${j}:4) or style(--key${j}:5):1;else:var(--edit${p}))}`);
   if (j === 1) continue;
   prop('new' + j); prop('turn' + j);
@@ -134,15 +115,16 @@ add(`.cpu{--edit:if(style(--do:99):1;else:var(--edit${TAKE}));
 --lk-new:if(style(--do:99):0;${down(TAKE, 1, j => `style(--key${j} > 0):var(--key${j});`)}else:var(--lk));
 --len-new:if(style(--do:99):var(--init-len);else:var(--len${TAKE}));--window-new:if(style(--do:99):var(--init-window);else:var(--window${TAKE}))}`);
 for (let i = 0; i < STORES; i++) {
-  prop(`sa${i}`); prop(`sv${i}`);
+  prop(`sa${i}`); prop(`sv${i}`); prop(`line${i}`);
   add(`.cpu{--sa${i}:if(${i < TAKE ? `style(--typed${i + 1}:1):calc(${SOURCE} + var(--len${i}));` : ''}style(--go:1):var(--a${E}_${i});else:-1);--sv${i}:if(${i < TAKE ? `style(--typed${i + 1}:1):var(--letter${i + 1});` : ''}style(--go:1):var(--v${E}_${i});else:0);
---l${i}-new:if(style(--sa${i}:-1):0;else:calc(round(down,var(--sa${i}) / ${LINE}) + 1));--ol${i}-new:var(--l${i})}`);
+--line${i}:if(style(--sa${i}:-1):0;else:calc(round(down,var(--sa${i}) / ${LINE}) + 1));--ol${i}-new:var(--l${i});
+--l${i}-new:if(style(--line${i}:0):0;${rep(i, j => `style(--line${j}:var(--line${i})):0;`)}else:var(--line${i}))}`);
 }
-// each store hands over its whole line: the newest store to each word, or the word as it was
+// Only the first slot for a line puts it on the bus. Merge all its stores newest first.
 for (let i = 0; i < STORES; i++) for (let w = 0; w < LINE; w++) {
   const at = `calc((var(--l${i}-new) - 1) * ${LINE} + ${w})`;
   prop(`word${i}_${w}`);
-  add(`.cpu{--word${i}_${w}:if(style(--l${i}-new:0):-1;else:${at});--d${i}_${w}-new:if(style(--word${i}_${w}:-1):0;${down(STORES - 1, 0, j => `style(--sa${j}:var(--word${i}_${w})):var(--sv${j});`)}else:--ram(var(--word${i}_${w})));--od${i}_${w}-new:var(--d${i}_${w})}`);
+  add(`.cpu{--word${i}_${w}:if(style(--l${i}-new:0):-1;else:${at});--d${i}_${w}-new:if(style(--word${i}_${w}:-1) or style(--word${i}_${w} >= ${WORDS}):0;${down(STORES - 1, 0, j => `style(--sa${j}:var(--word${i}_${w})):var(--sv${j});`)}else:--ram(var(--word${i}_${w})));--od${i}_${w}-new:var(--d${i}_${w})}`);
 }
 
 // keys
