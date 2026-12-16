@@ -22,6 +22,15 @@ One useful test is to give tokens and instructions a shared `width` method.
 The lexer can count source characters and the emitter can count machine words.
 Use these features in the compiler itself where they help.
 
+These are the minimum for the compiler to be written in its own language, not
+the limit. After it compiles itself, add as much of Rust as will fit, using the
+compiler to build each new version of itself:
+
+* Generics, with traits as bounds.
+* Ownership and moves, then a borrow checker that rejects programs rustc
+  rejects for the same reason. Start with borrows inside one function.
+* Whatever the compiler's own source would be better for having.
+
 ## What counts as proof
 
 1. Document how the initial compiler A was built. An external seed is fine.

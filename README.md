@@ -57,17 +57,21 @@ download this repo (Code > Download ZIP) and open the pages from it.
 
 ## The goal: a Rust compiler that compiles itself, in CSS
 
-The long-term goal is a compiler for a small part of Rust that runs on the CSS computer. It would be
-written in the same small part of Rust that it compiles, so it could compile its own source code
-into a working copy of itself. That's called self-hosting.
+The long-term goal is a Rust compiler that runs on the CSS computer. It would be written in the same
+Rust that it compiles, so it could compile its own source code into a working copy of itself. That's
+called self-hosting. Its source would be real Rust, so the normal Rust compiler can check it.
 
-It's a small part of Rust, but it should have some of what makes Rust feel like Rust:
+**The minimum** is enough Rust for the compiler to be written in, including what makes it feel like
+Rust and not just C with different spelling:
 
 - **real enums**, which can carry data
 - **`match`**, which refuses to compile if you miss a case
-- **a simple trait system**
+- **traits**, at least simple ones
 
-The compiler's source would be real Rust too, so the normal Rust compiler can check it.
+**After that, as much of Rust as will fit.** The big ones are generics, and ownership with a borrow
+checker: the part of Rust that catches memory mistakes before a program runs. Here that checking
+would be done by a processor made of CSS. Once the compiler can compile itself, each new feature can
+be written in Rust and compiled on the page.
 
 **None of the compiler exists yet.** This is the way there:
 
@@ -77,6 +81,7 @@ The compiler's source would be real Rust too, so the normal Rust compiler can ch
 4. More memory, and a way to run for much longer. The page can run at most 64,800 instructions now,
    and a compiler is likely to need far more.
 5. The Rust compiler, and then the compiler compiling itself.
+6. More of Rust: generics, ownership and borrow checking, and on from there.
 
 CSS can't save a file. So a small tool may copy the finished machine code from one page into the
 next. It only copies. All the compiling has to happen in CSS. [`GOAL.md`](computer/c12/GOAL.md) says
