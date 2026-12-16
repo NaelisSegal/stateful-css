@@ -1,0 +1,37 @@
+/* A stage consumes one word and emits at most one write. 4096..4111
+   address registers on the forwarding bus, -1 is no write. */
+--runS:calc(clamp(0,var(--budget) - P,1) * (1 - var(--pauseP)));
+--irS:if(style(--runS:1):--fetchP(var(--ipP));else:0);
+--opS:round(down,var(--irS) / 4096);
+--aS:mod(round(down,var(--irS) / 256),16);
+--bS:mod(round(down,var(--irS) / 16),16);
+--cS:mod(var(--irS),16);
+--byteS:mod(var(--irS),256);
+--raS:if(style(--runS:1):--regP(calc(4096 + var(--aS)));else:0);
+--rbS:if(style(--runS:1):--regP(calc(4096 + var(--bS)));else:0);
+--rcS:if(style(--runS:1):--regP(calc(4096 + var(--cS)));else:0);
+--addrS:mod(var(--rbS) + var(--cS),4096);
+--waS:if(style(--runS:0): -1;
+ style(--opS:5):var(--addrS);
+ style(--opS:14) or (style(--opS:0) and style(--aS:11)):4111;
+ style(--opS:15):4109;
+ style(--opS:0):if(style(--aS:0) or style(--aS:10) or style(--aS:13) or style(--aS:14) or style(--aS:15): -1;else:calc(4096 + var(--bS)));
+ style(--opS:11) or style(--opS:12) or style(--opS:13): -1;
+ else:calc(4096 + var(--aS)));
+--pageS:round(down,var(--waS) / %W%);
+--seqS:mod(var(--ipP) + 1,4096);
+--wvS:if(style(--waS:-1):0;
+ style(--opS:4):--loadP(var(--addrS));
+ style(--opS:14) or (style(--opS:0) and style(--aS:11)):var(--seqS);
+ style(--opS:15):mod(var(--irS),4096);
+ else:--aluS(var(--opS),var(--aS),var(--raS),var(--rbS),var(--rcS),var(--byteS)));
+--stopS:if(style(--irS:1):1;else:var(--stopP));
+--pauseS:if(style(--irS:1) or style(--irS:2):1;else:var(--pauseP));
+--ipS:if(style(--runS:0):var(--ipP);
+ style(--irS:3):mod(--linkP(4111),4096);
+ style(--opS:0) and (style(--aS:10) or style(--aS:11)):mod(var(--rbS),4096);
+ style(--opS:13) or style(--opS:14):mod(var(--irS),4096);
+ (style(--opS:11) and style(--raS:0)) or (style(--opS:12) and (not style(--raS:0))):
+ mod(var(--seqS) + mod(var(--byteS) + 128,256) - 128,4096);
+ else:var(--seqS));
+--countS:calc(var(--countP) + var(--runS));

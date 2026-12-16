@@ -1,0 +1,28 @@
+@function --aluS(--op <integer>,--x <integer>,--a <integer>,--b <integer>,--c <integer>,--imm <integer>) returns <integer>{
+ result:if(
+ style(--op:1):var(--imm);
+ style(--op:2):calc(256 * var(--imm) + mod(var(--a),256));
+ style(--op:3):mod(var(--a) + mod(var(--imm) + 128,256) - 128,65536);
+ style(--op:5):var(--a);
+ style(--op:6):mod(var(--b) + var(--c),65536);
+ style(--op:7):mod(var(--b) - var(--c),65536);
+ style(--op:8):mod(var(--b) * var(--c),65536);
+ style(--op:9) and (not style(--c:0)):round(down,var(--b) / var(--c));
+ style(--op:10) and (not style(--c:0)):mod(var(--b),var(--c));
+ style(--op:0):if(
+   style(--x:1):var(--c);
+   style(--x:2):clamp(0,var(--c) - var(--b),1);
+   style(--x:3):clamp(0,mod(var(--c) + 32768,65536) - mod(var(--b) + 32768,65536),1);
+   style(--x:4):--andS(var(--b),var(--c));
+   style(--x:5):calc(var(--b) + var(--c) - --andS(var(--b),var(--c)));
+   style(--x:6):calc(var(--b) + var(--c) - 2 * --andS(var(--b),var(--c)));
+   style(--x:7):mod(var(--b) * pow(2,mod(var(--c),16)),65536);
+   style(--x:8):round(down,var(--b) / pow(2,mod(var(--c),16)));
+   style(--x:9):calc(65535 - var(--c));
+   style(--x:12):calc(1 - min(1,abs(var(--b) - var(--c))));
+   else:0);
+ else:0);
+}
+@function --andS(--l <integer>,--h <integer>) returns <integer>{
+ result:calc(/* repeat-bit */ BIT * mod(round(down,var(--l) / BIT),2) * mod(round(down,var(--h) / BIT),2) /* end-bit */);
+}

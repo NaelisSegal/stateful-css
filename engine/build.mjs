@@ -37,8 +37,11 @@ export const FIELD_CAP = 1_000_000;
 // The same 6 digits limit the values themselves, not only how many there are.
 export const VALUE_MAX = 999_999;
 // Chrome's HTML parser stops nesting at 513 levels and moves deeper elements up, which breaks
-// the turns. XHTML pages have no such limit.
+// the turns. XHTML pages go much deeper (XML_DEPTH_MAX).
 export const DEPTH_MAX = 513;
+// Chrome's XML parser stops at 5,000 levels ("Excessive node nesting") and shows only what came
+// before, so an .xhtml page has a cap too (found 2026-12-14 on Chrome 158: a 263-turn C12 page).
+export const XML_DEPTH_MAX = 5000;
 
 export const ENGINE_FIELDS = [
   { name: 'live', max: 1, doc: 'every earlier turn was accepted' },
@@ -116,7 +119,10 @@ export function stateCss(game) {
 
   add('');
   add('/* ---- action decoding: which prepared input of this turn is open ---- */');
-  for (let k = 1; k <= A; k++) add(`.t:has(> .r > details:nth-of-type(${k})[open]) { --sel${k}: 1; }`);
+  for (let k = 1; k <= A; k++) {
+    const contact = game.checkboxes ? `input:nth-of-type(${k}):checked` : `details:nth-of-type(${k})[open]`;
+    add(`.t:has(> .r > ${contact}) { --sel${k}: 1; }`);
+  }
   const sels = Array.from({ length: A }, (_, i) => `var(--sel${i + 1})`);
   add(`.t { --nsel: calc(${sels.join(' + ')}); --act: calc(${sels.map((s, i) => `${i + 1} * ${s}`).join(' + ')}); }`);
 
@@ -136,6 +142,13 @@ export function stateCss(game) {
       commit.push(`--${wr}-${f.name}: clamp(${f.min ?? 0}, calc(var(--${f.name}) + var(--ok) * (var(--${f.name}-new) - var(--${f.name}))), ${f.max});`);
     }
     add(`.t.${cls} > .r {\n  ${[...decl, ...commit].join('\n  ')}\n}`);
+    if(game.substeps){
+      // A nested transition reads the opposite bank. Only the outer
+      // transaction consumes a turn. Internal steps have no input slots.
+      const inner=[...commit];
+      inner[1]=`--${wr}-turn: var(--turn);`;
+      add(`.r.inner.${cls} {\n  ${[...decl,...inner].join('\n  ')}\n}`);
+    }
   }
 
   add('');
@@ -234,7 +247,30 @@ export function channelCss(game, C, CV = C, record = []) {
     for (let s = 0; s <= N; s++) { w = `anchor-size(--c${s}-${j} width, ${w})`; h = `anchor-size(--c${s}-${j} height, ${h})`; }
     L.push(`${level('.view', j)} { width: ${w}; height: ${h}; }`);
   }
-  return L.join('\n') + '\n' + (game.record?.length ? recordCss(game, record) : '');
+  return L.join('\n') + '\n' + (game.record?.length ? recordCss(game, record) : '') + (game.bulk ? bulkCss(game) : '');
+}
+
+// ---- bulk state (manifest `bulk`) ----
+// Each box and each container has an id: N x words/2 rules that Chrome finds by id, where a
+// selector reaching down from the stretch would be matched by walking up from every box.
+function bulkCss(game) {
+  const { name, words, max } = game.bulk, B = Math.ceil(words / 2), N = game.history.stretches;
+  const L = [`/* ---- bulk state --${name}0..${words - 1}: a stretch's tail publishes two words a box (${B} boxes); the next stretch reads them down ${B} containers ---- */`];
+  for (let i = 0; i < words; i++) L.push(reg(`--in-${name}${i}`, true));
+  const px = i => i < words ? `calc(clamp(0, var(--${name}${i}, 0), ${max}) * 1px)` : '0px';
+  for (let j = 1; j <= B; j++) L.push(`.o > .b${j} { width: ${px(2 * j - 2)}; height: ${px(2 * j - 1)}; }`);
+  for (let s = 1; s < N; s++) for (let j = 1; j <= B; j++)
+    L.push(`#b${s}-${j} { anchor-name: --b${s}-${j}; } #q${s}-${j} { width: anchor-size(--b${s}-${j} width, 0px); height: anchor-size(--b${s}-${j} height, 0px); }`);
+  // a size container's own container units read its parent container: each level reads the box above
+  const read = j => `--in-${name}${2 * j - 2}: round(100cqw / 1px);` + (2 * j - 1 < words ? ` --in-${name}${2 * j - 1}: round(100cqh / 1px);` : '');
+  for (let j = 1; j < B; j++) L.push(`.bq${j + 1} { ${read(j)} }`);
+  L.push(`.bu { display: contents; ${read(B)} }`);
+  L.push(`.bu { ${Array.from({ length: words }, (_, i) => `--${name}${i}: var(--in-${name}${i});`).join(' ')} }`);
+  // A stretch whose incoming state is not live has no chain and no turns. This takes the place of
+  // engine.css's rule that hides later stretches (see .live-gated there): that one looks down into
+  // the stretch before with :has(), which costs more on every click the longer a stretch is.
+  L.push(`@container style(--a-live: 0) { .bq1 { display: none; } }`);
+  return L.join('\n') + '\n';
 }
 
 // ---- the record (manifest `record`: [{ name, max }]) ----
@@ -366,26 +402,57 @@ function recordCss(game, words) {
 export function historyHtml(game, C, R = 0, K = 0) {
   const { stretch: S, stretches: N } = game.history;
   const A = game.actions;
+  const extra=game.substeps??0;
+  // An optional child receives the computed writes before the next block.
+  // Its inherited properties live within a single history stretch.
+  const layer=game.commitLayer ? '<div class="commit">' : '';
+  // Bulk state (manifest `bulk: { name, words, max }`): words --<name>0.. that turns change by
+  // plain inheritance (no engine field, no banking). It crosses a stretch boundary once: the
+  // stretch's tail publishes two words a box, and the next stretch reads them down a chain of
+  // its own, one container a box, before its first turn. The first stretch has no chain: it
+  // inherits the words from the page (data.css).
+  const B = game.bulk ? Math.ceil(game.bulk.words / 2) : 0;
+  if(layer && N!==1 && !B) throw Error('Inherited commits need one stretch, or bulk state to carry them across');
+  const head=game.headMarkup??'';
+  if(!Number.isInteger(extra)||extra<0||extra%2||extra&&R)
+    throw Error('Use an even number of internal steps on a page without a record');
+  // An even count preserves the original outer bank parity.
   // Each packer box carries its number as a class: the channel sheet's anchor-name rules then
   // sit in Chrome's rule bucket for that class instead of all in the one bucket
   // for `i`, which every rendered box was matched against on each click.
   const packer = `<div class="o">${Array.from({ length: C }, (_, j) => `<i class="c${j + 1}"></i>`).join('')}</div>`;
+  const label = i => game.labels ? ` aria-label="${game.labels[i]}"` : '';
+  const controls = n => Array.from({length:A},(_,i)=>game.checkboxes
+    ? `<input type="checkbox" autocomplete="off" name="a${n}"${game.resetUndo?` form="f${n}"`:''}${label(i)}/>`
+    : `<details name="a${n}"><summary${label(i)}></summary></details>`).join("");
+  const activePacker = packer.replace('</div>',()=>head+'</div>');
+  // resetUndo (checkbox pages): each turn's inputs belong to a form of their own, and the turn
+  // after it carries a reset button for that form. Undo is then a control of the turn that is
+  // waiting, and no selector has to look from a turn down into the next one: such a :has()
+  // made Chrome restyle every earlier turn's inputs on every click.
+  if(game.resetUndo && !game.checkboxes) throw Error('resetUndo needs checkboxes');
+  const undo = n => !game.resetUndo ? '' : (n>1 ? `<button type="reset" form="f${n-1}" class="undo" aria-label="Undo"></button>` : '');
+  const own = n => game.resetUndo ? `<form id="f${n}"></form>` : '';
   const parts = [`<div class="history">`, `<div class="genesis">${packer}</div>`];
   let n = 0;
   // the record's boxes are in each tail's packer only, and its container chain is under .u
   const tailRecord = Array.from({ length: K }, (_, j) => `<i class="w${j + 1}"></i>`).join('');
   const recordChain = R ? Array.from({ length: R }, (_, j) => `<div class="q m m${j + 1}">`).join('') + '<div class="mu">' : '';
   for (let s = 0; s < N; s++) {
-    let h = chainOpen('st', C, 'u') + recordChain;
+    const bulkChain = B && s ? Array.from({ length: B }, (_, j) => `<div class="q bq bq${j + 1}" id="q${s}-${j + 1}">`).join('') + '<div class="bu">' : '';
+    const bulkBoxes = B && s < N - 1 ? Array.from({ length: B }, (_, j) => `<i class="b b${j + 1}" id="b${s + 1}-${j + 1}"></i>`).join('') : '';
+    let h = chainOpen(B ? 'st live-gated' : 'st', C, 'u') + recordChain + bulkChain;
     for (let t = 0; t < S; t++) {
       n++;
       const cls = ['t', t % 2 ? 'ba' : 'ab'];
       if (t === 0) cls.push('first');
       if (t === S - 1) cls.push('last');
-      h += `\n<div class="${cls.join(' ')}"><div class="r">` + `<details name="a${n}"><summary></summary></details>`.repeat(A) + packer;
+      h += `\n<div class="${cls.join(' ')}"><div class="r">` + controls(n) + undo(n) + own(n) + activePacker + layer;
+      for(let j=0;j<extra;j++) h+=`<div class="r inner ${(t+j)%2?'ab':'ba'} ${j%2?'even':'odd'}">` + layer;
     }
     const edge = s === N - 1 ? '<i class="edge"></i>' : '';   // the end of the prepared history
-    h += `\n<div class="t ${S % 2 ? 'ba' : 'ab'} tail"><div class="r">${packer.replace('</div>', tailRecord + '</div>')}${edge}</div></div>` + '</div></div>'.repeat(S) + '</div>'.repeat(R ? R + 1 : 0) + chainClose(C);
+    // a tail that hands on to another stretch (.pass) is never the turn the player sees
+    h += `\n<div class="t ${S % 2 ? 'ba' : 'ab'} tail${bulkBoxes ? ' pass' : ''}"><div class="r">${undo(n+1)}${packer.replace('</div>', ()=>tailRecord + bulkBoxes + head + '</div>')}${edge}</div></div>` + '</div>'.repeat((2+extra+(layer?1+extra:0))*S) + '</div>'.repeat(bulkChain ? B + 1 : 0) + '</div>'.repeat(R ? R + 1 : 0) + chainClose(C);
     parts.push(h);
   }
   parts.push('</div>');
@@ -537,6 +604,7 @@ export async function build(gameDir, opts = {}) {
     .replace('<!-- @history -->', () => historyHtml(game, C, record.length / 2, Math.ceil(record.local.length / 2)))
     .replace(/<!-- @view -->([\s\S]*?)<!-- @\/view -->/, (_, v) => chainOpen('view', CV, 'vu') + v + chainClose(CV));
   const depth = nesting(body);
+  if (xml && depth > XML_DEPTH_MAX) throw new Error(`${game.id}: the page would be ${depth} levels deep, and Chrome's XML parser stops at ${XML_DEPTH_MAX}. Use fewer turns in a stretch, and more stretches.`);
   if (!xml && depth > DEPTH_MAX) throw new Error(`${game.id}: the page would be ${depth} levels deep, and Chrome's HTML parser stops at ${DEPTH_MAX}. Use fewer turns in a stretch (and more stretches), fewer fields or a smaller record, or an .xhtml page.`);
   const stateFile = path.join(dir, 'state.css');
   if (opts.pageOnly && (!fs.existsSync(stateFile) || fs.readFileSync(stateFile, 'utf8') !== css))

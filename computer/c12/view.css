@@ -1,0 +1,63 @@
+:root{--bg:#111719;--ink:#ecf1ec;--panel:#1b2528;--accent:#a5f3be;--dim:#9bb0b4;
+ --font:Menlo,monospace;font:14px/1.5 var(--font)}
+.app{--app-width:900px;margin:22px auto}
+header,.title{display:flex;align-items:center;justify-content:space-between}
+header{margin-bottom:16px}
+h1{margin:0;font:600 25px system-ui;letter-spacing:-1px}
+em,strong,a,summary{color:var(--accent);font-style:normal}
+.columns{gap:14px;align-items:stretch}
+section{background:var(--panel);flex:1 1 340px;padding:0 18px 18px;border-radius:10px;border:1px solid #2d3b3f}
+.title{height:42px;font:600 14px system-ui}
+.title span,header span{font:12px var(--font);color:var(--dim)}
+.length,.address,.free,.output{display:block;width:65%;height:22px}
+.length{anchor-name:--length}.address{anchor-name:--address}.free{anchor-name:--free}.output{anchor-name:--output}
+.code,.msg-slot,.memory,.registers{background:#0e1517;border-radius:5px}
+.code{anchor-name:--code;height:308px}
+.msg-slot{height:70px}
+.memory,.registers{height:112px}
+.memory{anchor-name:--memory}.registers{anchor-name:--registers}
+.keypad,.row{display:grid;gap:5px;margin-top:8px}
+.keypad{grid-template-columns:repeat(9,1fr);margin-top:14px}
+.row{grid-template-columns:repeat(2,1fr)}
+.left .row{grid-template-columns:1fr 1fr 2fr 2fr 1fr 1.8fr}
+.controls{grid-template-columns:1.25fr 1fr 1fr 1fr}
+b{font:14px var(--font);background:#304045;border-radius:4px;height:36px;display:grid;place-items:center;box-shadow:inset 0 -2px #0003}
+.keypad b:nth-child(-n+16),.key5,.key4,.key45,.key46{color:#ffd895}
+.key1{color:#112f20;background:var(--accent);font-weight:bold}
+.rewind-slot{width:auto;height:36px;margin:0}
+.result{color:#ffd895;margin-top:4px}
+.app p,.help{font:15px/1.55 system-ui;color:#b8c8c9}
+.help summary{cursor:pointer}
+pre{background:var(--panel);padding:16px}
+@counter-style word{system:numeric;symbols:"0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "A" "B" "C" "D" "E" "F";pad:4 "0"}
+@counter-style loc{system:extends word;pad:3 "0"}
+.o > div{position:fixed;top:anchor(top);left:anchor(left);width:anchor-size(width);height:anchor-size(height);box-sizing:border-box}
+.source,.ram,.regs{white-space:pre;line-height:23px;padding:10px 14px}
+.source{position-anchor:--code;color:var(--accent);white-space:pre-wrap;overflow-wrap:anywhere;font-size:16px;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end}
+.source::before{flex:none;margin-bottom:auto}
+.ram{position-anchor:--memory;color:#b6d3ff}
+.regs{position-anchor:--registers}
+.addr,.size,.remaining,.value{color:var(--dim);text-align:right;font:12px/22px var(--font)}
+.addr{position-anchor:--address;counter-reset:first calc(16 * var(--window)) last calc(16 * var(--window) + 15)}
+.addr::before{content:counter(first,loc) " – " counter(last,loc)}
+.size{position-anchor:--length;counter-reset:length var(--len)}
+.size::before{content:counter(length) " chars"}
+.remaining{position-anchor:--free}
+.remaining::before{content:counter(free) " actions left"}
+.value{position-anchor:--output;color:#ffd895;font-size:17px;counter-reset:out var(--m4095,0)}
+.value::before{content:counter(out,word) "  /  " counter(out)}
+.readout,.stats{position-anchor:--msg;padding:10px 12px;font:14px/24px var(--font)}
+.readout{color:var(--accent);counter-reset:line var(--r14)}
+.readout::before{content:if(
+ style(--halt:1) and style(--pc:209):"Syntax error · line " counter(line);
+ style(--halt:1) and style(--pc:210):"Duplicate label · line " counter(line);
+ style(--halt:1) and style(--pc:211):"Unknown label · line " counter(line);
+ style(--halt:1) and style(--pc:212):"Unknown mnemonic · line " counter(line);
+ style(--halt:1) and style(--pc:213):"Branch too far · line " counter(line);
+ style(--halt:1):"Halted";style(--pc:69):"Assembled · Run to execute";
+ style(--cycles:0):"Ready to assemble";style(--pc:0):"Restarting";
+ else:"Paused");}
+.stats{white-space:pre;padding-top:36px;color:var(--dim);counter-reset:pc var(--pc) cycles var(--cycles) line var(--r14)}
+.stats::before{content:"PC " counter(pc,loc) "    Cycles " counter(cycles) if(style(--pc:69) or style(--halt:1) or style(--cycles:0):"";else:"    RE " counter(line))}
+.edge{background:var(--bg);font:13px var(--font);z-index:10}
+@media(max-width:820px){.regs,.ram{font-size:12px}.columns section{padding-inline:12px}.app{width:min(96%,440px)}header span{font-size:10px}}

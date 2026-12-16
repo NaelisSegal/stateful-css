@@ -1,0 +1,488 @@
+/* Repeated front-panel contacts and source memory slots. */
+.t:has(> .r > .inner > .inner > .inner > .inner > .inner > .inner > .inner > .inner > .t > .r > details[open]) > .r > details[open]{display:none;--rewind:0}
+.s1{anchor-name:--lab1} .r > details:nth-of-type(1) > summary{position-anchor:--lab1}
+.s2{anchor-name:--lab2} .r > details:nth-of-type(2) > summary{position-anchor:--lab2}
+.s3{anchor-name:--lab3} .r > details:nth-of-type(3) > summary{position-anchor:--lab3}
+.s4{anchor-name:--lab4} .r > details:nth-of-type(4) > summary{position-anchor:--lab4}
+.s5{anchor-name:--lab5} .r > details:nth-of-type(5) > summary{position-anchor:--lab5}
+.s6{anchor-name:--lab6} .r > details:nth-of-type(6) > summary{position-anchor:--lab6}
+.s7{anchor-name:--lab7} .r > details:nth-of-type(7) > summary{position-anchor:--lab7}
+.s8{anchor-name:--lab8} .r > details:nth-of-type(8) > summary{position-anchor:--lab8}
+.s9{anchor-name:--lab9} .r > details:nth-of-type(9) > summary{position-anchor:--lab9}
+.s10{anchor-name:--lab10} .r > details:nth-of-type(10) > summary{position-anchor:--lab10}
+.s11{anchor-name:--lab11} .r > details:nth-of-type(11) > summary{position-anchor:--lab11}
+.s12{anchor-name:--lab12} .r > details:nth-of-type(12) > summary{position-anchor:--lab12}
+.s13{anchor-name:--lab13} .r > details:nth-of-type(13) > summary{position-anchor:--lab13}
+.s14{anchor-name:--lab14} .r > details:nth-of-type(14) > summary{position-anchor:--lab14}
+.s15{anchor-name:--lab15} .r > details:nth-of-type(15) > summary{position-anchor:--lab15}
+.s16{anchor-name:--lab16} .r > details:nth-of-type(16) > summary{position-anchor:--lab16}
+.s17{anchor-name:--lab17} .r > details:nth-of-type(17) > summary{position-anchor:--lab17}
+.s18{anchor-name:--lab18} .r > details:nth-of-type(18) > summary{position-anchor:--lab18}
+.s19{anchor-name:--lab19} .r > details:nth-of-type(19) > summary{position-anchor:--lab19}
+.s20{anchor-name:--lab20} .r > details:nth-of-type(20) > summary{position-anchor:--lab20}
+.s21{anchor-name:--lab21} .r > details:nth-of-type(21) > summary{position-anchor:--lab21}
+.s22{anchor-name:--lab22} .r > details:nth-of-type(22) > summary{position-anchor:--lab22}
+.s23{anchor-name:--lab23} .r > details:nth-of-type(23) > summary{position-anchor:--lab23}
+.s24{anchor-name:--lab24} .r > details:nth-of-type(24) > summary{position-anchor:--lab24}
+.s25{anchor-name:--lab25} .r > details:nth-of-type(25) > summary{position-anchor:--lab25}
+.s26{anchor-name:--lab26} .r > details:nth-of-type(26) > summary{position-anchor:--lab26}
+.s27{anchor-name:--lab27} .r > details:nth-of-type(27) > summary{position-anchor:--lab27}
+.s28{anchor-name:--lab28} .r > details:nth-of-type(28) > summary{position-anchor:--lab28}
+.s29{anchor-name:--lab29} .r > details:nth-of-type(29) > summary{position-anchor:--lab29}
+.s30{anchor-name:--lab30} .r > details:nth-of-type(30) > summary{position-anchor:--lab30}
+.s31{anchor-name:--lab31} .r > details:nth-of-type(31) > summary{position-anchor:--lab31}
+.s32{anchor-name:--lab32} .r > details:nth-of-type(32) > summary{position-anchor:--lab32}
+.s33{anchor-name:--lab33} .r > details:nth-of-type(33) > summary{position-anchor:--lab33}
+.s34{anchor-name:--lab34} .r > details:nth-of-type(34) > summary{position-anchor:--lab34}
+.s35{anchor-name:--lab35} .r > details:nth-of-type(35) > summary{position-anchor:--lab35}
+.s36{anchor-name:--lab36} .r > details:nth-of-type(36) > summary{position-anchor:--lab36}
+.s37{anchor-name:--lab37} .r > details:nth-of-type(37) > summary{position-anchor:--lab37}
+.s38{anchor-name:--lab38} .r > details:nth-of-type(38) > summary{position-anchor:--lab38}
+.s39{anchor-name:--lab39} .r > details:nth-of-type(39) > summary{position-anchor:--lab39}
+.s40{anchor-name:--lab40} .r > details:nth-of-type(40) > summary{position-anchor:--lab40}
+.s41{anchor-name:--lab41} .r > details:nth-of-type(41) > summary{position-anchor:--lab41}
+.s42{anchor-name:--lab42} .r > details:nth-of-type(42) > summary{position-anchor:--lab42}
+.s43{anchor-name:--lab43} .r > details:nth-of-type(43) > summary{position-anchor:--lab43}
+.s44{anchor-name:--lab44} .r > details:nth-of-type(44) > summary{position-anchor:--lab44}
+.s45{anchor-name:--lab45} .r > details:nth-of-type(45) > summary{position-anchor:--lab45}
+.s46{anchor-name:--lab46} .r > details:nth-of-type(46) > summary{position-anchor:--lab46}
+.s47{anchor-name:--lab47} .r > details:nth-of-type(47) > summary{position-anchor:--lab47}
+.s48{anchor-name:--lab48} .r > details:nth-of-type(48) > summary{position-anchor:--lab48}
+.s49{anchor-name:--lab49} .r > details:nth-of-type(49) > summary{position-anchor:--lab49}
+.s50{anchor-name:--lab50} .r > details:nth-of-type(50) > summary{position-anchor:--lab50}
+.s51{anchor-name:--lab51} .r > details:nth-of-type(51) > summary{position-anchor:--lab51}
+.s52{anchor-name:--lab52} .r > details:nth-of-type(52) > summary{position-anchor:--lab52}
+.s53{anchor-name:--lab53} .r > details:nth-of-type(53) > summary{position-anchor:--lab53}
+.s54{anchor-name:--lab54} .r > details:nth-of-type(54) > summary{position-anchor:--lab54}
+.s55{anchor-name:--lab55} .r > details:nth-of-type(55) > summary{position-anchor:--lab55}
+.s56{anchor-name:--lab56} .r > details:nth-of-type(56) > summary{position-anchor:--lab56}
+.s57{anchor-name:--lab57} .r > details:nth-of-type(57) > summary{position-anchor:--lab57}
+.s58{anchor-name:--lab58} .r > details:nth-of-type(58) > summary{position-anchor:--lab58}
+.s59{anchor-name:--lab59} .r > details:nth-of-type(59) > summary{position-anchor:--lab59}
+.s60{anchor-name:--lab60} .r > details:nth-of-type(60) > summary{position-anchor:--lab60}
+.s61{anchor-name:--lab61} .r > details:nth-of-type(61) > summary{position-anchor:--lab61}
+.s62{anchor-name:--lab62} .r > details:nth-of-type(62) > summary{position-anchor:--lab62}
+.s63{anchor-name:--lab63} .r > details:nth-of-type(63) > summary{position-anchor:--lab63}
+.s64{anchor-name:--lab64} .r > details:nth-of-type(64) > summary{position-anchor:--lab64}
+.r {--symbol:if(style(--k:33):19529;style(--k:34):16713;style(--k:35):19524;style(--k:36):21332;style(--k:37):16708;style(--k:38):21333;style(--k:39):19797;style(--k:40):17494;style(--k:41):19780;style(--k:42):19034;style(--k:43):20058;style(--k:44):19024;style(--k:45):18766;style(--k:46):21060;style(--k:47):22354;style(--k:48):20047;style(--k:49):18508;style(--k:50):22356;else:0);}
+.t > .r {--m192-new:if(
+   style(--k:4):var(--init-m192);
+   style(--k:57) or (style(--k:56) and style(--row:0)):0;
+   style(--digit:1) and style(--source:192):calc(var(--k) - 17 + 1);
+   style(--k:55) and style(--row:0):0;
+   style(--cold:1) or style(--dirty12:0):var(--m192);
+   else:--read24(192));}
+.t > .r {--m193-new:if(
+   style(--k:4):var(--init-m193);
+   style(--k:57) or (style(--k:56) and style(--row:0)):20047;
+   style(--opkey:1) and style(--row:0):var(--symbol);
+   
+   style(--cold:1) or style(--dirty12:0):var(--m193);
+   else:--read24(193));}
+.t > .r {--m194-new:if(
+   style(--k:4):var(--init-m194);
+   style(--k:57) or (style(--k:56) and style(--row:0)):0;
+   style(--digit:1) and style(--source:194):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty12:0):var(--m194);
+   else:--read24(194));}
+.t > .r {--m195-new:if(
+   style(--k:4):var(--init-m195);
+   style(--k:57) or (style(--k:56) and style(--row:0)):0;
+   style(--digit:1) and style(--source:195):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty12:0):var(--m195);
+   else:--read24(195));}
+.t > .r {--m196-new:if(
+   style(--k:4):var(--init-m196);
+   style(--k:57) or (style(--k:56) and style(--row:0)):0;
+   style(--digit:1) and style(--source:196):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty12:0):var(--m196);
+   else:--read24(196));}
+.t > .r {--m197-new:if(
+   style(--k:4):var(--init-m197);
+   style(--k:57) or (style(--k:56) and style(--row:1)):0;
+   style(--digit:1) and style(--source:197):calc(var(--k) - 17 + 1);
+   style(--k:55) and style(--row:1):0;
+   style(--cold:1) or style(--dirty12:0):var(--m197);
+   else:--read24(197));}
+.t > .r {--m198-new:if(
+   style(--k:4):var(--init-m198);
+   style(--k:57) or (style(--k:56) and style(--row:1)):20047;
+   style(--opkey:1) and style(--row:1):var(--symbol);
+   
+   style(--cold:1) or style(--dirty12:0):var(--m198);
+   else:--read24(198));}
+.t > .r {--m199-new:if(
+   style(--k:4):var(--init-m199);
+   style(--k:57) or (style(--k:56) and style(--row:1)):0;
+   style(--digit:1) and style(--source:199):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty12:0):var(--m199);
+   else:--read24(199));}
+.t > .r {--m200-new:if(
+   style(--k:4):var(--init-m200);
+   style(--k:57) or (style(--k:56) and style(--row:1)):0;
+   style(--digit:1) and style(--source:200):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty12:0):var(--m200);
+   else:--read24(200));}
+.t > .r {--m201-new:if(
+   style(--k:4):var(--init-m201);
+   style(--k:57) or (style(--k:56) and style(--row:1)):0;
+   style(--digit:1) and style(--source:201):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty12:0):var(--m201);
+   else:--read24(201));}
+.t > .r {--m202-new:if(
+   style(--k:4):var(--init-m202);
+   style(--k:57) or (style(--k:56) and style(--row:2)):0;
+   style(--digit:1) and style(--source:202):calc(var(--k) - 17 + 1);
+   style(--k:55) and style(--row:2):0;
+   style(--cold:1) or style(--dirty12:0):var(--m202);
+   else:--read24(202));}
+.t > .r {--m203-new:if(
+   style(--k:4):var(--init-m203);
+   style(--k:57) or (style(--k:56) and style(--row:2)):20047;
+   style(--opkey:1) and style(--row:2):var(--symbol);
+   
+   style(--cold:1) or style(--dirty12:0):var(--m203);
+   else:--read24(203));}
+.t > .r {--m204-new:if(
+   style(--k:4):var(--init-m204);
+   style(--k:57) or (style(--k:56) and style(--row:2)):0;
+   style(--digit:1) and style(--source:204):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty12:0):var(--m204);
+   else:--read24(204));}
+.t > .r {--m205-new:if(
+   style(--k:4):var(--init-m205);
+   style(--k:57) or (style(--k:56) and style(--row:2)):0;
+   style(--digit:1) and style(--source:205):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty12:0):var(--m205);
+   else:--read24(205));}
+.t > .r {--m206-new:if(
+   style(--k:4):var(--init-m206);
+   style(--k:57) or (style(--k:56) and style(--row:2)):0;
+   style(--digit:1) and style(--source:206):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty12:0):var(--m206);
+   else:--read24(206));}
+.t > .r {--m207-new:if(
+   style(--k:4):var(--init-m207);
+   style(--k:57) or (style(--k:56) and style(--row:3)):0;
+   style(--digit:1) and style(--source:207):calc(var(--k) - 17 + 1);
+   style(--k:55) and style(--row:3):0;
+   style(--cold:1) or style(--dirty12:0):var(--m207);
+   else:--read24(207));}
+.t > .r {--m208-new:if(
+   style(--k:4):var(--init-m208);
+   style(--k:57) or (style(--k:56) and style(--row:3)):20047;
+   style(--opkey:1) and style(--row:3):var(--symbol);
+   
+   style(--cold:1) or style(--dirty13:0):var(--m208);
+   else:--read24(208));}
+.t > .r {--m209-new:if(
+   style(--k:4):var(--init-m209);
+   style(--k:57) or (style(--k:56) and style(--row:3)):0;
+   style(--digit:1) and style(--source:209):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty13:0):var(--m209);
+   else:--read24(209));}
+.t > .r {--m210-new:if(
+   style(--k:4):var(--init-m210);
+   style(--k:57) or (style(--k:56) and style(--row:3)):0;
+   style(--digit:1) and style(--source:210):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty13:0):var(--m210);
+   else:--read24(210));}
+.t > .r {--m211-new:if(
+   style(--k:4):var(--init-m211);
+   style(--k:57) or (style(--k:56) and style(--row:3)):0;
+   style(--digit:1) and style(--source:211):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty13:0):var(--m211);
+   else:--read24(211));}
+.t > .r {--m212-new:if(
+   style(--k:4):var(--init-m212);
+   style(--k:57) or (style(--k:56) and style(--row:4)):0;
+   style(--digit:1) and style(--source:212):calc(var(--k) - 17 + 1);
+   style(--k:55) and style(--row:4):0;
+   style(--cold:1) or style(--dirty13:0):var(--m212);
+   else:--read24(212));}
+.t > .r {--m213-new:if(
+   style(--k:4):var(--init-m213);
+   style(--k:57) or (style(--k:56) and style(--row:4)):20047;
+   style(--opkey:1) and style(--row:4):var(--symbol);
+   
+   style(--cold:1) or style(--dirty13:0):var(--m213);
+   else:--read24(213));}
+.t > .r {--m214-new:if(
+   style(--k:4):var(--init-m214);
+   style(--k:57) or (style(--k:56) and style(--row:4)):0;
+   style(--digit:1) and style(--source:214):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty13:0):var(--m214);
+   else:--read24(214));}
+.t > .r {--m215-new:if(
+   style(--k:4):var(--init-m215);
+   style(--k:57) or (style(--k:56) and style(--row:4)):0;
+   style(--digit:1) and style(--source:215):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty13:0):var(--m215);
+   else:--read24(215));}
+.t > .r {--m216-new:if(
+   style(--k:4):var(--init-m216);
+   style(--k:57) or (style(--k:56) and style(--row:4)):0;
+   style(--digit:1) and style(--source:216):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty13:0):var(--m216);
+   else:--read24(216));}
+.t > .r {--m217-new:if(
+   style(--k:4):var(--init-m217);
+   style(--k:57) or (style(--k:56) and style(--row:5)):0;
+   style(--digit:1) and style(--source:217):calc(var(--k) - 17 + 1);
+   style(--k:55) and style(--row:5):0;
+   style(--cold:1) or style(--dirty13:0):var(--m217);
+   else:--read24(217));}
+.t > .r {--m218-new:if(
+   style(--k:4):var(--init-m218);
+   style(--k:57) or (style(--k:56) and style(--row:5)):20047;
+   style(--opkey:1) and style(--row:5):var(--symbol);
+   
+   style(--cold:1) or style(--dirty13:0):var(--m218);
+   else:--read24(218));}
+.t > .r {--m219-new:if(
+   style(--k:4):var(--init-m219);
+   style(--k:57) or (style(--k:56) and style(--row:5)):0;
+   style(--digit:1) and style(--source:219):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty13:0):var(--m219);
+   else:--read24(219));}
+.t > .r {--m220-new:if(
+   style(--k:4):var(--init-m220);
+   style(--k:57) or (style(--k:56) and style(--row:5)):0;
+   style(--digit:1) and style(--source:220):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty13:0):var(--m220);
+   else:--read24(220));}
+.t > .r {--m221-new:if(
+   style(--k:4):var(--init-m221);
+   style(--k:57) or (style(--k:56) and style(--row:5)):0;
+   style(--digit:1) and style(--source:221):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty13:0):var(--m221);
+   else:--read24(221));}
+.t > .r {--m222-new:if(
+   style(--k:4):var(--init-m222);
+   style(--k:57) or (style(--k:56) and style(--row:6)):0;
+   style(--digit:1) and style(--source:222):calc(var(--k) - 17 + 1);
+   style(--k:55) and style(--row:6):0;
+   style(--cold:1) or style(--dirty13:0):var(--m222);
+   else:--read24(222));}
+.t > .r {--m223-new:if(
+   style(--k:4):var(--init-m223);
+   style(--k:57) or (style(--k:56) and style(--row:6)):20047;
+   style(--opkey:1) and style(--row:6):var(--symbol);
+   
+   style(--cold:1) or style(--dirty13:0):var(--m223);
+   else:--read24(223));}
+.t > .r {--m224-new:if(
+   style(--k:4):var(--init-m224);
+   style(--k:57) or (style(--k:56) and style(--row:6)):0;
+   style(--digit:1) and style(--source:224):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty14:0):var(--m224);
+   else:--read24(224));}
+.t > .r {--m225-new:if(
+   style(--k:4):var(--init-m225);
+   style(--k:57) or (style(--k:56) and style(--row:6)):0;
+   style(--digit:1) and style(--source:225):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty14:0):var(--m225);
+   else:--read24(225));}
+.t > .r {--m226-new:if(
+   style(--k:4):var(--init-m226);
+   style(--k:57) or (style(--k:56) and style(--row:6)):0;
+   style(--digit:1) and style(--source:226):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty14:0):var(--m226);
+   else:--read24(226));}
+.t > .r {--m227-new:if(
+   style(--k:4):var(--init-m227);
+   style(--k:57) or (style(--k:56) and style(--row:7)):0;
+   style(--digit:1) and style(--source:227):calc(var(--k) - 17 + 1);
+   style(--k:55) and style(--row:7):0;
+   style(--cold:1) or style(--dirty14:0):var(--m227);
+   else:--read24(227));}
+.t > .r {--m228-new:if(
+   style(--k:4):var(--init-m228);
+   style(--k:57) or (style(--k:56) and style(--row:7)):20047;
+   style(--opkey:1) and style(--row:7):var(--symbol);
+   
+   style(--cold:1) or style(--dirty14:0):var(--m228);
+   else:--read24(228));}
+.t > .r {--m229-new:if(
+   style(--k:4):var(--init-m229);
+   style(--k:57) or (style(--k:56) and style(--row:7)):0;
+   style(--digit:1) and style(--source:229):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty14:0):var(--m229);
+   else:--read24(229));}
+.t > .r {--m230-new:if(
+   style(--k:4):var(--init-m230);
+   style(--k:57) or (style(--k:56) and style(--row:7)):0;
+   style(--digit:1) and style(--source:230):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty14:0):var(--m230);
+   else:--read24(230));}
+.t > .r {--m231-new:if(
+   style(--k:4):var(--init-m231);
+   style(--k:57) or (style(--k:56) and style(--row:7)):0;
+   style(--digit:1) and style(--source:231):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty14:0):var(--m231);
+   else:--read24(231));}
+.t > .r {--m232-new:if(
+   style(--k:4):var(--init-m232);
+   style(--k:57) or (style(--k:56) and style(--row:8)):0;
+   style(--digit:1) and style(--source:232):calc(var(--k) - 17 + 1);
+   style(--k:55) and style(--row:8):0;
+   style(--cold:1) or style(--dirty14:0):var(--m232);
+   else:--read24(232));}
+.t > .r {--m233-new:if(
+   style(--k:4):var(--init-m233);
+   style(--k:57) or (style(--k:56) and style(--row:8)):20047;
+   style(--opkey:1) and style(--row:8):var(--symbol);
+   
+   style(--cold:1) or style(--dirty14:0):var(--m233);
+   else:--read24(233));}
+.t > .r {--m234-new:if(
+   style(--k:4):var(--init-m234);
+   style(--k:57) or (style(--k:56) and style(--row:8)):0;
+   style(--digit:1) and style(--source:234):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty14:0):var(--m234);
+   else:--read24(234));}
+.t > .r {--m235-new:if(
+   style(--k:4):var(--init-m235);
+   style(--k:57) or (style(--k:56) and style(--row:8)):0;
+   style(--digit:1) and style(--source:235):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty14:0):var(--m235);
+   else:--read24(235));}
+.t > .r {--m236-new:if(
+   style(--k:4):var(--init-m236);
+   style(--k:57) or (style(--k:56) and style(--row:8)):0;
+   style(--digit:1) and style(--source:236):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty14:0):var(--m236);
+   else:--read24(236));}
+.t > .r {--m237-new:if(
+   style(--k:4):var(--init-m237);
+   style(--k:57) or (style(--k:56) and style(--row:9)):0;
+   style(--digit:1) and style(--source:237):calc(var(--k) - 17 + 1);
+   style(--k:55) and style(--row:9):0;
+   style(--cold:1) or style(--dirty14:0):var(--m237);
+   else:--read24(237));}
+.t > .r {--m238-new:if(
+   style(--k:4):var(--init-m238);
+   style(--k:57) or (style(--k:56) and style(--row:9)):20047;
+   style(--opkey:1) and style(--row:9):var(--symbol);
+   
+   style(--cold:1) or style(--dirty14:0):var(--m238);
+   else:--read24(238));}
+.t > .r {--m239-new:if(
+   style(--k:4):var(--init-m239);
+   style(--k:57) or (style(--k:56) and style(--row:9)):0;
+   style(--digit:1) and style(--source:239):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty14:0):var(--m239);
+   else:--read24(239));}
+.t > .r {--m240-new:if(
+   style(--k:4):var(--init-m240);
+   style(--k:57) or (style(--k:56) and style(--row:9)):0;
+   style(--digit:1) and style(--source:240):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty15:0):var(--m240);
+   else:--read24(240));}
+.t > .r {--m241-new:if(
+   style(--k:4):var(--init-m241);
+   style(--k:57) or (style(--k:56) and style(--row:9)):0;
+   style(--digit:1) and style(--source:241):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty15:0):var(--m241);
+   else:--read24(241));}
+.t > .r {--m242-new:if(
+   style(--k:4):var(--init-m242);
+   style(--k:57) or (style(--k:56) and style(--row:10)):0;
+   style(--digit:1) and style(--source:242):calc(var(--k) - 17 + 1);
+   style(--k:55) and style(--row:10):0;
+   style(--cold:1) or style(--dirty15:0):var(--m242);
+   else:--read24(242));}
+.t > .r {--m243-new:if(
+   style(--k:4):var(--init-m243);
+   style(--k:57) or (style(--k:56) and style(--row:10)):20047;
+   style(--opkey:1) and style(--row:10):var(--symbol);
+   
+   style(--cold:1) or style(--dirty15:0):var(--m243);
+   else:--read24(243));}
+.t > .r {--m244-new:if(
+   style(--k:4):var(--init-m244);
+   style(--k:57) or (style(--k:56) and style(--row:10)):0;
+   style(--digit:1) and style(--source:244):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty15:0):var(--m244);
+   else:--read24(244));}
+.t > .r {--m245-new:if(
+   style(--k:4):var(--init-m245);
+   style(--k:57) or (style(--k:56) and style(--row:10)):0;
+   style(--digit:1) and style(--source:245):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty15:0):var(--m245);
+   else:--read24(245));}
+.t > .r {--m246-new:if(
+   style(--k:4):var(--init-m246);
+   style(--k:57) or (style(--k:56) and style(--row:10)):0;
+   style(--digit:1) and style(--source:246):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty15:0):var(--m246);
+   else:--read24(246));}
+.t > .r {--m247-new:if(
+   style(--k:4):var(--init-m247);
+   style(--k:57) or (style(--k:56) and style(--row:11)):0;
+   style(--digit:1) and style(--source:247):calc(var(--k) - 17 + 1);
+   style(--k:55) and style(--row:11):0;
+   style(--cold:1) or style(--dirty15:0):var(--m247);
+   else:--read24(247));}
+.t > .r {--m248-new:if(
+   style(--k:4):var(--init-m248);
+   style(--k:57) or (style(--k:56) and style(--row:11)):20047;
+   style(--opkey:1) and style(--row:11):var(--symbol);
+   
+   style(--cold:1) or style(--dirty15:0):var(--m248);
+   else:--read24(248));}
+.t > .r {--m249-new:if(
+   style(--k:4):var(--init-m249);
+   style(--k:57) or (style(--k:56) and style(--row:11)):0;
+   style(--digit:1) and style(--source:249):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty15:0):var(--m249);
+   else:--read24(249));}
+.t > .r {--m250-new:if(
+   style(--k:4):var(--init-m250);
+   style(--k:57) or (style(--k:56) and style(--row:11)):0;
+   style(--digit:1) and style(--source:250):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty15:0):var(--m250);
+   else:--read24(250));}
+.t > .r {--m251-new:if(
+   style(--k:4):var(--init-m251);
+   style(--k:57) or (style(--k:56) and style(--row:11)):0;
+   style(--digit:1) and style(--source:251):calc(var(--k) - 17 + 0);
+   
+   style(--cold:1) or style(--dirty15:0):var(--m251);
+   else:--read24(251));}
+.source i::before{content:if(style(--name:19529):"LI";style(--name:16713):"AI";style(--name:19524):"LD";style(--name:21332):"ST";style(--name:16708):"AD";style(--name:21333):"SU";style(--name:19797):"MU";style(--name:17494):"DV";style(--name:19780):"MD";style(--name:19034):"JZ";style(--name:20058):"NZ";style(--name:19024):"JP";style(--name:18766):"IN";style(--name:21060):"RD";style(--name:22354):"WR";style(--name:20047):"NO";style(--name:18508):"HL";style(--name:22356):"WT";else:"??");}

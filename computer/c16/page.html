@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cascade 01 · Starpath</title>
+<!-- @head -->
+</head>
+<body>
+<div class="app">
+<header><div class="wordmark"><i></i>CASCADE <b>01</b></div><div class="badge">16-BIT PERSONAL COMPUTER</div></header>
+<p class="unsupported">This machine needs modern CSS functions and anchor positioning. Open in a recent Chrome.</p>
+<main class="columns">
+<section class="console">
+<div class="bezel">
+<div class="glass">
+<div class="hud"><b>✦ STARPATH</b><span class="score-slot"></span></div>
+<div class="display"></div>
+<div class="msg-slot"></div>
+</div></div>
+<div class="pad">
+<div class="arrows">
+<div class="key k2">▲</div><div class="key k1">◀</div><div class="key k3">▼</div><div class="key k4">▶</div>
+</div>
+<div class="pair"><div class="key k5">A</div><small>WALL</small></div>
+<div class="pair"><div class="key k6">B</div><small>EDIT / PLAY</small></div>
+<div class="vents"></div>
+</div>
+<p class="hint">Collect all five stars. Press <b>B</b> to edit the maze, move the cursor, then press <b>A</b> to add or erase a wall. <b>B</b> returns to play.</p>
+</section>
+<section class="monitor">
+<div class="label">Machine monitor <span class="lights"></span></div>
+<div class="status-slot"></div>
+<div class="buttons"><div class="key k7">Run 24</div><div class="key k8">Step</div><div class="key k39">Find PC</div><div class="rewind-slot">Undo</div><div class="key k40">Reset</div></div>
+<div class="banks">
+<div><div class="cap">Address &nbsp; Word &nbsp; Instruction</div>
+<div class="rows"><!-- @repeat 8 --><div></div><!-- @/repeat --></div>
+<div class="buttons"><div class="key k29">− Page</div><div class="key k30">+ Page</div><div class="key k9">Jump</div></div></div>
+<div><div class="cap">Registers</div><div class="reg-slot"></div></div>
+</div>
+<div class="entry-slot"></div>
+<div class="hex"><!-- @repeat 16 --><div class="key"></div><!-- @/repeat --></div>
+<div class="buttons edit"><div class="key k10">Clear</div><div class="key k28">Go to address</div><div class="key k27">Write word</div></div>
+</section>
+</main>
+<details class="guide"><summary>Operator’s manual &nbsp; / &nbsp; Edit a running program</summary>
+<p>Click a memory row to select it. Enter four hexadecimal digits and press <b>Write word</b>. The cursor advances. Enter an address such as <b>50</b> and press <b>Go to address</b> to inspect another page. Selecting a row or running clears pending digits. <b>Jump</b> sets the program counter to your selected row and wakes a halted processor.</p>
+<p><b>Try a patch.</b> Select address 00, type <b>1004</b>, and write. Now even the left arrow sends the explorer right. Restore <b>D000</b> at 00 to read the real controller again. Reset restores the boot image. Undo reverses one input, including an entire execution batch.</p>
+<p><b>Step</b> runs one instruction with input zero. <b>Run 24</b> runs up to 24 with input zero. A controller key runs the same batch with its input held. WAIT ends the batch and jumps. HALT stops execution. A key pressed mid-program may not be read before WAIT.</p>
+<p>Memory and register values use hex. A bright row marks the next instruction, an outline marks your selection. The page has 256 actions. Reloading starts fresh. Read <a href="README.md">the instruction reference</a> for the memory map and programming examples.</p>
+</details>
+<footer>CASCADE SYSTEMS &nbsp; / &nbsp; MODEL 01 <span>HTML + CSS &nbsp; · &nbsp; NO PAGE SCRIPTS</span></footer>
+</div>
+<!-- @history -->
+<!-- @view -->
+<div class="pixels"><!-- @repeat 160 --><i></i><!-- @/repeat --></div>
+<div class="score"></div><div class="message" role="status"></div>
+<div class="status"></div>
+<div class="memory"><!-- @repeat 8 --><div><i></i><b></b><em></em></div><!-- @/repeat --></div>
+<div class="registers"><!-- @repeat 16 --><i></i><!-- @/repeat --></div>
+<div class="entry" role="status"></div>
+<!-- @/view -->
+</body></html>

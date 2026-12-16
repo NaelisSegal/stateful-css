@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>C16 Workbench</title>
+<!-- @head -->
+</head><body>
+<div class="app">
+<h1>CASCADE / C16 &nbsp; <span>Assembler</span></h1>
+<p class="unsupported">Open in a current desktop Chrome with CSS function support.</p>
+<main class="columns">
+<section>
+<div class="label">Line &nbsp; Label &nbsp; Op &nbsp;&nbsp; A &nbsp;&nbsp; B &nbsp;&nbsp; C &nbsp;&nbsp; Code</div>
+<div class="srcBox"><div class="s5"></div><div class="s6"></div><div class="s7"></div><div class="s8"></div><div class="s9"></div><div class="s10"></div><div class="s11"></div><div class="s12"></div><div class="s13"></div><div class="s14"></div><div class="s15"></div><div class="s16"></div></div>
+<div class="keys"><b class="s56">Erase row</b><b class="s57">New</b><b class="s4">Restore demo</b></div>
+</section>
+<section>
+<div class="msg-slot"></div>
+<div class="keys"><b class="s1 go">Continue</b><b class="s3">Run 24</b><b class="s2">Step</b><b class="s58">Reboot</b><b class="rewind-slot">Undo</b></div>
+<div class="outputBox"></div>
+<div class="label">Mnemonic</div>
+<div class="keys ops"><b class="s33">LI</b><b class="s34">AI</b><b class="s35">LD</b><b class="s36">ST</b><b class="s37">AD</b><b class="s38">SU</b><b class="s39">MU</b><b class="s40">DV</b><b class="s41">MD</b><b class="s42">JZ</b><b class="s43">NZ</b><b class="s44">JP</b><b class="s45">IN</b><b class="s46">RD</b><b class="s47">WR</b><b class="s48">NO</b><b class="s49">HL</b><b class="s50">WT</b></div>
+<div class="keys"><b class="s51">Label</b><b class="s52">A</b><b class="s53">B</b><b class="s54">C</b><b class="s55">No label</b></div>
+<div class="keys hex"><b class="s17">0</b><b class="s18">1</b><b class="s19">2</b><b class="s20">3</b><b class="s21">4</b><b class="s22">5</b><b class="s23">6</b><b class="s24">7</b><b class="s25">8</b><b class="s26">9</b><b class="s27">A</b><b class="s28">B</b><b class="s29">C</b><b class="s30">D</b><b class="s31">E</b><b class="s32">F</b></div>
+<div class="keys"><span>Input</span><b class="s59">1</b><b class="s60">2</b><b class="s61">3</b><b class="s62">4</b><b class="s63">5</b><b class="s64">6</b></div>
+</section>
+</main>
+<p>Press <strong>Continue</strong> until assembly finishes, then again to run. The demo adds 1 through 10. To change the limit to 5, select line 1, select field C, then press 5 on the hex pad. Edits restart assembly. Reboot keeps your source.</p>
+<details><summary>Instruction guide</summary>
+<p>Choose a row, then a mnemonic. Hex digits fill A, B, C. Choose Label and a hex digit to name the row. For jumps put the target label in C. Results are decimal, all source and code fields are hex.</p>
+<pre>LI  A BC    Load byte BC into register A
+AI  A BC    Add signed byte BC to A
+AD SU MU DV MD   A = B + − × ÷ % C (registers)
+LD ST  A B C     Read / write at register B + digit C
+RD WR  A BC      Read / write at address BC
+IN  A       Read input into A
+JZ NZ  A 0 C     Jump if A is zero / nonzero
+JP  0 0 C   Jump to C
+WT  0 0 C   Wait, then resume at C
+HL          Halt
+NO          No operation</pre>
+<p>Write to FC for output. Input 1–6 runs one 24-cycle batch. Continue runs up to 216 cycles. Undo reverses a click. After an error, correct the source or reboot. The page has 192 input slots.</p>
+</details>
+</div>
+<!-- @history -->
+<!-- @view -->
+<div class="source"><!-- @repeat 12 --><div><span></span><b></b><i></i><b></b><b></b><b></b><em></em></div><!-- @/repeat --></div>
+<div class="status" role="status"></div><div class="result"></div>
+<!-- @/view -->
+</body></html>

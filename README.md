@@ -3,8 +3,9 @@
 The aim of this repo is to do CRUD (create, read, update and delete data) in CSS. Depending on how you define CRUD,
 it may not be CRUD yet. But this is work towards it.
 
-**[Try the database](https://naelissegal.github.io/css-crud/database/library/library.xhtml)** or
-**[play chess](https://naelissegal.github.io/css-crud/chess/chess.html)** in Chrome. The pages
+**[Try the database](https://naelissegal.github.io/css-crud/database/library/library.xhtml)**,
+**[play chess](https://naelissegal.github.io/css-crud/chess/chess.html)** or
+**[program the computer](https://naelissegal.github.io/css-crud/computer/c12/index.xhtml)** in Chrome. The pages
 have no JavaScript. CSS does all the work.
 
 ## What works so far
@@ -34,7 +35,18 @@ The same engine, keeping a chess game instead of tables. The CSS works out all t
 and the computer player is CSS too. It shows how far the engine can go: a page with 600 turns,
 where every move is checked against the rules and the computer's replies are worked out in CSS.
 
-Both need a recent version of Chrome (tested on Chrome 158). This code doesn't work in Firefox or
+### A computer
+
+`computer/` is a processor with 4,096 words of memory, worked out in CSS. You type a program in its
+assembly language with on-screen keys. An assembler, written in the computer's own machine code,
+turns it into machine code, and the computer runs it. Each click runs up to 216 instructions. A test
+compares every word of memory and every register with a plain JavaScript version after each click.
+Last run: 554 clicks, 0 wrong.
+
+The aim is for it to compile its own compiler one day. It can't yet. More in
+[`computer/README.md`](computer/README.md).
+
+All of these need a recent version of Chrome (tested on Chrome 158). This code doesn't work in Firefox or
 Safari, although it can with different code that's less clean (not in this repo). You can also
 download this repo (Code > Download ZIP) and open the pages from it.
 
@@ -185,7 +197,7 @@ without building again, but a full build will replace your changes. Add `--page-
 - **Data is stored as whole numbers** from -999,999 to 999,999. Each one can have up to 1,000,000
   different values.
 - **Input is clicks**, including on-screen keys. CSS can't read what's typed in a normal text box.
-- **Saving a copy.** The open `<details>` elements hold the data, so a saved copy of the page's live HTML keeps it. We tested this by reopening a copy, not through
+- **Saving a copy** (chess and the database; the computer can't do this yet). The open `<details>` elements hold the data, so a saved copy of the page's live HTML keeps it. We tested this by reopening a copy, not through
   Chrome's Save menu. There, use "Webpage, Complete". "HTML Only" and "Single File" aren't expected
   to keep the data. A reload loads the original page, where they're all closed.
 - **Keeping data after a reload is easy to add, but not with CSS alone.** A few lines of JavaScript
@@ -199,6 +211,7 @@ without building again, but a full build will replace your changes. Add `--page-
 
 - `database/`: the database (see its README)
 - `engine/`: the engine, the page's basic styles and the build script
+- `computer/`: the computer (see its README)
 - `chess/chess.html`: the game
 - `chess/games/chess/rules.css`: the rules of chess and the computer player
 - `chess/games/chess/eval.css`: the numbers the computer uses to choose moves

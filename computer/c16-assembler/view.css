@@ -1,0 +1,51 @@
+:root{--bg:#131a20;--ink:#e0e6e8;--panel:#26353f;--accent:#94e6bc;--warn:#fe996c;--font:Menlo,monospace;font:14px/1.5 var(--font)}
+.app{--app-width:890px;margin:24px auto}h1{font:700 18px var(--font);letter-spacing:1.5px}h1 span,strong,summary{color:var(--accent)}
+.columns{gap:20px}.columns section{flex:1 1 367px}.label{color:#9eb1be;font:12px/24px var(--font)}
+.srcBox{anchor-name:--source;display:grid;grid-template-rows:repeat(12,31px);background:#0a1015}
+.msg-slot{height:53px}.outputBox{height:44px;anchor-name:--output}
+.keys{display:flex;gap:5px;margin:9px 0;align-items:center}
+.keys b{flex:1;display:grid;place-items:center;height:32px;background:var(--panel);box-shadow:inset 0 -2px #0004;border-radius:4px;font:13px var(--font);color:#dae1e4}
+.keys .go{color:#09372a;background:var(--accent);font-weight:bold;flex:1.4}
+.keys.ops,.keys.hex{display:grid;grid-template-columns:repeat(9,1fr)}.keys.hex{grid-template-columns:repeat(8,1fr)}.hex b{color:#fed487}
+.rewind-slot{width:auto;margin:0}.app p{color:#b4c3cb;font:15px/1.6 system-ui}
+summary{cursor:pointer}pre{overflow:auto;font-size:12px}
+.source,.status,.result,.r > details > summary{position:fixed;left:anchor(left);top:anchor(top);width:anchor-size(width);height:anchor-size(height);box-sizing:border-box}
+.source{position-anchor:--source;display:grid;grid-template-rows:repeat(12,1fr)}
+.r > details > summary{pointer-events:auto;cursor:pointer}
+.r > details > summary:hover{background:#ffffff1a}
+@container style(--rewind:1) and style(--head:0){
+ .t > .r > details[open] > summary{position-anchor:--rewind-slot;pointer-events:auto;font:13px var(--font)}
+ .t > .r > details[open] > summary::before{content:"Undo"}
+}
+@counter-style nib{system:numeric;symbols:"0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "A" "B" "C" "D" "E" "F"}
+@counter-style word{system:extends nib;pad:4 "0"}
+@counter-style byte{system:extends nib;pad:2 "0"}
+@property --index{syntax:"<integer>";inherits:true;initial-value:0}
+@property --base{syntax:"<integer>";inherits:true;initial-value:0}
+@property --name{syntax:"<integer>";inherits:true;initial-value:0}
+@property --label{syntax:"<integer>";inherits:true;initial-value:0}
+.source div{display:grid;grid-template-columns:1fr 1fr 1.5fr 1fr 1fr 1fr 2fr;align-items:center;text-align:center;box-shadow:inset 0 -1px #ffffff0e;
+ --index:calc(sibling-index() - 1);--base:calc(192 + var(--index) * 5);
+ --label:--read0(var(--base));--name:--read0(calc(var(--base) + 1));
+ counter-reset:n sibling-index() l calc(var(--label) - 1) a --read0(calc(var(--base) + 2)) b --read0(calc(var(--base) + 3)) c --read0(calc(var(--base) + 4)) w --read0(calc(176 + var(--index)));
+ background:if(style(--index:var(--row)):#2c4750;else:transparent)}
+.source span::before{content:counter(n);color:#92a2ac}
+.source i{color:#9edaca;font-style:normal}
+.source b{font-weight:normal}
+.source b:nth-child(2)::before{content:if(style(--label:0):"·";else:counter(l,nib))}
+.source b:nth-child(4)::before{content:counter(a,nib)}
+.source b:nth-child(5)::before{content:counter(b,nib)}
+.source b:nth-child(6)::before{content:counter(c,nib)}
+.source em::before{content:counter(w,word);font-style:normal;color:#b0c5d1}
+@container style(--index:var(--row)){
+ .source b:nth-child(2){background:if(style(--field:0):#785a29;else:transparent)}
+ .source b:nth-child(4){background:if(style(--field:1):#785a29;else:transparent)}
+ .source b:nth-child(5){background:if(style(--field:2):#785a29;else:transparent)}
+ .source b:nth-child(6){background:if(style(--field:3):#785a29;else:transparent)}
+}
+.status{position-anchor:--msg;counter-reset:line var(--m254) pc var(--pc) n var(--cycles) free calc(192 - var(--turn));white-space:pre;font-size:13px}
+.status::before{display:block;color:var(--accent);content:if(style(--m253:0):"Source ready";style(--m253:1):"Pass 1   ·   Labels";style(--m253:2):"Pass 2   ·   Emit";style(--m253:4):"Duplicate label on line " counter(line);style(--m253:5):"Unknown mnemonic on line " counter(line);style(--m253:6):"Undefined label on line " counter(line);style(--halt:1):"Halted";style(--pc:176):"Assembled   ·   Ready to run";else:"Running")}
+.status::after{content:"PC " counter(pc,byte) "    Cycles " counter(n) "    Free " counter(free);color:#afc1cb}
+.result{position-anchor:--output;counter-reset:out var(--m252);font:18px/42px var(--font);color:#fed487}
+.result::before{content:"Output   " counter(out)}
+.edge{font:13px var(--font);z-index:10;background:var(--bg);color:var(--warn)}

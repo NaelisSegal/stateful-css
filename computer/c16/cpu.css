@@ -1,0 +1,36 @@
+/* C16. All execution is on the current .r. wiring.css repeats the stage template
+   and supplies --read0..24 (RAM + registers with newest matching write first).
+   Stylesheet computations stay integral and below 1e6 between properties. */
+@function --byte(--n <integer>) returns <integer>{ result: mod(var(--n),256); }
+@function --nib(--n <integer>,--place <integer>) returns <integer>{
+  result: mod(round(down,var(--n) / var(--place)),16);
+}
+@property --pad { syntax:'<integer>'; inherits:false; initial-value:0; }
+@property --budget { syntax:'<integer>'; inherits:false; initial-value:0; }
+@property --picked { syntax:'<integer>'; inherits:false; initial-value:0; }
+@property --offset { syntax:'<integer>'; inherits:false; initial-value:0; }
+@property --patch { syntax:'<integer>'; inherits:false; initial-value:0; }
+@property --cold { syntax:'<integer>'; inherits:false; initial-value:0; }
+.r {
+  --pad: if(style(--k: 7) or style(--k: 8): 0; else: var(--k));
+  --budget: if(style(--k: 0): 0; style(--k: 8): 1; else: calc(24 * clamp(0,8 - var(--k),1)));
+  --cold: if(style(--k: 40): 1; else: 0);
+  --patch: if(style(--k: 27): 1; else: 0);
+  --offset: mod(var(--cursor),8);
+  --picked: if(style(--k: 28): var(--draft); style(--k: 29): mod(var(--cursor) - 8,256);
+    style(--k: 30): mod(var(--cursor) + 8,256); style(--k: 39): var(--pc);
+    else: calc(var(--cursor) - var(--offset) + var(--k) - 31));
+  /* Reject execution when halted, overlong words, incomplete deposits and invalid addresses. */
+  --legal: if(style(--k: 0): 0; style(--k: 27): if(style(--digits: 4): 1; else: 0);
+    style(--k: 28): calc(clamp(0,var(--digits),1) * clamp(0,256 - var(--draft),1));
+    style(--k: 10): min(1,var(--digits));
+    else: calc(1 - min(1,var(--budget)) * var(--halt)
+     - clamp(0,var(--k) - 10,1) * clamp(0,27 - var(--k),1) * clamp(0,var(--digits) - 3,1)));
+  --cursor-new: if(style(--cold: 1): 0; style(--patch: 1): mod(var(--cursor) + 1,256);
+    else: calc(var(--cursor) + clamp(0,var(--k) - 27,1) * (var(--picked) - var(--cursor))));
+  --digits-new: calc(clamp(0,var(--k) - 10,1) * clamp(0,27 - var(--k),1) * (var(--digits) + 1));
+  --draft-new: mod((var(--draft) * 16 + var(--k) - 11) * min(1,var(--digits-new)),65536);
+  --pc-new: if(style(--cold: 1): var(--init-pc); style(--k: 9): var(--cursor); else: var(--ip24));
+  --halt-new: if(style(--cold: 1) or style(--k: 9): 0; else: var(--stop24));
+  --cycles-new: if(style(--cold: 1): 0; else: mod(var(--cycles) + var(--count24),65536));
+}

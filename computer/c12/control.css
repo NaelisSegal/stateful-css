@@ -1,0 +1,49 @@
+@property --go{syntax:'<integer>';inherits:true;initial-value:0}
+@property --writing{syntax:'<integer>';inherits:true;initial-value:0}
+.t{--go:if(style(--k:1) or style(--k:2):1;else:0)}
+.r {
+ --writing:min(1,var(--budget));
+ --go:if(style(--budget:24) and style(--pause24:0):1;else:0);
+ --legal:if(style(--k:0):0;else:1);
+ --budget:if(style(--k:1):24;style(--k:2):1;else:0);
+ --fuel1:if(style(--k:1) and style(--pause24:0):24;else:0);
+ --editing:if(style(--k:0) or style(--k:1) or style(--k:2) or style(--k:6) or style(--k:7):0;else:1);
+ --len-new:if(style(--k:4):0;style(--k:5):max(0,var(--len) - 1);
+  else:min(1024,var(--len) + clamp(0,var(--k) - 7,1)));
+ --window-new:if(style(--k:6):mod(var(--window) - 1,256);style(--k:7):mod(var(--window) + 1,256);else:var(--window));
+ --wa0:if(style(--ok:1) and (not style(--wv0:0)) and (not style(--len:1024)):calc(1024 + var(--len));else:-1);
+ --ip0:var(--pc);--stop0:var(--halt);--pause0:var(--halt);--count0:0;
+ --halt-new:if(style(--editing:1):0;style(--budget:0):var(--halt);else:var(--stop24));
+ --cycles-new:if(style(--editing:1):0;else:mod(var(--cycles) + var(--count24),65536));
+ --pc-new:if(style(--editing:1):0;style(--budget:0):var(--pc);else:var(--ip24));
+}
+.commit,.r.inner{display:contents}
+.t > .r > .commit{display:none}
+.t > .r > input:checked ~ .commit{display:contents}
+.r.inner{--k:0;--ok:var(--live);--head:0;--cur:0}
+.r.inner.odd{--budget:var(--fuel1);--fuel2:if(style(--pause24:0):var(--budget);else:0);--fuel1:inherit}
+.r.inner.even{--budget:var(--fuel2);--fuel1:if(style(--pause24:0):var(--budget);else:0)}
+.r > input {
+ display:if(style(--cur:1):block;else:none);
+ appearance:none;background:transparent;margin:0;border:none;
+ pointer-events:auto;cursor:pointer;position:fixed;
+ left:anchor(left);top:anchor(top);width:anchor-size(width);height:anchor-size(height);
+}
+.r > input:hover {background:#fff2}
+.r > input:checked {display:if(style(--head:1):block;else:none);position-anchor:--rewind-slot}
+/* Undo is the reset button of the previous turn's form, shown by the turn that is waiting.
+   A refused input stays checked on that turn and takes the slot until it is cleared. */
+.r > form{display:none}
+.r > .undo {
+ display:if(style(--head:1):block;else:none);
+ appearance:none;background:transparent;margin:0;padding:0;border:none;
+ pointer-events:auto;cursor:pointer;position:fixed;position-anchor:--rewind-slot;
+ left:anchor(left);top:anchor(top);width:anchor-size(width);height:anchor-size(height);
+}
+.r > .undo:hover {background:#fff2}
+.r > input:checked ~ .undo {display:none}
+/* A chain's last element only hands the machine to the next chain, which draws the panel. */
+.t.tail.pass > .r > .o > div,.t.tail.pass > .r > .undo {display:none}
+/* Only a chain's last element hands state on, and this page has no view chain, so a turn that
+   is not the last draws no state boxes. */
+.t:not(.tail) > .r > .o > i{display:none}

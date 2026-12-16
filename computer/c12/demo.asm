@@ -1,0 +1,10 @@
+LI 1 0A
+CL @S
+LA FFF
+ST 2D0
+HL
+:S
+AD 221
+AI 1FF
+NZ 1@S
+RT

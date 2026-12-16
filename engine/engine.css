@@ -170,5 +170,9 @@
 /* ---- stretches after the first unfinished one are dormant ----
    Each stretch only looks at the one before it (+, not ~): a dormant stretch
    never has its last turn opened, so it keeps the next one dormant in turn,
-   and an input never makes the browser re-check every later stretch. */
-.st:not(:has(.t.last > .r > details[open])) + .st { display: none; }
+   and an input never makes the browser re-check every later stretch.
+   A page with bulk state (.live-gated, set by build.mjs) uses checkboxes and hides a
+   stretch that is not live by a style query in its channel sheet instead: this rule's
+   :has() would never see an open details there, and it would mark the whole stretch
+   so that every click re-checks every earlier turn. */
+.st:not(:has(.t.last > .r > details[open])) + .st:not(.live-gated) { display: none; }

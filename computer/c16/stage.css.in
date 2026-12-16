@@ -1,0 +1,21 @@
+/* S is this stage, P is the preceding stage. An inactive stage forwards PC and
+   halt, and emits no write. Its fetch is suppressed. */
+--runS: calc(min(1,max(0,var(--budget) - P)) * (1 - var(--pauseP)));
+--irS: if(style(--runS: 1): --fetchP(var(--ipP)); else: 0);
+--opS: mod(round(down,var(--irS) / 4096),16);
+--aS: mod(round(down,var(--irS) / 256),16);
+--bS: mod(round(down,var(--irS) / 16),16);
+--cS: mod(var(--irS),16);
+--immS: mod(var(--irS),256);
+--raS: if(style(--runS: 1): --readP(calc(256 + var(--aS))); else: 0);
+--rbS: if(style(--runS: 1): --readP(calc(256 + var(--bS))); else: 0);
+--rcS: if(style(--runS: 1): --readP(calc(256 + var(--cS))); else: 0);
+--ixS: mod(var(--rbS) + var(--cS),256);
+--waS: --dest(var(--opS),var(--aS),var(--ixS),var(--immS));
+--wbS: round(down,var(--waS) / 16);
+--wvS: if(style(--opS: 3): --loadP(var(--ixS)); style(--opS: 14): --loadP(var(--immS));
+  else: --alu(var(--opS),var(--raS),var(--rbS),var(--rcS),var(--immS)));
+--stopS: if(style(--opS: 0) and style(--aS: 2): 1; else: var(--stopP));
+--pauseS: if(style(--opS: 0) and (style(--aS: 1) or style(--aS: 2)): 1; else: var(--pauseP));
+--ipS: if(style(--runS: 0): var(--ipP); else: --next(var(--opS),var(--aS),var(--raS),var(--immS),var(--ipP)));
+--countS: calc(var(--countP) + var(--runS));

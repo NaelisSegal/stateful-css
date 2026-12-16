@@ -1,0 +1,40 @@
+/* A run key starts one batch. The remaining banks keep running only if the
+   preceding bank ran through to the end, with no WAIT or HALT. */
+@property --pad {syntax:'<integer>';inherits:false;initial-value:0}
+@property --budget {syntax:'<integer>';inherits:false;initial-value:0}
+@property --oddFuel {syntax:'<integer>';inherits:true;initial-value:0}
+@property --evenFuel {syntax:'<integer>';inherits:true;initial-value:0}
+@property --cold {syntax:'<integer>';inherits:false;initial-value:0}
+@property --patch {syntax:'<integer>';inherits:false;initial-value:0}
+@property --digit {syntax:'<integer>';inherits:false;initial-value:0}
+@property --opkey {syntax:'<integer>';inherits:false;initial-value:0}
+@property --setfield {syntax:'<integer>';inherits:false;initial-value:0}
+@property --setrow {syntax:'<integer>';inherits:false;initial-value:0}
+@property --source {syntax:'<integer>';inherits:false;initial-value:0}
+@property --symbol {syntax:'<integer>';inherits:false;initial-value:0}
+@property --reboot {syntax:'<integer>';inherits:false;initial-value:0}
+.r {
+ --pad: max(0,var(--k) - 58);
+ --budget: if(style(--k: 1) or style(--k: 3): 24;style(--k: 2): 1;else:calc(24 * min(1,var(--pad))));
+ --oddFuel: if(style(--k: 1) and style(--pause24: 0): 24;else:0);
+ --digit:clamp(0,min(var(--k) - 16,33 - var(--k)),1);
+ --opkey:clamp(0,min(var(--k) - 32,51 - var(--k)),1);
+ --setfield:clamp(0,min(var(--k) - 50,55 - var(--k)),1);
+ --setrow:clamp(0,min(var(--k) - 4,17 - var(--k)),1);
+ --cold:if(style(--k:4) or style(--k:55) or style(--k:56) or style(--k:57) or style(--k:58):1;else:calc(var(--digit) + var(--opkey)));
+ --legal:if(style(--k:0):0;else:calc(1 - var(--halt) * min(1,var(--budget))));
+ --row-new:if(style(--k:4) or style(--k:57):0;style(--setrow:1):calc(var(--k) - 5);else:var(--row));
+ --field-new:if(style(--setfield:1):calc(var(--k) - 51); style(--opkey:1):1;style(--digit:1):min(3,var(--field) + 1);
+   style(--k:4) or style(--k:57) or style(--setrow:1):0;else:var(--field));
+ --source:calc(192 + 5 * var(--row) + var(--field) + min(1,var(--field)));
+ --halt-new:if(style(--cold:1):0;else:var(--stop24));
+ --cycles-new:if(style(--cold:1):0;else:mod(var(--cycles) + var(--count24),65536));
+ --pc-new:if(style(--cold:1):0;else:var(--ip24));
+}
+/* Intermediate CPU steps have no controls and cannot create turns.
+   Their source and all other RAM use the ordinary write-forwarding path. */
+.r.inner{--k:0;--ok:var(--live);--head:0;--cur:0;display:contents}
+.r.inner.odd{--budget:var(--oddFuel);--evenFuel:if(style(--pause24:0):var(--budget);else:0);--oddFuel:inherit}
+.r.inner.even{--budget:var(--evenFuel);--oddFuel:if(style(--pause24:0):var(--budget);else:0)}
+.t > .r > .inner{display:none}
+.t > .r > details[open] ~ .inner,.r.inner > .t{display:contents}

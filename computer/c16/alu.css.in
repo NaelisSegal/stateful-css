@@ -1,0 +1,22 @@
+@function --dest(--op <integer>,--a <integer>,--index <integer>,--imm <integer>) returns <integer>{
+  result: if(style(--op: 4): var(--index); style(--op: 15): var(--imm);
+    style(--op: 0) or style(--op: 10) or style(--op: 11) or style(--op: 12): -1;
+    else: calc(256 + var(--a)));
+}
+@function --alu(--op <integer>,--ra <integer>,--rb <integer>,--rc <integer>,--imm <integer>) returns <integer>{
+  result: if(style(--op: 1): var(--imm);
+    style(--op: 2): mod(var(--ra) + mod(var(--imm) + 128,256) - 128,65536);
+    style(--op: 5): mod(var(--rb) + var(--rc),65536);
+    style(--op: 6): mod(var(--rb) - var(--rc),65536);
+    style(--op: 7): mod(var(--rb) * var(--rc),65536);
+    style(--op: 8) and (not style(--rc: 0)): round(down,var(--rb) / var(--rc));
+    style(--op: 9) and (not style(--rc: 0)): mod(var(--rb),var(--rc));
+    style(--op: 13): var(--pad);
+    style(--op: 4) or style(--op: 15): var(--ra); else: 0);
+}
+@function --next(--op <integer>,--a <integer>,--ra <integer>,--imm <integer>,--ip <integer>) returns <integer>{
+  result: if((style(--op: 0) and style(--a: 1)) or style(--op: 12)
+    or (style(--op: 10) and style(--ra: 0))
+    or (style(--op: 11) and (not style(--ra: 0))): var(--imm);
+    else: mod(var(--ip) + 1,256));
+}

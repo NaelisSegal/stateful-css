@@ -1,0 +1,3 @@
+// evaluate_script on a fresh lab tab. Time to first synchronized cycle count.
+// Undo outside the timer returns to the same boot image between measurements.
+async()=>{let c=getComputedStyle(document.querySelector('.vu'));let run=[];for(let key of [5,2,3,1,1,3,2,5,3,2,1,5,1,5,2,3,2,1,5,3]){let el=document.querySelector('details[name=a1]:nth-of-type('+key+') summary');let start=performance.now();el.click();let cycles=+c.getPropertyValue('--cycles');let finish=performance.now();run.push([key,cycles,Math.round(finish-start)]);el.click();if(+c.getPropertyValue('--turn')!==0)throw Error('undo')}return run}
