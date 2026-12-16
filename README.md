@@ -7,7 +7,8 @@ new data from the old. There's no JavaScript.
 
 You write that rule in CSS, and the engine in this repo does the remembering, which CSS can't
 normally do. With that one idea you can build a database, a chess opponent, or a small computer that
-runs its own assembler. All three are here.
+runs its own assembler. All three are here. The goal is [a Rust compiler that runs in CSS and
+compiles itself](#the-goal-a-rust-compiler-that-compiles-itself-in-css).
 
 **[Try the database](https://naelissegal.github.io/stateful-css/database/library/library.xhtml)**,
 **[play chess](https://naelissegal.github.io/stateful-css/chess/chess.html)** or
@@ -48,12 +49,38 @@ turns it into machine code, and the computer runs it. Each click runs up to 216 
 compares every word of memory and every register with a plain JavaScript version after each click.
 Last run: 554 clicks, 0 wrong.
 
-The aim is for it to compile its own compiler one day. It can't yet. More in
-[`computer/README.md`](computer/README.md).
+More in [`computer/README.md`](computer/README.md).
 
 All of these need a recent version of Chrome (tested on Chrome 158). This code doesn't work in Firefox or
 Safari, although it can with different code that's less clean (not in this repo). You can also
 download this repo (Code > Download ZIP) and open the pages from it.
+
+## The goal: a Rust compiler that compiles itself, in CSS
+
+The long-term goal is a compiler for a small part of Rust that runs on the CSS computer. It would be
+written in the same small part of Rust that it compiles, so it could compile its own source code
+into a working copy of itself. That's called self-hosting.
+
+It's a small part of Rust, but it should have some of what makes Rust feel like Rust:
+
+- **real enums**, which can carry data
+- **`match`**, which refuses to compile if you miss a case
+- **a simple trait system**
+
+The compiler's source would be real Rust too, so the normal Rust compiler can check it.
+
+**None of the compiler exists yet.** This is the way there:
+
+1. A computer in CSS, with memory and function calls. *Done.*
+2. An assembler that runs on it. *Done.*
+3. The assembler rebuilds itself. *Next.*
+4. More memory, and a way to run for much longer. The page can run at most 64,800 instructions now,
+   and a compiler is likely to need far more.
+5. The Rust compiler, and then the compiler compiling itself.
+
+CSS can't save a file. So a small tool may copy the finished machine code from one page into the
+next. It only copies. All the compiling has to happen in CSS. [`GOAL.md`](computer/c12/GOAL.md) says
+what would count as proof.
 
 ## Limits of the database
 
