@@ -162,6 +162,25 @@ const suites = {
     s = performance.now(); await g.press(UNDO); console.log(`   Undo from the last turn: ${Math.round(performance.now() - s)} ms`);
     g.want('taken', await g.get('at'), TURNS - 1); await g.press(PREV); g.want('sum', await g.get('m4095'), 55);
   },
+  // Only when named: an endless program, C12_LONG instructions of it (default a million).
+  // Random numbers, loads and stores over half of memory, multiply, divide and calls.
+  long: { named: true, rom: words(`112D 21B5 1400 1507 0121 0725 0612 1509 0121 0825 0612 1508 0121 0725 0612 1600 2604 0131 0536
+    4730 8871 6884 5830 4931 9A89 AB19 644A 064B E01E D003 3401 0003`), async play(g) {
+    const goal = +(process.env.C12_LONG || 1e6);
+    await g.ev('T.watch = false'); await g.click(RUN);
+    let n = 0, t = performance.now(), slow = Infinity, fast = 0;
+    for (let i = 1; n < goal; i++) {
+      await sleep(10000);
+      const [now, bad] = await g.ev(`new Promise(r => requestAnimationFrame(() => { T.compare(); r([T.total(), T.bad.length]); }))`);
+      const s = performance.now(), rate = Math.round((now - n) / (s - t) * 1000); n = now; t = s;
+      if (i > 1) { slow = Math.min(slow, rate); fast = Math.max(fast, rate); }
+      if (i % 6 === 1) console.log(`   ${n} instructions, ${rate} a second, ${bad ? 'WRONG' : 'all equal'}`);
+      if (bad) return;
+      if (!rate) { g.wrong.push('stopped at ' + n); return; }
+    }
+    console.log(`   slowest 10 s: ${slow} a second, fastest: ${fast}`);
+    await g.press(UNDO); g.want('Undo stops it', await g.ev('T.total()'), 0);
+  } },
   async resize(g) {
     await g.click(RUN);
     for (const [w, h, d] of [[700, 600, 1], [1280, 900, 2], [390, 800, 3], [1280, 900, 1]]) {
@@ -201,7 +220,7 @@ async function open(suite) {
 
 if (process.argv[1] === import.meta.filename) {
   let failed = 0;
-  for (const name of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(suites)) {
+  for (const name of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(suites).filter(n => !suites[n].named)) {
     const suite = suites[name]; if (!suite) throw Error('no suite ' + name);
     const g = await open(suite), s = performance.now();
     try { await (suite.play ?? suite)(g); } catch (e) { g.wrong.push(String(e.message || e).slice(0, 300)); }
