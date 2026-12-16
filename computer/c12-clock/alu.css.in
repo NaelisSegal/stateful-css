@@ -1,0 +1,15 @@
+/* Operation x of the 0xBC instructions, on register B and register C. */
+@function --misc(--x <integer>,--b <integer>,--c <integer>) returns <integer>{
+ result:if(
+ style(--x:1):var(--c);
+ style(--x:2):clamp(0,var(--c) - var(--b),1);
+ style(--x:12):calc(1 - min(1,abs(var(--b) - var(--c))));
+ style(--x:3):clamp(0,mod(var(--c) + 32768,65536) - mod(var(--b) + 32768,65536),1);
+ style(--x:4):--and(var(--b),var(--c));
+ style(--x:5):calc(var(--b) + var(--c) - --and(var(--b),var(--c)));
+ style(--x:6):calc(var(--b) + var(--c) - 2 * --and(var(--b),var(--c)));
+ style(--x:7):mod(var(--b) * pow(2,mod(var(--c),16)),65536);
+ style(--x:8):round(down,var(--b) / pow(2,mod(var(--c),16)));
+ style(--x:9):calc(65535 - var(--c));
+ else:0);
+}

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cascade C12 · Clocked</title>
+<!-- @head -->
+</head>
+<body>
+<main class="app">
+<header><h1>Cascade <em>C12</em></h1><span>ASSEMBLY LAB / 4096 × 16</span></header>
+<p class="unsupported">This doesn't work in this browser, because it uses new CSS. Please open it in a recent version of Chrome.</p>
+<div class="columns">
+ <section class="left">
+  <div class="title">Source <span class="slot length"></span></div>
+  <div class="slot code"></div>
+  <div class="keypad"><!-- @keypad --></div>
+  <div class="row"><b class="key45">:</b><b class="key46">@</b><b class="key44">Space</b><b class="key47">Enter</b><b class="key5">⌫</b><b class="key4">Clear</b></div>
+ </section>
+ <section class="right">
+  <div class="title">Processor <span class="slot free"></span></div>
+  <div class="slot message"></div>
+  <div class="row controls"><b class="key1">Run</b><b class="key2">Step</b><b class="key3">Restart</b><b class="rewind">Undo</b></div>
+  <div class="title">Registers <span>R0 – RF</span></div>
+  <div class="slot registers"></div>
+  <div class="title">Memory <span class="slot address"></span></div>
+  <div class="slot memory"></div>
+  <div class="row"><b class="key6">← Previous</b><b class="key7">Next →</b></div>
+  <div class="title result">Output · FFF <span class="slot output"></span></div>
+ </section>
+</div>
+<p>Press <strong>Run</strong> to assemble the program on the left. It stops when you see “Assembled”. Press Run again to run it. The answer, 55, goes to FFF.</p>
+<details class="help"><summary>Writing a program</summary>
+<p>Choose Clear and use the on-screen keys. Enter ends a line. Try the four lines below for 42. Spaces between operand digits are optional. Each edit restarts the processor. Restart keeps the memory. Reload the page to bring the demo back.</p>
+<pre>LI 1 2A
+LA FFF
+ST 1D0
+HL
+</pre>
+<p>Use uppercase two-letter mnemonics. Start a label line with a colon and a letter. Refer to that label with @ and the letter. The text window shows up to 112 characters from the end. Undo takes the last click back, even while a program is running: the machine starts again and replays the clicks before it.</p>
+<a href="README.md">Instruction set and how it works ↗</a>
+</details>
+</main>
+<!-- @machine -->
+</body></html>

@@ -1,0 +1,61 @@
+/* One instruction. S is this stage, P the one before it, K the block it is in.
+   [reg x] reads register --xS and [mem x] reads memory at --xS: both look at the writes
+   made earlier in this step first, newest first. build.mjs writes those two lookups out. */
+
+/* Fetch. Only an address between the lowest and highest store so far can have changed. */
+--nfS:calc(clamp(0,var(--ipP) - var(--loP) + 1,1) * clamp(0,var(--hiP) - var(--ipP) + 1,1));
+--wS:if(style(--gP:0):-1;style(--nfS:0):--ram(var(--ipP));else:[mem ipP]);
+--oS:round(down,var(--wS) / 4096);
+--aS:mod(round(down,var(--wS) / 256),16);
+--bS:mod(round(down,var(--wS) / 16),16);
+--cS:mod(var(--wS),16);
+
+/* Operands: only the ones this instruction uses. -1 is a stage with nothing to do. */
+--raS:if(style(--oS:3) or style(--oS:5) or style(--oS:11) or style(--oS:12) or style(--oS:2):[reg a];else:0);
+--rbS:if(style(--oS:-1) or style(--oS:1) or style(--oS:3) or style(--oS:11) or style(--oS:12) or style(--oS:13) or style(--oS:14) or style(--oS:15):0;else:[reg b]);
+--rcS:if(style(--oS:0) or style(--oS:6) or style(--oS:7) or style(--oS:8) or style(--oS:9) or style(--oS:10):[reg c];else:0);
+--atS:if(style(--oS:4) or style(--oS:5):mod(var(--rbS) + var(--cS),4096);else:-1);
+
+/* Where the result goes: --eS is a memory address, --tS a register, -1 is neither. */
+--eS:if(style(--oS:5):var(--atS);else:-1);
+--tS:if(style(--oS:-1) or style(--oS:5) or style(--oS:11) or style(--oS:12) or style(--oS:13):-1;
+ style(--oS:14):15;style(--oS:15):13;
+ style(--oS:0):if(style(--aS:0) or style(--aS:10) or style(--aS:13) or style(--aS:14) or style(--aS:15):-1;style(--aS:11):15;else:var(--bS));
+ else:var(--aS));
+
+/* The result. Naming rb and rc in a test first makes Chrome finish them before it calls
+   the shared function: a call inside a call to the same function comes back as 0. */
+--nlS:if(style(--oS:4):calc(clamp(0,var(--atS) - var(--loP) + 1,1) * clamp(0,var(--hiP) - var(--atS) + 1,1));else:0);
+--xS:if(style(--tS:-1) and style(--eS:-1):0;
+ style(--oS:4):if(style(--nlS:0):--ram(var(--atS));else:[mem atS]);
+ style(--oS:3):mod(var(--raS) + mod(mod(var(--wS),256) + 128,256) - 128,65536);
+ style(--oS:1):mod(var(--wS),256);
+ style(--oS:6):mod(var(--rbS) + var(--rcS),65536);
+ style(--oS:0):if(style(--aS:11):mod(var(--ipP) + 1,4096);style(--rbS:-1) or style(--rcS:-1):0;
+  else:--misc(var(--aS),var(--rbS),var(--rcS)));
+ style(--oS:5):var(--raS);
+ style(--oS:7):mod(var(--rbS) - var(--rcS),65536);
+ style(--oS:14):mod(var(--ipP) + 1,4096);
+ style(--oS:15):mod(var(--wS),4096);
+ style(--oS:8):mod(var(--rbS) * var(--rcS),65536);
+ style(--oS:2):calc(256 * mod(var(--wS),256) + mod(var(--raS),256));
+ style(--rcS:0):0;
+ style(--oS:9):round(down,var(--rbS) / var(--rcS));
+ else:mod(var(--rbS),var(--rcS)));
+
+/* Stores so far in this step, and the range of addresses they are in. */
+--nS:if(style(--eS:-1):var(--nP);else:calc(var(--nP) + 1));
+--loS:if(style(--eS:-1):var(--loP);else:min(var(--loP),var(--eS)));
+--hiS:if(style(--eS:-1):var(--hiP);else:max(var(--hiP),var(--eS)));
+
+/* Go on? Not after a halt, a wait, or the store that fills the last slot. */
+--gS:if(style(--oS:0) or style(--oS:-1) or style(--oS:5):if(style(--wS:-1) or style(--wS:1) or style(--wS:2) or style(--nS:%STORES%):0;else:1);else:1);
+--yS:if(style(--wS:1):1;style(--wS:2):2;else:var(--yP));
+--kS:calc(var(--kP) + min(1,1 + var(--oS)));
+--ipS:if(style(--oS:-1):var(--ipP);
+ style(--oS:12):mod(var(--ipP) + 1 + min(1,var(--raS)) * (mod(mod(var(--wS),256) + 128,256) - 128),4096);
+ style(--oS:11):mod(var(--ipP) + 1 + (1 - min(1,var(--raS))) * (mod(mod(var(--wS),256) + 128,256) - 128),4096);
+ style(--oS:13) or style(--oS:14):mod(var(--wS),4096);
+ style(--wS:3):mod([link],4096);
+ style(--oS:0) and (style(--aS:10) or style(--aS:11)):mod(var(--rbS),4096);
+ else:mod(var(--ipP) + 1,4096));

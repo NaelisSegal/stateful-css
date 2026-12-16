@@ -1,0 +1,82 @@
+/* The clocked C12: what each element is for.
+
+   .tape   holds the clicks (.turn, one <details> opened each) and how many were taken.
+   .log    the stores of the last two steps.
+   .ram    4,096 words in lines of 8. A line is an animation that runs only in the step
+           after a store to it, and is paused the rest of the time, which holds its words.
+   .bus    the registers, the PC and the newest click.
+   .cpu    reads all of these, works out a batch of instructions, and fills the boxes.
+
+   Values go from .cpu back up to the others in the boxes of .ports. A box's place is the
+   value, a view timeline reads the place, and an animation further out turns it back into a
+   number. The browser reads timelines again after layout, so what a step puts in a box is
+   there for the next step. That is the clock: a step starts because the last one finished,
+   so a slow frame loses nothing. .ram is outside .bus so that memory is left alone in steps
+   that store nothing.
+
+   The machine only ever takes the next click when it has stopped, and the same clicks give
+   the same steps. So the open <details> are the whole state: a saved page or an Undo starts
+   from the boot image and works forward again. */
+
+/* ---- the tape ---- */
+/* Turns come in blocks of %PAGE%. Only the blocks with work to show are displayed: the one the
+   machine has reached, and the one holding the newest click and the next free turn. The
+   browser skips the rest, so a click late in a long session costs the same as the first. */
+.page{--before:calc(%PAGE% * (sibling-index() - 1));--near:calc(var(--at) - var(--before));
+ display:if(style(-%TAKE% < --near <= %PAGE%):contents;else:none)}
+.page:has([open]):not(:has(+ .page [open])),
+.page:has(>.turn:last-child>.keys>[open]) + .page:not(:has([open])){display:contents}
+.turn{display:contents;--i:calc(var(--before) + sibling-index());--rel:calc(var(--i) - var(--at))}
+/* the last turn taken and the next %TAKE% show the machine their number and key */
+.ev{display:if(style(0 <= --rel <= %TAKE%):block;else:none)}
+.ev b{view-timeline-axis:inline;--is:calc(64 * var(--i) + var(--k))}
+
+/* ---- boxes that carry values ---- */
+.ports{position:absolute;top:0;left:0;width:0;height:0;overflow:clip;visibility:hidden;pointer-events:none}
+.port{position:absolute;top:0;left:0;width:%PORT%px;height:%PORT%px;overflow:hidden;contain:strict}
+.port>i{display:block;width:%PORT2%px;height:%PORT2%px}
+.port>b{position:absolute;width:0;height:0;left:calc(%PORT%px - 1px * var(--is));top:calc(%PORT%px - 1px * var(--and))}
+
+/* ---- what the machine does next ---- */
+/* A key counts when the machine has stopped and the box shows the turn it is waiting for:
+   for one step after a key is taken the box still shows the old turn. */
+.bus{
+ --pvk:mod(var(--pv),64);
+ --fresh:calc(1 - min(1,abs(round(down,var(--ev1) / 64) - var(--at) - 1)));
+ --same:calc(1 - min(1,abs(round(down,var(--pv) / 64) - var(--at))));
+ /* the last key taken has been closed or changed: start again from the boot image */
+ --undo:if(style(--at:0) or style(--same:0):0;else:min(1,abs(var(--pvk) - var(--lk))));
+ --do:if(style(--up:0) or style(--undo:1):99;style(--st:0) or style(--fresh:0):0;else:mod(var(--ev1),64));
+ --go:if(style(--up:1) and style(--st:0) and style(--undo:0):1;else:0);
+}
+.cpu{
+ --ip0:var(--pc);--g0:1;--n0:0;--lo0:%WORDS%;--hi0:-1;--y0:0;--k0:0;
+ --up-new:if(style(--undo:1):0;else:1);
+ --beat-new:if(style(--l0-new:0):var(--beat);else:calc(1 - var(--beat)));
+ /* 0 running, 1 halted, 2 waiting for Run, 3 not started */
+ --st-new:if(style(--edit:1):3;style(--do:1) or style(--do:2):if(style(--st:1):1;else:0);
+  style(--go:0):var(--st);style(--y%N%:0) and style(--one:1):2;else:var(--y%N%));
+ --one-new:if(style(--do:1):0;style(--do:2):1;style(--do:0):var(--one);else:0);
+ --pc-new:if(style(--edit:1):0;style(--go:1):var(--ip%N%);else:var(--pc));
+ --count:if(style(--go:1):calc(var(--cyc) + var(--k%N%));else:var(--cyc));
+ --cyc-new:if(style(--edit:1):0;else:mod(var(--count),65536));
+ --mega-new:if(style(--edit:1):0;else:min(65535,var(--mega) + round(down,var(--count) / 65536)));
+}
+/* Step: the first stage is also the last. */
+@container style(--one:1){.cpu{--g1:0}}
+
+/* ---- keys ---- */
+/* The number of clicks taken changes above all the turns. A turn whose keys are hidden hides
+   them as one box, so the browser does not visit its 47 keys each time. */
+.keys{display:none}
+.page:first-child>.turn:first-child>.keys:not(:has(>[open])),
+.page:has(>.turn:last-child>.keys>[open]) + .page>.turn:first-child>.keys:not(:has(>[open])),
+.turn:has(>.keys>[open]) + .turn>.keys:not(:has(>[open])),
+.page:not(:has(+ .page [open]))>.turn:not(:has(+ .turn>.keys>[open]))>.keys:has(>[open]){display:contents}
+/* Undo is the newest open key, shown over the Undo button. Closing it takes the click back. */
+.keys:has(>[open])>details:not([open]){display:none}
+summary.key{position:fixed;left:anchor(left);top:anchor(top);width:anchor-size(width);height:anchor-size(height);
+ list-style:none;cursor:pointer;border-radius:4px}
+summary.key:hover{background:#fff2}
+summary.key:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.keys>details[open]>summary.key{position-anchor:--rewind}
