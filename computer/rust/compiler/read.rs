@@ -108,55 +108,67 @@ impl Compiler {
             self.tok = Tok::Byte;
             return;
         }
-        let n = self.find_name(start, at - start, hash as usize % BUCKETS);
+        let n = self.find_name(start, at - start, hash);
         self.num = n;
         self.tok = if n <= KEYWORDS { keyword(n) } else { Tok::Name };
     }
 
     // Names are numbered from 1, so that the same name is the same number.
-    fn find_name(&mut self, start: u16, len: u16, bucket: usize) -> u16 {
-        let mut n = self.buckets[bucket];
+    fn find_name(&mut self, start: u16, len: u16, hash: u16) -> u16 {
+        if len > 31 {
+            self.fail(Why::TooMany);
+        }
+        let key = len << 11 | hash;
+        let mut n = self.buckets[hash as usize % BUCKETS];
         while n != 0 {
-            if self.name_len[n as usize] == len {
-                let at = self.name_at[n as usize];
+            if self.name_key[n as usize] == key {
+                let mut at = self.name_at[n as usize];
                 let mut i = 0;
-                while i < len && self.letter[(at + i) as usize] == text(start + i) {
-                    i += 1;
+                while i < len && self.letters[at as usize] == self.two_letters(start, i, len) {
+                    i += 2;
+                    at += 1;
                 }
-                if i == len {
+                if i >= len {
                     return n;
                 }
             }
             n = self.name_next[n as usize];
         }
+        let at = self.letter;
         let mut i = 0;
         while i < len {
-            self.add_letter(text(start + i));
-            i += 1;
+            self.add_letters(self.two_letters(start, i, len));
+            i += 2;
         }
-        self.add_name(len, bucket)
+        self.add_name(at, key)
     }
 
-    fn add_letter(&mut self, c: u16) {
-        if self.letters as usize >= LETTERS {
+    // The letters of a name are kept two to a word.
+    fn two_letters(&self, start: u16, i: u16, len: u16) -> u16 {
+        let c = text(start + i);
+        if i + 1 < len { c | text(start + i + 1) << 8 } else { c }
+    }
+
+    fn add_letters(&mut self, two: u16) {
+        if self.letter as usize >= LETTERS {
             self.fail(Why::TooMany);
         }
-        self.letter[self.letters as usize] = c;
-        self.letters += 1;
+        self.letters[self.letter as usize] = two;
+        self.letter += 1;
     }
 
-    // Its letters are the last ones added.
-    fn add_name(&mut self, len: u16, bucket: usize) -> u16 {
+    fn add_name(&mut self, at: u16, key: u16) -> u16 {
         self.names += 1;
-        let n = self.names;
-        if n as usize >= NAMES {
+        let n = self.names as usize;
+        if n >= NAMES {
             self.fail(Why::TooMany);
         }
-        self.name_at[n as usize] = self.letters - len;
-        self.name_len[n as usize] = len;
-        self.name_next[n as usize] = self.buckets[bucket];
-        self.buckets[bucket] = n;
-        n
+        let bucket = (key & 0x7FF) as usize % BUCKETS;
+        self.name_at[n] = at;
+        self.name_key[n] = key;
+        self.name_next[n] = self.buckets[bucket];
+        self.buckets[bucket] = n as u16;
+        n as u16
     }
 
     // Number the words that mean something to the compiler.
@@ -164,14 +176,23 @@ impl Compiler {
         let words = WORDS.as_bytes();
         let mut hash = 0;
         let mut len = 0;
+        let mut at = 0;
+        let mut last = 0;
         for i in 0..words.len() {
             let c = words[i] as u16;
             if c == 32 {
-                self.add_name(len, hash as usize % BUCKETS);
+                if len & 1 != 0 {
+                    self.add_letters(last);
+                }
+                self.add_name(at, len << 11 | hash);
+                at = self.letter;
                 hash = 0;
                 len = 0;
             } else {
-                self.add_letter(c);
+                if len & 1 != 0 {
+                    self.add_letters(last | c << 8);
+                }
+                last = c;
                 hash = (hash * 31 + c) & 0x7FF;
                 len += 1;
             }

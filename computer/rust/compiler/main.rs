@@ -25,23 +25,23 @@ mod items;
 use machine::*;
 
 // Memory, while it runs.
-const REPORT: u16 = 0x8FF0; // what went wrong (0 is nothing), where, in which file; then the
+const REPORT: u16 = 0x95F0; // what went wrong (0 is nothing), where, in which file; then the
                             // length of the code, and of the memory its main wants after it
-const OUT: u16 = 0x9000; // the code
-const MOST: u16 = 0x5000; // and how long it can be
+const OUT: u16 = 0x9600; // the code
+const MOST: u16 = 0x5A00; // and how long it can be. The stack comes down to meet it.
 
-const NAMES: usize = 900;
-const LETTERS: usize = 6000;
+const NAMES: usize = 760;
+const LETTERS: usize = 2600; // two to a word
 const BUCKETS: usize = 256;
-const TYPES: usize = 160;
-const MEMBERS: usize = 500;
-const PAYLOADS: usize = 64;
-const FNS: usize = 300;
-const PARAMS: usize = 700;
-const TAKEN: usize = 200;
+const TYPES: usize = 90;
+const MEMBERS: usize = 480;
+const PAYLOADS: usize = 40;
+const FNS: usize = 240;
+const PARAMS: usize = 540;
+const TAKEN: usize = 80;
 const LOCALS: usize = 64;
 const STRINGS: usize = 64;
-const FIXES: usize = 700;
+const FIXES: usize = 250;
 
 // Registers. R0 is always zero. R1 to R3 are for a moment's use. Values that an expression is
 // still working on are in FIRST to LAST. Arguments and results travel there too. Variables are
@@ -315,7 +315,7 @@ struct Compiler {
     files: u16,
     main: u16,
     names: u16,
-    letters: u16,
+    letter: u16,
     types: u16,
     members: u16,
     payloads: u16,
@@ -325,9 +325,9 @@ struct Compiler {
     derives: u16, // 1 for Copy, 2 for PartialEq
 
     name_at: [u16; NAMES],
-    name_len: [u16; NAMES],
+    name_key: [u16; NAMES], // its length and hash
     name_next: [u16; NAMES],
-    letter: [u16; LETTERS],
+    letters: [u16; LETTERS],
     buckets: [u16; BUCKETS],
     global: [Global; NAMES],
     global_val: [u16; NAMES], // a const's value, or the number of the fn or type
@@ -397,9 +397,9 @@ fn main() {
         result: UNIT, result_at: Val::Unit, in_main: false, calls: false, f: 0, data: 0, data_most: 0,
         strings: 0, const_strings: 0, fixes: 0, this: UNIT, no_struct: false,
         in_loop: false, broke: false, breaks: 0, continues: 0,
-        noted: false, file: 0, files: 1, main: FNS as u16, names: 0, letters: 0, types: 0, members: 0, payloads: 0,
+        noted: false, file: 0, files: 1, main: FNS as u16, names: 0, letter: 0, types: 0, members: 0, payloads: 0,
         fns: 0, params: 0, taken: 0, derives: 0,
-        name_at: [0; NAMES], name_len: [0; NAMES], name_next: [0; NAMES], letter: [0; LETTERS],
+        name_at: [0; NAMES], name_key: [0; NAMES], name_next: [0; NAMES], letters: [0; LETTERS],
         buckets: [0; BUCKETS], global: [Global::Nothing; NAMES], global_val: [0; NAMES],
         global_ty: [0; NAMES], name_member: [0; NAMES],
         shape: [Shape::Word; TYPES], inner: [0; TYPES], count: [0; TYPES], size: [0; TYPES],

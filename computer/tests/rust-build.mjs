@@ -18,11 +18,11 @@ const compiler = path.join(tmp, 'compiler');
 // The files of a program, in the order the compiler wants them: the modules as they are named.
 export const sources = file => [file, ...[...fs.readFileSync(file, 'utf8').matchAll(/^mod (\w+);/gm)].map(m => m[1])
   .filter(m => m !== 'machine').map(m => path.join(path.dirname(file), m + '.rs'))];
-// What the compiler leaves in memory: 8FF0 is the report, 9000 on the code.
+// What the compiler leaves in memory: 95F0 is the report, 9600 on the code.
 export function result(m, files) {
-  const [why, at, file, length, data] = m.slice(0x8ff0, 0x8ff5);
+  const [why, at, file, length, data] = m.slice(0x95f0, 0x95f5);
   if (why) return { error: reasons[why], at, file: path.basename(files[file]), line: fs.readFileSync(files[file], 'latin1').slice(0, at).split('\n').length };
-  return { code: m.slice(0x9000, 0x9000 + length), data };
+  return { code: m.slice(0x9600, 0x9600 + length), data };
 }
 export function compile(file) {
   const out = path.join(tmp, 'out'), files = sources(file);
