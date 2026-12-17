@@ -1,5 +1,5 @@
-// Use the existing hidden Chrome. Only close the tab this test created.
-const cdp = 'http://127.0.0.1:9222';
+// A headless Chrome with remote debugging: CDP is its address. Only close the tab this test created.
+const cdp = process.env.CDP || 'http://127.0.0.1:9222';
 
 export async function tab() {
   const t = await (await fetch(cdp + '/json/new?about:blank', {method: 'PUT'})).json();

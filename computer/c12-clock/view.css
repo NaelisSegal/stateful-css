@@ -50,23 +50,28 @@ pre{background:var(--panel);padding:16px}
 .addr{position-anchor:--address;counter-reset:first calc(16 * var(--window)) last calc(16 * var(--window) + 15)}
 .addr::before{content:counter(first,loc) " – " counter(last,loc)}
 .size{position-anchor:--length;counter-reset:length var(--len)}
-.size::before{content:counter(length) " chars"}
+.size::before{content:counter(length) " bytes"}
 .left-over{position-anchor:--free;counter-reset:free calc(%TURNS% - var(--at))}
 .left-over::before{content:counter(free) " clicks left"}
-.value{position-anchor:--output;color:#ffd895;font-size:17px;counter-reset:out --ram(4095)}
+.value{position-anchor:--output;color:#ffd895;font-size:17px;counter-reset:out --ram(65535)}
 .value::before{content:counter(out,word) "  /  " counter(out)}
 .status,.stats{position-anchor:--message;padding:10px 12px;font:14px/24px var(--font)}
-.status{color:var(--accent);counter-reset:line var(--r14)}
+.status{color:var(--accent);counter-reset:line var(--r12)}
 .status::before{content:if(
  style(--up:0):"Starting";
  style(--st:0):"Running";
- style(--st:1) and style(--pc:209):"Syntax error · line " counter(line);
- style(--st:1) and style(--pc:210):"Duplicate label · line " counter(line);
- style(--st:1) and style(--pc:211):"Unknown label · line " counter(line);
- style(--st:1) and style(--pc:212):"Unknown mnemonic · line " counter(line);
- style(--st:1) and style(--pc:213):"Branch too far · line " counter(line);
+ style(--flt:1):"Not an instruction";
+ style(--flt:2):"Stack full";
+ style(--flt:3):"Stack empty";
+ style(--flt:4):"Copy out of range";
+ style(--st:1) and style(--pc < 2048) and style(--r13:1):"Syntax error · line " counter(line);
+ style(--st:1) and style(--pc < 2048) and style(--r13:2):"Duplicate label · line " counter(line);
+ style(--st:1) and style(--pc < 2048) and style(--r13:3):"Unknown label · line " counter(line);
+ style(--st:1) and style(--pc < 2048) and style(--r13:4):"Unknown mnemonic · line " counter(line);
+ style(--st:1) and style(--pc < 2048) and style(--r13:5):"Jump too far · line " counter(line);
+ style(--st:1) and style(--pc < 2048) and style(--r13:6):"Program too long · line " counter(line);
  style(--st:1):"Halted";
- style(--pc:69):"Assembled · press Run to run it";
+ style(--st:2) and style(--pc:%READY%):"Assembled · press Run to run it";
  style(--st:3):"Ready · press Run to assemble";
  else:"Paused");}
 .stats{padding-top:36px;color:var(--dim);counter-reset:pc var(--pc) low var(--cyc) total calc(65536 * var(--mega) + var(--cyc))}

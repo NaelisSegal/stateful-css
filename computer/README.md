@@ -4,9 +4,9 @@ A processor, its memory and an assembler, worked out by CSS. The pages have no J
 from the local files in Chrome. The click-driven machines share the engine in `engine/` with chess
 and the database. The clocked machine uses view timelines to advance automatically.
 
-- [Clocked C12](c12-clock/README.md) has 65,536 writable 16-bit words and a CSS clock.
-  Press Run to continue to a wait or halt. Its [processor proposal](c12-clock/PROCESSOR.md)
-  describes the next instruction set.
+- [The clocked computer](c12-clock/README.md) runs by itself after one click. It has 65,536
+  words of 16-bit memory, a stack, block copy and up to 16 read-only text files. Its
+  [assembler](c12-clock/assembler.asm) can assemble itself in the page.
 - [`c12/`](c12/README.md): the click-driven computer. 16-bit words, 4,096 words of writable memory, 16
   registers, subroutine calls, and up to 216 instructions a click. Its assembler is written in its
   own machine code: you type a program with the on-screen keys, the computer turns it into machine
@@ -18,7 +18,8 @@ and the database. The clocked machine uses view timelines to advance automatical
   every click.
 
 The [long-term goal](c12/GOAL.md) is a Rust compiler that runs on this computer and can compile
-itself, starting with part of Rust and then growing. That isn't built yet. The assembler can't rebuild itself yet either.
+itself, starting with part of Rust and then growing. That isn't built yet. The
+assembler on the clocked computer can already rebuild itself.
 
 It isn't the first processor in CSS: Lyra Rebane's [x86CSS](https://lyra.horse/x86css/) runs
-compiled 8086 programs. It keeps going by itself with an animation clock. Both C12 versions let you undo inputs.
+compiled 8086 programs. It keeps going by itself with an animation clock. Here you can undo each input.

@@ -1,44 +1,65 @@
-/* One instruction. S is this stage, P the one before it, K the block it is in.
+/* One instruction. S is this stage, P the one before it.
    [reg x] reads register --xS and [mem x] reads memory at --xS: both look at the writes
-   made earlier in this step first, newest first. build.mjs writes those two lookups out. */
+   made earlier in this step first, newest first. build.mjs writes those two lookups out.
+   --ip, --sp (register E) and --n (stores so far) run from stage to stage.
+   Every line here is worked out 128 times a step, so the count of lines sets the speed. */
 
 /* Fetch. Only an address between the lowest and highest store so far can have changed. */
---nfS:calc(clamp(0,var(--ipP) - var(--loP) + 1,1) * clamp(0,var(--hiP) - var(--ipP) + 1,1));
---wS:if(style(--gP:0):-1;style(--nfS:0):--ram(var(--ipP));else:[mem ipP]);
---oS:round(down,var(--wS) / 4096);
+--wS:if(style(--gP:0):-1;style(--ipP < --loP) or style(--ipP > --hiP):--ram(var(--ipP));else:[mem ipP]);
+
+/* Decode. 1 to 15 is the first digit of the word. The words that start with 0 are sorted into
+   0 work on registers, 16 compare and jump, 17 JX CX LW, 18 push, 19 pop, 20 the rest.
+   Below 0 the stage does nothing: -1 the machine has stopped, -2 not an instruction,
+   -3 stack full, -4 stack empty. */
+--oS:if(style(--wS > 4095):round(down,var(--wS) / 4096);
+ style(--wS:-1):-1;
+ style(--wS > 255):if(style(--wS > 3327) or style(2816 <= --wS <= 3071):16;else:0);
+ style(96 <= --wS <= 111):if(style(--spP <= %FLOOR%):-3;else:18);
+ style(112 <= --wS <= 127):if(style(--spP:65535):-4;else:19);
+ style(16 <= --wS <= 31) or style(--wS:6) or style(--wS:7):17;
+ style(--wS:0) or style(8 <= --wS <= 15) or style(--wS > 127):-2;
+ else:20);
 --aS:mod(round(down,var(--wS) / 256),16);
 --bS:mod(round(down,var(--wS) / 16),16);
 --cS:mod(var(--wS),16);
 
-/* Operands: only the ones this instruction uses. -1 is a stage with nothing to do. */
---raS:if(style(--oS:3) or style(--oS:5) or style(--oS:11) or style(--oS:12) or style(--oS:2):[reg a];else:0);
---rbS:if(style(--oS:-1) or style(--oS:1) or style(--oS:3) or style(--oS:11) or style(--oS:12) or style(--oS:13) or style(--oS:14) or style(--oS:15):0;else:[reg b]);
---rcS:if(style(--oS:0) or style(--oS:6) or style(--oS:7) or style(--oS:8) or style(--oS:9) or style(--oS:10):[reg c];else:0);
---atS:if(style(--oS:4) or style(--oS:5):mod(var(--rbS) + var(--cS),%WORDS%);else:-1);
+/* Operands: only the ones this instruction uses. */
+--raS:if(style(--oS:2) or style(--oS:3) or style(--oS:5) or style(--oS:11) or style(--oS:12) or style(--oS:15):[reg a];else:0);
+--rbS:if(style(4 <= --oS <= 10) or style(--oS:0) or style(--oS:16):[reg b];else:0);
+--rcS:if(style(6 <= --oS <= 10) or style(--oS:0) or style(--oS:16) or style(--oS:18) or style(--oS:20):[reg c];else:0);
+
+/* Reading memory: LD, POP and the second word of a long instruction share one place to read. */
+--atS:if(style(--oS:4) or style(--oS:5):mod(var(--rbS) + var(--cS),65536);
+ style(15 <= --oS <= 17):mod(var(--ipP) + 1,65536);style(--oS:19):var(--spP);else:-1);
+--ldS:if(style(--atS:-1) or style(--oS:5):0;style(--atS < --loP) or style(--atS > --hiP):--ram(var(--atS));else:[mem atS]);
 
 /* Where the result goes: --eS is a memory address, --tS a register, -1 is neither. */
---eS:if(style(--oS:5):var(--atS);else:-1);
---tS:if(style(--oS:-1) or style(--oS:5) or style(--oS:11) or style(--oS:12) or style(--oS:13):-1;
- style(--oS:14):15;style(--oS:15):13;
- style(--oS:0):if(style(--aS:0) or style(--aS:10) or style(--aS:13) or style(--aS:14) or style(--aS:15):-1;style(--aS:11):15;else:var(--bS));
- else:var(--aS));
+--eS:if(style(--oS:5):var(--atS);style(--oS:18):calc(var(--spP) - 1);else:-1);
+--tS:if(style(1 <= --oS <= 4) or style(6 <= --oS <= 10):var(--aS);
+ style(--oS:0):var(--bS);
+ style(--oS:14) or style(--wS:7):15;
+ style(--oS:17) and style(--bS:1):var(--cS);style(--oS:19):var(--cS);
+ style(--oS:20):if(style(--bS:2):var(--cS);style(--bS:5):15;else:-1);
+ else:-1);
 
 /* The result. Naming rb and rc in a test first makes Chrome finish them before it calls
    the shared function: a call inside a call to the same function comes back as 0. */
---nlS:if(style(--oS:4):calc(clamp(0,var(--atS) - var(--loP) + 1,1) * clamp(0,var(--hiP) - var(--atS) + 1,1));else:0);
 --xS:if(style(--tS:-1) and style(--eS:-1):0;
- style(--oS:4):if(style(--nlS:0):--ram(var(--atS));else:[mem atS]);
+ style(--oS:4) or style(--oS:19):var(--ldS);
  style(--oS:3):mod(var(--raS) + mod(mod(var(--wS),256) + 128,256) - 128,65536);
  style(--oS:1):mod(var(--wS),256);
  style(--oS:6):mod(var(--rbS) + var(--rcS),65536);
- style(--oS:0):if(style(--aS:11):mod(var(--ipP) + 1,%WORDS%);style(--rbS:-1) or style(--rcS:-1):0;
+ style(--oS:0):if(style(--rbS:-1) or style(--rcS:-1):0;
+  style(--aS:10):--text(var(--rcS),var(--tf));
   else:--misc(var(--aS),var(--rbS),var(--rcS)));
  style(--oS:5):var(--raS);
+ style(--oS:18):var(--rcS);
  style(--oS:7):mod(var(--rbS) - var(--rcS),65536);
- style(--oS:14):mod(var(--ipP) + 1,%WORDS%);
- style(--oS:15):mod(var(--wS),4096);
+ style(--oS:14):mod(var(--ipP) + 1,65536);
  style(--oS:8):mod(var(--rbS) * var(--rcS),65536);
  style(--oS:2):calc(256 * mod(var(--wS),256) + mod(var(--raS),256));
+ style(--oS:17):if(style(--wS:7):mod(var(--ipP) + 2,65536);else:var(--ldS));
+ style(--oS:20):if(style(--bS:2):--textlen(var(--tf));else:mod(var(--ipP) + 1,65536));
  style(--rcS:0):0;
  style(--oS:9):round(down,var(--rbS) / var(--rcS));
  else:mod(var(--rbS),var(--rcS)));
@@ -48,14 +69,26 @@
 --loS:if(style(--eS:-1):var(--loP);else:min(var(--loP),var(--eS)));
 --hiS:if(style(--eS:-1):var(--hiP);else:max(var(--hiP),var(--eS)));
 
-/* Go on? Not after a halt, a wait, or the store that fills the last slot. */
---gS:if(style(--oS:0) or style(--oS:-1) or style(--oS:5):if(style(--wS:-1) or style(--wS:1) or style(--wS:2) or style(--nS:%STORES%):0;else:1);else:1);
---yS:if(style(--wS:1):1;style(--wS:2):2;else:var(--yP));
---kS:calc(var(--kP) + min(1,1 + var(--oS)));
---ipS:if(style(--oS:-1):var(--ipP);
- style(--oS:12):mod(var(--ipP) + 1 + min(1,var(--raS)) * (mod(mod(var(--wS),256) + 128,256) - 128),%WORDS%);
- style(--oS:11):mod(var(--ipP) + 1 + (1 - min(1,var(--raS))) * (mod(mod(var(--wS),256) + 128,256) - 128),%WORDS%);
- style(--oS:13) or style(--oS:14):mod(var(--wS),4096);
+/* Go on? Not after a fault, a halt, a wait, a block copy, a change of text file, or the store
+   that fills the last slot. */
+--gS:if(style(--oS < 0):0;style(--eS:-1):if(style(--wS > 63):1;style(--wS:3) or style(6 <= --wS <= 47):1;else:0);style(--nS:%STORES%):0;else:1);
+/* Why it stopped: 1 halt, 2 wait, 4 copy words, 5 copy text, 8 and a fault number,
+   16 and the number of a text file. */
+--yS:if(style(--gS:1):0;style(--oS:-1):var(--yP);style(--oS < 0):calc(7 - var(--oS));
+ style(--oS:20):if(style(48 <= --wS <= 63):calc(16 + var(--rcS));style(--wS:3) or style(--wS > 5):0;else:var(--wS));else:0);
+/* A copy is counted when its last word is done. */
+--kS:if(style(--oS < 0) or style(--wS:4) or style(--wS:5):var(--kP);else:calc(var(--kP) + 1));
+--spS:if(style(--tS:14):var(--xS);style(--oS:18):var(--eS);style(--oS:19):calc(var(--spP) + 1);else:var(--spP));
+--ipS:if(style(0 <= --oS <= 10):mod(var(--ipP) + 1,65536);
+ style(--oS < 0) or style(--wS:4) or style(--wS:5):var(--ipP);
+ style(--oS:12):mod(var(--ipP) + 1 + min(1,var(--raS)) * (mod(mod(var(--wS),256) + 128,256) - 128),65536);
+ style(--oS:11):mod(var(--ipP) + 1 + (1 - min(1,var(--raS))) * (mod(mod(var(--wS),256) + 128,256) - 128),65536);
+ style(--oS:13) or style(--oS:14):mod(var(--ipP) + 1 + mod(mod(var(--wS),4096) + 2048,4096) - 2048,65536);
+ style(--oS:15):if(style(--raS:calc(16 * mod(var(--bS),8) + var(--cS))):if(style(--bS < 8):var(--ldS);else:mod(var(--ipP) + 2,65536));
+  style(--bS < 8):mod(var(--ipP) + 2,65536);else:var(--ldS));
+ style(--oS:16) and ((style(--aS:11) and style(--rbS:var(--rcS))) or (style(--aS:13) and (not style(--rbS:var(--rcS)))) or (style(--aS:14) and style(--rbS < --rcS)) or (style(--aS:15) and style(--rbS >= --rcS))):var(--ldS);
+ style(--wS:6) or style(--wS:7):var(--ldS);
+ style(--oS:16) or style(--oS:17):mod(var(--ipP) + 2,65536);
  style(--wS:3):[link];
- style(--oS:0) and (style(--aS:10) or style(--aS:11)):var(--rbS);
- else:mod(var(--ipP) + 1,%WORDS%));
+ style(64 <= --wS <= 95):var(--rcS);
+ else:mod(var(--ipP) + 1,65536));

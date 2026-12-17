@@ -77,10 +77,10 @@ be written in Rust and compiled on the page.
 
 1. A computer in CSS, with memory and function calls. *Done.*
 2. An assembler that runs on it. *Done.*
-3. The assembler rebuilds itself. *Next.*
-4. More memory, and a way to run for much longer. The page can run at most 64,800 instructions now,
-   and a compiler is likely to need far more.
-5. The Rust compiler, and then the compiler compiling itself.
+3. The assembler rebuilds itself. *Done*, on the [clocked computer](computer/c12-clock/README.md).
+4. More memory, and a way to run for much longer. *Done*, on the same one: 65,536 words, and no
+   fixed limit on how long it runs.
+5. The Rust compiler, and then the compiler compiling itself. *Next.*
 6. More of Rust: generics, ownership and borrow checking, and on from there.
 
 CSS can't save a file. So a small tool may copy the finished machine code from one page into the

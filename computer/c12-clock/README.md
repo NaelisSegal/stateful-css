@@ -6,42 +6,37 @@ with its stylesheets alongside it. The builder copies the boot image and
 generates CSS. The page runs without scripts.
 
 Press **Run** to assemble the demo. When the panel says **Assembled**, press
-**Run** again. It halts after 1,857 instructions with 0037 (55) at 0FFF.
-**Step** executes one instruction. **Restart** resets the CPU and keeps RAM.
-**Undo** removes the last input and replays the earlier ones from boot.
-**Prev** and **Next** move the memory window by 16 words. **−1000** and
-**+1000** move by 4,096 words. Both wrap at the ends of RAM.
+**Run** again. It halts with 0037 (55) at FFFF. **Step** executes one
+instruction. **Restart** resets the processor and keeps memory. **Undo** removes
+the last input and replays the earlier ones from boot. **Prev** and **Next** move
+the memory window by 16 words, **−1000** and **+1000** by 4,096. Both wrap at the
+ends of memory.
 
-## Addressing
+[PROCESSOR.md](PROCESSOR.md) has the instruction set, the stack, the text files
+and the assembler's language. To load your own program, give the builder a file,
+or up to 16 with a colon between them. Reload the page after it.
 
-Use the [C12 assembler syntax and opcodes](../c12/README.md#source-language).
-On this page the PC and register-based addresses are 16 bits. Absolute JP,
-CL and LA still encode 12 bits and select the low 4K. To store 42 at FFFF,
-load both halves of RD and use ST.
-
-```
-LI 1 2A
-LI D FF
-HI D FF
-ST 1D0
-HL
+```sh
+C12_SOURCE=computer/c12-clock/factorial.asm node computer/c12-clock/build.mjs
 ```
 
-All 65,536 words are writable, including the assembler and its 1,024-character
-source buffer at 0400. The [next processor design](PROCESSOR.md) separates
-text from RAM and adds block copy, long operands and stack instructions.
-Those additions are implemented in a test model only.
+`C12_OUT` writes the page into another folder.
 
 ## How it works
 
 * Open `details` elements record the input. The tape has 600 slots in groups
   of 25. CSS displays the groups needed to read and append clicks. The same
-  processor and panel serve the entire tape. There is no chain of RAM
-  transfers between groups.
-* The CPU evaluates at most 128 instructions or 16 stores per clock step.
-  A store can be read or fetched by a later instruction in that same step.
+  processor and panel serve the entire tape.
+* Each clock step runs up to 128 instructions, and ends early at the 16th
+  store. A later instruction in the same step can read or fetch what was stored.
   View timelines feed box positions back into the machine after layout.
   No wall-clock timer advances the program.
+* [One instruction](stage.css.in) is written once and typed out 128 times by the
+  builder. It sorts the word into a class first, so that the later lines have
+  one thing to check. PC, stack pointer and number of stores pass from one
+  instruction to the next. The other registers are copied every 16.
+* A block copy isn't part of that circuit. The step after a CP or CT fills the
+  16 slots that carry memory lines back, so it moves 96 words.
 * [Memory](memory.mjs) groups six words in one animation. Each half holds
   three 16-bit words in an unregistered CSS expression of the form
   `calc(a + 65536 * b + 4294967296 * c)`. Keeping the expression as tokens
@@ -51,7 +46,14 @@ Those additions are implemented in a test model only.
   boot values or zero. Multiple stores to a line share a single bus entry,
   with the last write to each word winning. The following step pauses the
   animation and can still read the same line from the previous store log.
-  Only four words of the last line are addressable.
+* An empty bank still takes up its 64 places in the list of animations. If a
+  line's animation moves to another place, Chrome reads its keyframes again and
+  a paused line loses its words. The first version of this memory had that
+  fault: writing to a new low bank could clear higher ones. The `banks` test
+  covers it.
+* The text sits on the root element as it came from the files, six bytes to a
+  value. Nothing below it makes the browser look at it again until it is read.
+  Typed characters go in memory lines past the 65,536th word.
 
 A copy of the **live HTML** with its open attributes and the same CSS
 reconstructs the machine by replay. Reopening the original starts over.
@@ -59,59 +61,53 @@ The save test serializes the live DOM. Browser Save As formats are untested.
 
 ## Verification
 
-The browser tests use an existing hidden Chrome with remote debugging on
-port 9222. Each suite owns and closes its tab. Run from the repository root.
+The browser tests need a headless Chrome with remote debugging, on port 9222 or
+at the address in `CDP`. Each suite owns and closes its tab. Run from the
+repository root.
 
 ```sh
 node computer/c12-clock/build.mjs
-node computer/tests/c12-clock.mjs
-node computer/tests/processor.mjs
-node computer/tests/c12-clock-bench.mjs
+node computer/tests/processor.mjs        # the reference model
+node computer/tests/assembler.mjs        # the assembler, on the model
+node computer/tests/c12-clock.mjs        # the page against the model
+node computer/tests/c12-clock-bench.mjs  # speed
 ```
 
-The browser tests decode the stored triples separately from the CSS lookup
-and compare all RAM, the register file, PC, counts, text length and memory
-window against the reference machine. To run just the memory and replay
-checks, pass `packed wide stores save undo` to the clock test.
+The browser tests read the stored triples separately from the CSS lookup. They
+compare registers, PC, counts, faults, text length and memory window with the
+model on every frame, and all of memory and the text whenever the machine stops
+and every quarter second in between. `fuzz` runs random words as programs. Set
+`SEED` and `FUZZ` for other ones and more of them.
 
-The [speed test](../tests/c12-clock-bench.mjs) writes 2,048 consecutive words
-at 0800–0FFF in 8,196 instructions. It times Run through halt, then checks
-every destination. Pass paths to built pages as arguments to run the same
-image on each. This measures repeated stores over the same address range
-on both machines. Programs that touch many more banks activate more
-animations and can take longer.
+Suites that only run when named: `long` runs a million instructions, `files`
+needs a page built with two files, and `itself` one built with the assembler's
+source. [PROCESSOR.md](PROCESSOR.md#assembling-itself) has that one's commands.
 
-### Store timings on 17 December 2026
+## Timings
 
-Chrome 159 on the same Mac, default build sizes, three completed runs per
-page. The host was busy. The table includes elapsed time and renderer main
-thread CPU time, both in seconds. A run interrupted when the tab lost
-visibility was discarded and repeated.
+Chrome 159 on an M-series Mac, 17 December 2026, default build. Median of three
+runs, from the click on Run until it halts.
 
-| Build | Elapsed runs | Median elapsed | Median CPU |
-| --- | --- | ---: | ---: |
-| 4K at `e6f9b05` | 25.112, 22.012, 18.733 | 22.012 | 8.544 |
-| 64K packed | 25.847, 21.672, 21.600 | 21.672 | 8.972 |
+| Work | Instructions | Seconds | Instructions a second |
+| --- | ---: | ---: | ---: |
+| Arithmetic | 24,578 | 4.69 | 5,241 |
+| Compare and jump | 21,506 | 5.07 | 4,245 |
+| Calls that push and pop | 10,242 | 4.11 | 2,492 |
+| Stores, one after another | 8,195 | 4.36 | 1,880 |
+| Stores, spread over 55,000 words | 8,195 | 19.65 | 417 |
+| Copy 1,024 words with a loop | 6,147 | 2.25 | 2,727 |
+| Copy 1,024 words with CP | 4 | 0.37 | |
+| Assemble the assembler | 99,582 | 31 | 3,200 |
 
-CPU time rose 5%. The difference in elapsed time was smaller than the
-variation between runs. One additional 64K run wrote F800–FFFF in 23.845
-seconds. All 2,048 destinations matched in every completed run.
+Runs differ by about 10%.
 
-To repeat the comparison from this branch without changing the working tree,
-build the older page in a temporary directory.
+**Storing slows down as memory fills.** A step that stores anything costs more
+the more memory has been written, wherever the store goes. A loop of 18
+instructions with one store at a random address ran at 2,849 instructions a
+second over 2,048 words, 1,291 over 16,384 and 796 over 32,768. The version
+before this one was the same. A compiler will fill a lot of memory, so this is
+the next thing to improve.
 
-```sh
-old=$(mktemp -d)
-git archive e6f9b05 computer | tar -x -C "$old"
-node "$old/computer/c12-clock/build.mjs"
-node computer/tests/c12-clock-bench.mjs "$old/computer/c12-clock/index.html" computer/c12-clock/index.html
-UPPER=1 ROUNDS=1 node computer/tests/c12-clock-bench.mjs
-```
-
-Run `node computer/tests/c12-clock.mjs panel latency` to check the panel
-at desktop and phone widths and compare the first five Next clicks with
-five on the last tape page. The timing test replays open attributes to
-reach the last page and pauses RAM inspection while timing each group.
-In the same Chrome session the medians were 404 ms for clicks 1–5 and
-328 ms for clicks 576–580. The later sample showed no slowdown. This check
-covers Next on the clocked page. Undo still has to replay prior inputs.
+Against the processor before it, the same machine code runs 5 to 15% slower per
+instruction. In exchange, 27% of the instructions the assembler runs are a
+compare and jump, each of which took two or three before.

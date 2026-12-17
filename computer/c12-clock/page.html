@@ -24,20 +24,20 @@
   <div class="title">Memory <span class="slot address"></span></div>
   <div class="slot memory"></div>
   <div class="row browse"><b class="key48">−1000</b><b class="key6">← Prev</b><b class="key7">Next →</b><b class="key49">+1000</b></div>
-  <div class="title result">Output · 0FFF <span class="slot output"></span></div>
+  <div class="title result">Output · FFFF <span class="slot output"></span></div>
  </section>
 </div>
-<p>Press <strong>Run</strong> to assemble the program on the left. It stops when you see “Assembled”. Press Run again to run it. The answer, 55, goes to 0FFF.</p>
+<p>Press <strong>Run</strong> to assemble the program on the left. It stops when you see “Assembled”. Press Run again to run it. The answer, 55, goes to FFFF.</p>
 <details class="help"><summary>Writing a program</summary>
 <p>Choose Clear and use the on-screen keys. Enter ends a line. Try the four lines below for 42. Spaces between operand digits are optional. Each edit restarts the processor. Restart keeps the memory. Reload the page to bring the demo back.</p>
 <pre>LI 1 2A
-LA FFF
+LW D FFFF
 ST 1D0
 HL
 </pre>
-<p>Use uppercase two-letter mnemonics. Start a label line with a colon and a letter. Refer to that label with @ and the letter. The text window shows up to 112 characters from the end. Undo takes the last click back, even while a program is running: the machine starts again and replays the clicks before it.</p>
+<p>Use uppercase two-letter mnemonics. Start a label line with a colon and a name: a letter, or a letter and one more letter or digit. Refer to that label with @ and the name. The text window shows up to 112 characters from the end. Undo takes the last click back, even while a program is running: the machine starts again and replays the clicks before it.</p>
 <p>Prev and Next move by 16 words. −1000 and +1000 jump by 4096 words. Memory addresses and values are hexadecimal.</p>
-<a href="README.md">Instruction set and how it works ↗</a>
+<a href="PROCESSOR.md">Instruction set ↗</a> · <a href="README.md">How it works ↗</a>
 </details>
 </main>
 <!-- @machine -->

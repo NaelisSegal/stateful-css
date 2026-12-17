@@ -1,27 +1,32 @@
 // Plays the clocked C12 in headless Chrome and compares it with the JavaScript processor
-// (c12.mjs) on every frame: all 65,536 words, 16 registers, PC, instruction count, text length
-// and memory window. The page has no script; this one only clicks keys and reads values.
+// (processor.mjs): registers, PC, counts, faults, text length and memory window on every frame,
+// and all 65,536 words and the text whenever it stops and every quarter of a second between.
+// The page has no script; this one only clicks keys and reads values.
 //
 //   node computer/tests/c12-clock.mjs                  every suite
 //   node computer/tests/c12-clock.mjs demo undo        some of them
+//
+// A page built somewhere else with C12_OUT is tested by giving the same C12_OUT here.
 import path from 'node:path';
 import { tab } from './tab.mjs';
-import { cpu } from './c12.mjs';
-import { firmware, demo, chars, TURNS, WORDS, PAGE } from '../c12-clock/machine.mjs';
+import { cpu } from './processor.mjs';
+import { assemble } from '../c12-clock/seed.mjs';
+import { boot as rom, files, chars, TURNS, WORDS, PAGE } from '../c12-clock/machine.mjs';
 
-const page = 'file://' + path.resolve(import.meta.dirname, '../c12-clock/index.html');
-const rom = firmware.join(' ').split(/\s+/).map(x => parseInt(x, 16));
+const page = 'file://' + path.resolve(process.env.C12_OUT || path.join(import.meta.dirname, '../c12-clock'), 'index.html');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---- in the page ----
-function inPage(cpu, rom, demo, chars, keys, words) {
+function inPage(cpu, rom, files, chars, keys, words) {
   const el = document.querySelector('.cpu'), turns = [...document.querySelectorAll('.turn')];
   const css = getComputedStyle(el), raw = n => css.getPropertyValue('--' + n);
   // Decode the actual keyframe tokens independently of the CSS lookup circuit.
-  const boot = Uint16Array.from({length: words}, (_, i) => +raw('boot' + i));
+  const all = words + 1026;                                 // with the lines that hold typed characters
+  let boot;
   const memory = () => {
+    boot ??= Uint16Array.from({length: all}, (_, i) => +raw('boot' + i));
     const m = boot.slice();
-    for (let i = 0; i < words; i += 3) {
+    for (let i = 0; i < all; i += 3) {
       const s = raw('triple' + i / 3);
       if (!s) continue;
       const a = /^calc\((\d+) \+ 65536 \* (\d+) \+ 4294967296 \* (\d+)\)$/.exec(s);
@@ -33,8 +38,8 @@ function inPage(cpu, rom, demo, chars, keys, words) {
   const G = n => /^m\d+$/.test(n) ? memory()[+n.slice(1)] : +raw(n);
   const T = window.T = { memory, keys, taken: 0, bad: [], frames: 0, steps: 0, last: -1, fixture: null };
   const total = () => G('mega') * 65536 + G('cyc');
-  T.reset = () => { T.v = cpu(rom, demo, words); if (T.fixture) T.v.m.set(T.fixture); T.taken = 0; T.base = 0; T.done = 0; T.mode = 0; T.running = false; };
-  T.one = () => { const op = T.v.m[T.v.pc]; T.v.run(1); T.done++; if (op === 2 || T.mode === 2) T.running = false; };
+  T.reset = () => { T.v = cpu(rom, files, words); if (T.fixture) T.v.m.set(T.fixture); T.taken = 0; T.base = 0; T.done = 0; T.mode = 0; T.running = false; };
+  T.one = () => { const op = T.v.op ?? T.v.m[T.v.pc]; T.v.run(1); if (!T.v.fault) T.done++; if (op === 2 || T.mode === 2) T.running = false; };
   T.reset();
   // one click on the reference processor
   T.take = k => {
@@ -42,10 +47,10 @@ function inPage(cpu, rom, demo, chars, keys, words) {
     if (k === 1 || k === 2) { T.mode = k; T.running = !v.halt; return; }
     const delta = { 6: -1, 7: 1, 48: -256, 49: 256 }[k];
     if (delta) { v.window = (v.window + delta + words / 16) % (words / 16); return; }
-    if (k === 4) v.len = 0;
-    if (k === 5 && v.len) v.len--;
-    if (k >= 8 && v.len === 1024) return;                   // the text is full: nothing happens
-    if (k >= 8) v.m[1024 + v.len++] = chars.charCodeAt(k - 8);
+    const text = v.text[0];
+    if (k === 4) text.length = 0;
+    if (k === 5) text.pop();
+    if (k >= 8) text.push(chars.charCodeAt(k - 8));
     v.restart(); T.done = 0; T.running = false;
   };
   T.compare = () => {
@@ -61,21 +66,28 @@ function inPage(cpu, rom, demo, chars, keys, words) {
     }
     const n = total();
     while (T.done < n && !v.halt) T.one();
-    const want = { pc: v.pc, len: v.len, window: v.window, halt: +v.halt };
-    const got = { pc: G('pc'), len: G('len'), window: G('window'), halt: +(G('st') === 1) };
+    if (G('flt') && !v.halt) T.one();
+    if (G('cpy')) v.copy(G('done'));                        // part of the way through a block copy
+    const want = { pc: v.pc, len: v.text[0].length, window: v.window, halt: +v.halt, flt: v.fault, tf: v.file };
+    const got = { pc: G('pc'), len: G('len'), window: G('window'), halt: +(G('st') === 1), flt: G('flt'), tf: G('tf') };
     const wrong = [];
     if (T.done !== n) wrong.push(`count page ${n} model ${T.done}`);
     for (const k in want) if (want[k] !== got[k]) wrong.push(`${k} page ${got[k]} model ${want[k]}`);
     v.r.forEach((x, i) => { if (G('r' + i) !== x) wrong.push(`r${i} page ${G('r' + i)} model ${x}`); });
+    const now = performance.now(), full = G('st') !== 0 || now - (T.looked ?? 0) > 250;
+    const key = [at, n, G('done'), G('cpy')].join();
+    if (full && T.seen !== key) {
     let m = 0;
-    const actual = memory();
+    const actual = memory(), keep = G('keep');
+    T.checks = (T.checks || 0) + 1; T.looked = performance.now(); T.seen = key;
+    v.text[0].forEach((x, i) => { const y = i < keep ? files[0][i] : actual[words + i - keep]; if (y !== x && m++ < 4) wrong.push(`text ${i} page ${y} model ${x}`); });
     v.m.forEach((x, i) => { const y = actual[i]; if (y !== x && m++ < 4) wrong.push(`m${i} page ${y} model ${x}`); });
     const panel = getComputedStyle(document.querySelector('.mem')).counterReset.split(' ');
     for (let i = 0; i < 16; i++) {
       const at = v.window * 16 + i;
       if (+panel[2 * i + 1] !== v.m[at]) { wrong.push('memory panel at ' + at); break; }
     }
-    T.checks = (T.checks || 0) + 1;
+    }
     if (wrong.length && T.bad.length < 5) T.bad.push(`turn ${at} instruction ${n}: ${wrong.join(', ')}`);
   };
   // every frame while the tab is drawing
@@ -105,38 +117,42 @@ function inPage(cpu, rom, demo, chars, keys, words) {
       d.firstChild.click(); T.keys.pop();
     }
   };
-  T.G = G; T.total = total;
+  T.G = G; T.total = total; T.forget = () => { boot = undefined; T.seen = ''; };
 }
 
 // ---- suites ----
 const RUN = 1, STEP = 2, RESTART = 3, CLEAR = 4, BACK = 5, PREV = 6, NEXT = 7, UNDO = 0;
 const key = c => chars.indexOf(c) + 8;
 const words = s => s.trim().split(/\s+/).map(x => parseInt(x, 16));
+const asm = s => assemble('AT 0000\n' + s);
+const READY = rom.indexOf(2) + 1;
+// a program whose words are at 0 in place of the assembler
 const suites = {
   async demo(g) {
-    await g.press(RUN); g.want('assembled', await g.get('pc'), 0x45);
-    await g.press(RUN); g.want('sum', await g.get('m4095'), 55);
+    await g.press(RUN); g.want('assembled', await g.get('pc'), READY); g.want('message', await g.says('status'), 'Assembled · press Run to run it');
+    await g.press(RUN); g.want('sum', await g.get('m65535'), 55);
   },
   async step(g) {
-    for (let i = 0; i < 30; i++) await g.press(STEP);
-    g.want('thirty steps', await g.ev('T.total()'), 30);
-    await g.press(RUN); g.want('assembled', await g.get('pc'), 0x45);
+    for (let i = 0; i < 12; i++) await g.press(STEP);
+    g.want('twelve steps', await g.ev('T.total()'), 12);
+    await g.press(RUN); g.want('assembled', await g.get('pc'), READY);
   },
   async edit(g) {
-    await g.press(CLEAR); await g.type('LI 1 29'); await g.press(BACK); await g.type('A\nLA FFF\nST 1D0');
-    await g.press(RUN); await g.press(RUN); g.want('typed program', await g.get('m4095'), 42);
-    await g.press(CLEAR); await g.type('JP @X'); await g.press(RUN); g.want('unknown label', await g.get('pc'), 0xd3);
+    await g.press(BACK); await g.press(BACK); await g.type('HL');    // the old text, with a new end
+    await g.press(CLEAR); await g.type('LI 1 29'); await g.press(BACK); await g.type('A\nLW D FFFF\nST 1D0');
+    await g.press(RUN); await g.press(RUN); g.want('typed program', await g.get('m65535'), 42);
+    await g.press(CLEAR); await g.type('JP @X'); await g.press(RUN); g.want('message', await g.says('status'), 'Unknown label · line ');
     await g.press(PREV); await g.press(NEXT); await g.press(RESTART); g.want('restarted', await g.get('pc'), 0);
   },
   // keys pressed faster than the machine takes them wait their turn
   async queue(g) {
-    for (const k of [RUN, RUN, CLEAR, ...[...'LI 1 2A\nLA FFF\nST 1D0\nHL'].map(key), RUN, RUN]) await g.click(k);
-    await g.settle(); g.want('after the queue', await g.get('m4095'), 42);
+    for (const k of [RUN, RUN, CLEAR, ...[...'LI 1 2A\nLW D FFFF\nST 1D0\nHL'].map(key), RUN, RUN]) await g.click(k);
+    await g.settle(); g.want('after the queue', await g.get('m65535'), 42);
   },
   async undo(g) {
-    await g.press(RUN); await g.press(RUN); g.want('sum', await g.get('m4095'), 55);
-    await g.press(UNDO); g.want('before the run', await g.get('m4095'), 0); g.want('back at', await g.get('pc'), 0x45);
-    await g.press(RUN); g.want('again', await g.get('m4095'), 55);
+    await g.press(RUN); await g.press(RUN); g.want('sum', await g.get('m65535'), 55);
+    await g.press(UNDO); g.want('before the run', await g.get('m65535'), 0); g.want('back at', await g.get('pc'), READY);
+    await g.press(RUN); g.want('again', await g.get('m65535'), 55);
     for (let i = 0; i < 2; i++) await g.press(UNDO);
     g.want('start', await g.ev('T.total()'), 0);
   },
@@ -182,15 +198,61 @@ const suites = {
     await g.settle();
     g.want('reopened copy', await g.ev(all) === before, true);
   },
-  isa: { rom: words(`11FF 21FE 12F0 2201 0131 0232 0141 0342 0151 0452 0161 0562 0171 0672 0981 1904 01A1 07A9 01B1 08B9 01C1 0CC1 9D10 AE10
-    0002 83A1 9412 A512 0002 0000 0000 0000 F03F 1140 1240 53D0 52D0 44D0 6DD1 32FF C2FA 0002 F031 1102 51D0 43D0 0BD0 0002
-    D034 0001 0003 0000 F036 0AD0 0001`),
-    async play(g) {
-      await g.press(RUN); g.want('signed', await g.get('r3'), 0); await g.press(RUN); await g.press(RUN);
-      for (let i = 0; i < 64; i += 9) g.want('page ' + i, await g.get('m' + (64 * i + 63)), 64 - i);
-      while (await g.get('st') !== 1) await g.press(RUN);
-      g.want('halt', await g.get('pc'), 55);
+  // the arithmetic, at the edges, then each compare-and-jump both ways
+  isa: { rom: asm(`LI 1 FF\nHI 1 FE\nLI 2 F0\nHI 2 01\nSL 31\nSL 32\nEQ 41\nAN 42\nOR 51\nXR 52\nMV 61\nSH 62\nSR 71\nNT 81\nEQ 91\nAD A12\nSU B12
+    MU C12\nDV D12\nMD F12\nDV 010\nWT\nLW 1 FFFF\nLI 2 05\nMV 32\nBE 23 @A\nHL\n:A\nBE 12 @Z\nBN 12 @B\nHL\n:B\nBN 23 @Z\nBL 21 @C\nHL\n:C\nBL 12 @Z
+    BL 23 @Z\nBA 12 @D\nHL\n:D\nBA 23 @E\nHL\n:E\nBA 21 @Z\nIE 2 05 @F\nHL\n:F\nIE 1 7F @Z\nIN 1 7F @G\nHL\n:G\nIN 2 05 @Z\nJZ 2 @Z\nNZ 2 @H\nHL\n:H
+    WT\nLW 4 @I\nJR 4\nHL\n:I\nLW 4 @J\nCR 4\nCX @K\nJX @L\n:J\nRT\n:K\nRT\n:L\nLI 5 77\n:Z\nHL`), async play(g) {
+      await g.press(RUN); g.want('signed', await g.get('r3'), 1); await g.press(RUN);
+      g.want('every jump', await g.get('st'), 2); await g.press(RUN); g.want('the end', await g.get('r5'), 0x77);
     } },
+  // PUSH and POP, with register E also used as an ordinary register, and locals in a frame
+  stack: { rom: asm(`LI 1 06\nPU E\nPO 5\nPU 1\nPU 1\nPO 6\nCL @F\nPO 7\nMV 8E\nLW E F000\nPU 1\nPO E\nMV 9E\nLI E 00\nHI E F0\nLD AE0\nAI E 01\nMV BE\nMV E8\nHL
+    :F\nPU F\nAI E FD\nST 1E2\nNZ 1 @G\nLI 2 01\nJP @H\n:G\nAI 1 FF\nCL @F\nLD 1E2\nMU 221\n:H\nAI E 03\nPO F\nRT`), async play(g) {
+      await g.press(RUN); g.want('6!', await g.get('r2'), 720);
+      for (const [r, x] of [[5, 65535], [6, 6], [7, 6], [8, 65535], [9, 6], [11, 0xf001], [14, 65535]]) g.want('r' + r, await g.get('r' + r), x);
+    } },
+  // Copies of many sizes and places: up and down, over themselves, part lines, to the very end.
+  // A table at 0200 holds from, to, count and which kind.
+  copy: { rom: (() => {
+    const jobs = [[0, 0x8000, 57, 0], [0x8000, 0x8001, 300, 0], [0x8001, 0x8000, 300, 0], [0x7fff, 0x8064, 333, 0], [0x8064, 0x8002, 200, 0], [5, 0xfffd, 3, 0], [9, 0x9000, 0, 0],
+      [0, 0xa001, 20, 1], [3, 0xa000, 1, 1], [0x200, 0x9004, 96, 0], [0x200, 0x9100, 97, 0], [0x9100, 0x9100, 97, 0], [0xff00, 0xfe01, 255, 0]];
+    const p = asm(`LW 9 0200\n:A\nLD 190\nLD 291\nLD 392\nLD 493\nJZ 1 @B\n:B\nNZ 4 @T\nCP\nJP @N\n:T\nCT\n:N\nAI 9 04\nAI 0 01\nIN 0 ${jobs.length.toString(16).padStart(2, '0').toUpperCase()} @A\nHL`);
+    while (p.length < 0x200) p.push(0);
+    return [...p, ...jobs.flat(), ...Array.from({ length: 100 }, (_, i) => 40503 * (i + 1) & 65535)];
+  })(), async play(g) { await g.press(RUN); g.want('halted', await g.get('flt') + 8 * await g.get('st'), 8); } },
+  // Step does a whole copy, and one that writes over its own opcode still finishes
+  overcopy: { rom: asm('LW 1 0100\nLI 3 C8\nCP\nHL'), async play(g) {
+    for (let i = 0; i < 3; i++) await g.press(STEP);
+    g.want('three steps', [await g.get('st'), await g.get('pc'), await g.get('cyc')].join(), '2,4,3'); await g.press(RUN); g.want('then', await g.says('status'), 'Not an instruction');
+  } },
+  // each fault stops at its own instruction and leaves everything as it was; Restart clears it
+  faults: { rom: asm('LN 1\nLI 2 00\nLI 3 01\nWT\nCT'), async play(g) {
+    await g.press(RUN); await g.press(RUN); g.want('text', await g.says('status'), 'Copy out of range'); await g.press(RUN); g.want('still', await g.get('flt'), 4);
+    await g.press(RESTART); g.want('cleared', await g.get('flt'), 0);
+    for (const [source, says, n, pc] of [['LW 1 FFFF\nLI 3 02\nCP', 'Copy out of range', 2, 3], ['LW 2 FFFF\nLI 3 02\nCP', 'Copy out of range', 2, 3], ['LI 1 07\nJP @A\n:A\nDW 0000', 'Not an instruction', 2, 2],
+      ['DW 0008', 'Not an instruction', 0, 0], ['DW 00FF', 'Not an instruction', 0, 0], ['LI 1 07\nPO 1', 'Stack empty', 1, 1], ['LW E E001\nPU 1\nPU 2', 'Stack full', 2, 3], ['LW E 0005\nPU 1', 'Stack full', 1, 2], ['JX FFF0', 'Not an instruction', 1, 0xfff0]]) {
+      await g.load(asm(source)); await g.press(RUN);
+      g.want(source, [await g.says('status'), await g.get('cyc'), await g.get('pc')].join(), [says, n, pc].join());
+    }
+  } },
+  // Random words run as programs. The model picks ones that stop, and that between them reach
+  // every kind of instruction.
+  fuzz: { rom: [1], async play(g) {
+    let seed = +(process.env.SEED || 12), programs = 0, count = 0; const seen = new Set();
+    const random = n => { seed = Math.imul(seed, 1664525) + 1013904223 >>> 0; return Math.floor(seed / 2 ** 32 * n); };
+    const word = () => { const k = random(12); if (k < 4) return random(16) << 8 | random(256); if (k === 4) return [16, 32, 48, 64, 80, 96, 96, 112, 4, 5, 6, 7, 3][random(13)] + random(2) * random(16); return (1 + random(15)) << 12 | random(4096); };
+    for (let tries = 0; programs < +(process.env.FUZZ || 14) && tries < 1e6; tries++) {
+      const image = Array.from({ length: 400 }, word), v = cpu(rom, files), kinds = new Set(); v.m.set(image);
+      let n = 0;
+      for (; n < 3000 && !v.halt; n++) { const w = v.m[v.pc]; if (w === 2) break; kinds.add(w >> 12 ? w >> 12 : w >> 8 ? 'm' + (w >> 8) : 'c' + (w >> 4 || w)); v.run(1); }
+      if (!v.halt || n < 25 || ![...kinds].some(k => !seen.has(k)) && n < 300) continue;
+      kinds.forEach(k => seen.add(k)); programs++; count += n;
+      await g.load(image); await g.press(RUN); g.want(`program ${programs} stops`, await g.get('st'), 1);
+      const bad = await g.ev('T.bad'); if (bad.length) { g.wrong.push(`program ${programs}, seed ${process.env.SEED || 12}`); break; }
+    }
+    console.log(`   ${programs} random programs, ${count} instructions, ${seen.size} kinds of them`);
+  } },
   // Fill a triple with three distinct full-width values, revisit it after a lower bank
   // is allocated and verify that overwriting the middle word preserves both neighbours.
   packed: { rom: words(`1000 20C0 11FE 21FF 1288 22AA 13FF 23FF 5100 5201 5302 0002
@@ -199,38 +261,56 @@ const suites = {
     for (const [i, x] of [65534, 0xaa88, 65535, 65534, 65535, 65535].entries())
       g.want('packed read ' + i, await g.get('r' + (5 + i)), x);
   } },
-  // Cross 0FFF, write the last partial line, wrap a load and call code in upper memory.
-  wide: { rom: words(`FFFF 11FF 21FF 51D0 51D1 41D1 52D2 13FF 23FF 51D3 5130 4331
-    1400 2480 1503 5540 0002 0B40 4630 47D1 0001`), async play(g) {
+  // New banks of memory, from the top down, at once and several steps apart. What is in the
+  // higher ones has to stay.
+  banks: { rom: asm(`LW 2 FFF0\nLW 5 0F13\nLI 1 0C\n:A\nST 220\nCP\nMV 41\nLI 6 03\nMD 446\n:B\nJZ 4 @C\nCP\nAI 4 FF\nJP @B\n:C\nSU 225\nAI 1 FF\nNZ 1 @A\nHL`), async play(g) {
+    await g.press(RUN); g.want('first store', await g.get('m65520'), 0xfff0); g.want('last store', await g.get('r2'), 0xfff0 - 12 * 0xf13);
+  } },
+  // Cross 0FFF, write the last partial line, wrap a load, and call code at 8000.
+  wide: { rom: asm(`LW D 0FFF\nLW 1 FFFF\nST 1D0\nST 1D1\nLD 1D1\nST 2D2\nLW 3 FFFF\nST 1D3\nST 130\nLD 331\nLW 4 8000\nLI 5 03\nST 540\nWT\nCR 4\nLD 630\nLD 7D1\nHL`), async play(g) {
     await g.press(RUN);
     for (const at of [0xfff, 0x1000, 0x1002, 0xffff]) g.want('store ' + at, await g.get('m' + at), 65535);
-    g.want('wrapped load', await g.get('r3'), 65535);
-    await g.press(RUN);
-    g.want('return from 8000', await g.get('pc'), 21);
-    g.want('load FFFF', await g.get('r6'), 65535);
-    g.want('load 1000', await g.get('r7'), 65535);
+    g.want('wrapped load', await g.get('r3'), asm('LW D 0FFF')[0]);
+    await g.press(RUN); g.want('load 1000', await g.get('r7'), 65535);
     await g.press(UNDO); g.want('upper memory after Undo', await g.get('m65535'), 65535);
   } },
-  // a loop that rewrites the instruction it is about to run, within one step
-  selfmod: { rom: words(`F006 1210 41D0 3101 51D0 0000 1300 3201 1464 2400 7524 C5F7 0001`), async play(g) { await g.press(RUN); g.want('halted', await g.get('st'), 1); } },
+  // a loop that rewrites the instruction it is about to run, and the second word of one, in one step
+  selfmod: { rom: asm(`LI 2 10\n:A\nLW D @P\nLD 1D0\nAI 1 01\nST 1D0\n:P\nLI 3 00\nAI 2 01\nLW D @Q\nAI D 01\nST 2D0\n:Q\nLW 5 0000\nLI 4 64\nSU 524\nNZ 5 @A\nHL`), async play(g) { await g.press(RUN); g.want('halted', await g.get('r3'), 84); } },
   // more stores than one step can hold, to more lines than it can hold, and back over them
-  stores: { rom: words(`F900 1160 51D0 51DF 3D07 31FF C1FB 1260 43D0 53D9 3DF9 32FF C2FB 0001`), async play(g) { await g.press(RUN); g.want('stopped', await g.get('st'), 1); } },
+  stores: { rom: asm(`LW D 0900\nLI 1 60\n:A\nST 1D0\nST 1DF\nAI D 07\nAI 1 FF\nNZ 1 @A\nLI 2 60\n:B\nLD 3D0\nST 3D9\nAI D F9\nAI 2 FF\nNZ 2 @B\nHL`), async play(g) { await g.press(RUN); g.want('stopped', await g.get('st'), 1); } },
+  // Only when named, with C12_SOURCE set to two files: reading, lengths and copies in both
+  files: { named: true, rom: asm(`LI 3 08\nLW 2 4000\nCT\nLN 1\n:A\nAI 1 FF\nTX 41\nLI 5 01\nTF 5\nLN 6\nLI 1 02\nLW 2 5001\nMV 36\nAI 3 FE\nCT\nTX 76\nAI 6 FF\nTX 86\nLI 9 05\nTF 9\nLN A\nTX B0\nHL`), async play(g) {
+    await g.press(BACK); await g.type('XYZ'); await g.press(RUN); const f = files[1];
+    for (const [r, x] of [[4, 90], [6, f.length - 1], [7, 0], [8, f.at(-1)], [10, 0], [11, 0]]) g.want('r' + r, await g.get('r' + r), x);
+    g.want('copied', (await g.ev(`[...T.memory().slice(0x5001, 0x5001 + ${f.length - 2})].join()`)) === f.slice(2).join(), true);
+  } },
+  // Only when named, with C12_SOURCE=computer/c12-clock/assembler.asm: the assembler assembles
+  // itself, the copy moves into its place, and assembles itself again.
+  itself: { named: true, async play(g) {
+    await g.ev('T.watch = false');
+    for (const copy of ['first', 'second']) {
+      const t = performance.now(); await g.click(RUN); await g.ev('T.settle(3600000)'); await g.ev('T.compare()');
+      const n = await g.ev('T.total()'), out = await g.ev(`[...T.memory().slice(0x800, 0x800 + ${rom.length + 1})].join()`);
+      g.want(copy + ' copy', out === [...rom, 1].join(), true); g.want('message', await g.says('status'), 'Assembled · press Run to run it');
+      console.log(`   ${copy} copy: ${rom.length} words, ${n} instructions so far, ${Math.round((performance.now() - t) / 1000)} s`);
+    }
+  } },
   async factorial(g) {
     const { readFileSync } = await import('node:fs');
     await g.press(CLEAR); await g.type(readFileSync(new URL('../c12-clock/factorial.asm', import.meta.url), 'utf8').trim());
-    await g.press(RUN); await g.press(RUN); g.want('6!', await g.get('m4095'), 720); g.want('stack', await g.get('r14'), 0xf00);
+    await g.press(RUN); await g.press(RUN); g.want('6!', await g.get('m65535'), 720); g.want('stack', await g.get('r14'), 65535);
   },
   // a WAIT in the last place of a register block, and in the last place of a step
   boundary: { rom: [...Array(15).fill(0x3101), 2, ...Array(127).fill(0x3101), 2, 0x3101, 1], async play(g) {
     await g.press(RUN); g.want('first wait', await g.get('pc'), 16);
     await g.press(RUN); g.want('second wait', await g.get('pc'), 144);
-    await g.press(RUN); g.want('halt', await g.get('st'), 1); g.want('r1', await g.get('r1'), 1024 + 143);
+    await g.press(RUN); g.want('halt', await g.get('st'), 1); g.want('r1', await g.get('r1'), 143);
   } },
   // a tab the browser freezes in the middle of a run carries on where it was
   async freeze(g) {
     await g.click(RUN);
     for (let i = 0; i < 4; i++) { await g.b.send('Page.setWebLifecycleState', { state: 'frozen' }); await sleep(150); await g.b.send('Page.setWebLifecycleState', { state: 'active' }); await g.b.send('Emulation.setFocusEmulationEnabled', { enabled: true }); await sleep(60); if (i < 3) await g.b.send('Emulation.setFocusEmulationEnabled', { enabled: false }); }
-    await g.settle(); await g.press(RUN); g.want('sum', await g.get('m4095'), 55);
+    await g.settle(); await g.press(RUN); g.want('sum', await g.get('m65535'), 55);
   },
   // Compare identical keys near either end of a replay. The full suite below also
   // checks visibility on every intervening click. Keep inspections out of the timings.
@@ -272,12 +352,12 @@ const suites = {
     let s = performance.now(); await g.settle(); console.log(`   ${TURNS} turns taken, ${Math.round(performance.now() - s)} ms after the last click`);
     g.want('keys offered', await g.ev(`[...document.querySelectorAll('.keys>details:not([open])')].filter(d => d.checkVisibility()).length`), 0);
     s = performance.now(); await g.press(UNDO); console.log(`   Undo from the last turn: ${Math.round(performance.now() - s)} ms`);
-    g.want('taken', await g.get('at'), TURNS - 1); await g.press(PREV); g.want('sum', await g.get('m4095'), 55);
+    g.want('taken', await g.get('at'), TURNS - 1); await g.press(PREV); g.want('sum', await g.get('m65535'), 55);
   },
   // Only when named: an endless program, C12_LONG instructions of it (default a million).
-  // Random numbers, loads and stores over half of memory, multiply, divide and calls.
-  long: { named: true, rom: words(`112D 21B5 1400 1507 0121 0725 0612 1509 0121 0825 0612 1508 0121 0725 0612 1600 2604 0131 0536
-    4730 8871 6884 5830 4931 9A89 AB19 644A 064B E01E D003 3401 0003`), async play(g) {
+  // Random numbers, loads and stores over 2,048 words, multiply, divide, calls and the stack.
+  long: { named: true, rom: asm(`LI 1 2D\nLW 1 B52D\nLI 5 07\n:A\nSH 25\nMV 21\nSH 25\nXR 12\nLI 5 09\nMV 21\nSR 25\nXR 12\nLI 5 08\nMV 21\nSH 25\nXR 12\nLI 5 07\nLW 6 07FF\nMV 31\nAN 36\nLW 6 4000\nAD 336
+    LD 730\nMU 871\nAD 884\nPU 8\nST 830\nLD 931\nDV A89\nMD B19\nAD 44A\nAD 44B\nCL @S\nPO C\nBL 4C @A\nJP @A\n:S\nAI 4 01\nRT`), async play(g) {
     const goal = +(process.env.C12_LONG || 1e6);
     await g.ev('T.watch = false'); await g.click(RUN);
     let n = 0, t = performance.now(), slow = Infinity, fast = 0;
@@ -299,7 +379,7 @@ const suites = {
       await g.b.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: d, mobile: false }); await sleep(120);
     }
     for (const z of [0.25, 0.9, 1.1, 1.25, 3, 1]) { await g.ev(`document.documentElement.style.zoom = ${z}`); await sleep(60); }
-    await g.settle(); await g.press(RUN); g.want('sum', await g.get('m4095'), 55);
+    await g.settle(); await g.press(RUN); g.want('sum', await g.get('m65535'), 55);
   },
 };
 
@@ -311,13 +391,27 @@ async function open(suite) {
     if (suite.rom) await g.ev(`document.querySelector('.tape').style.display = 'none';
       ${JSON.stringify(suite.rom)}.forEach((w, i) => document.documentElement.style.setProperty('--boot' + i, w));
       document.body.offsetWidth`);
-    await g.ev(`(${inPage})(${cpu}, ${JSON.stringify(rom)}, ${JSON.stringify(demo)}, ${JSON.stringify(chars)}, ${JSON.stringify(g.keys)}, ${WORDS})`);
+    await g.ev(`(${inPage})(${cpu}, ${JSON.stringify(rom)}, ${JSON.stringify(files)}, ${JSON.stringify(chars)}, ${JSON.stringify(g.keys)}, ${WORDS})`);
     if (suite.rom) { await g.ev(`T.fixture = ${JSON.stringify(suite.rom)}; T.reset(); document.querySelector('.tape').style.display = ''`); }
   };
   try { await start(page); await g.ev('T.settle()'); } catch (e) { await b.close(); throw e; }
   Object.assign(g, {
     settle: () => g.ev('T.settle()'),
     async click(k) { await g.ev(`T.press(${k})`); k ? g.keys.push(k) : g.keys.pop(); },
+    says: c => g.ev(`(getComputedStyle(document.querySelector('.${c}'), '::before').content.match(/"[^"]*"/) ?? [''])[0].slice(1, -1)`),
+    // start again with other words at 0, in the same page
+    async load(image) {
+      await g.ev(`(async () => {
+        T.watch = false;
+        const tape = document.querySelector('.tape'), s = document.documentElement.style;
+        tape.style.display = 'none'; document.querySelectorAll('.turn [open]').forEach(d => d.open = false); document.body.offsetWidth;
+        s.cssText = ''; ${JSON.stringify(image)}.forEach((w, i) => s.setProperty('--boot' + i, w)); document.body.offsetWidth;
+        T.forget(); T.keys.length = 0; T.fixture = ${JSON.stringify(image)}; T.reset(); tape.style.display = '';
+        for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+        T.watch = true;
+      })()`);
+      g.keys.length = 0; await g.settle();
+    },
     async press(k) { await g.click(k); return g.settle(); },
     async type(s) { for (const c of s) await g.click(key(c)); await g.settle(); },
     get: n => g.ev(`T.G(${JSON.stringify(n)})`),

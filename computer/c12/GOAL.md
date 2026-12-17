@@ -2,8 +2,9 @@
 
 Build a compiler written in the Rust subset it accepts. Run it on the
 HTML/CSS computer and use it to compile its own source to a new executable.
-This is the long-term target. The next experiment is still the assembler
-rebuilding itself.
+This is the long-term target. The first step towards it works: on the
+[clocked computer](../c12-clock/PROCESSOR.md#assembling-itself), the assembler
+rebuilds itself.
 
 ## Language target
 

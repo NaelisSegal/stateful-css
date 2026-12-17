@@ -1,125 +1,152 @@
-// Executable design for the next processor. No page imports this module.
-// A tick models one stage, including one word of a pending copy.
+// The reference for the clocked computer's processor (c12-clock/PROCESSOR.md). The browser
+// tests compare the page with it. No page imports this module.
 import assert from 'node:assert/strict';
-import { cpu } from './c12.mjs';
 
-export function processor(image, bytes = []) {
-  if (bytes.length > 65535) throw RangeError('source too long');
-  const text = Uint8Array.from(bytes);
-  const vm = cpu(image, '', 65536);
-  const { m, r, run } = vm;
-  function restart() {
-    r.fill(0);
-    Object.assign(vm, { pc: 0, sp: 65535, halt: false, fault: null, copy: null, cycles: 0 });
-  }
-  function fault(reason) { vm.halt = true; vm.fault = reason; }
-  function tick() {
-    if (vm.halt) return;
-    const w = m[vm.pc], a = w & 15;
-    let next = (vm.pc + 1) & 65535;
-    if (!vm.copy && (w === 4 || w === 5)) {
-      const from = r[1], to = r[2], left = r[3], src = w === 5 ? text : m;
-      if (left && (from + left > src.length || to + left > m.length)) return fault('range');
-      const back = w === 4 && from < to && to < from + left;
-      const offset = back ? left - 1 : 0;
-      if (left) vm.copy = { text: w === 5, from: from + offset, to: to + offset, left, step: back ? -1 : 1 };
+// files: arrays of bytes. File 0 is the one the keys edit. Self-contained: tests send its
+// source text into the page.
+export function cpu(image, files = [[]], words = 65536) {
+  const text = files.map(f => Array.from(f)), W = words - 1, FLOOR = 0xe000;
+  const m = new Uint16Array(words), r = new Uint16Array(16);
+  m.set(image);
+  const vm = { m, r, text, pc: 0, cycles: 0, halt: false, fault: 0, file: 0, window: 128, copied: 0 };
+  // faults: 1 not an instruction, 2 stack full, 3 stack empty, 4 copy out of range
+  const size = () => text[vm.file]?.length ?? 0;
+  const fault = n => { vm.halt = true; vm.fault = n; };
+  vm.restart = () => {
+    r.fill(0); r[14] = 65535;
+    Object.assign(vm, { pc: 0, cycles: 0, halt: false, fault: 0, file: 0, copied: 0 });
+  };
+  // Move a pending block copy on until `to` words are done. Nothing retires.
+  vm.copy = to => {
+    const w = m[vm.pc], [, from, at, n] = r, back = w === 4 && from < at && at < from + n;
+    vm.op ??= w;
+    for (; vm.copied < to; vm.copied++) {
+      const i = back ? n - 1 - vm.copied : vm.copied;
+      m[at + i] = vm.op === 5 ? text[vm.file][from + i] : m[from + i];
     }
-    if (vm.copy) {
-      const c = vm.copy;
-      m[c.to] = (c.text ? text : m)[c.from];
-      c.from += c.step; c.to += c.step;
-      if (--c.left) return;
-      vm.copy = null;
-    } else if (w === 6 || w === 7) {
-      if (w === 7) r[15] = next + 1;
-      next = m[next];
-    } else if ((w >> 4) === 1) {
-      r[a] = m[next]; next = (next + 1) & 65535;
-    } else if ((w >> 4) === 2) {
-      r[a] = text.length;
-    } else if ((w >> 8) === 13) {
-      r[(w >> 4) & 15] = text[r[a]] ?? 0;
-    } else if ((w >> 4) === 0xe0) {
-      if (vm.sp === 0xe000) return fault('overflow');
-      m[--vm.sp] = r[a];
-    } else if ((w >> 4) === 0xf0) {
-      if (vm.sp === 0xffff) return fault('underflow');
-      r[a] = m[vm.sp++];
-    } else {
-      run(1); // Includes the zero-length copy, a no-op in the original instruction set.
-      return;
+  };
+  vm.run = count => {
+    while (count-- > 0 && !vm.halt) {
+      const w = vm.op ?? m[vm.pc], op = w >> 12, a = w >> 8 & 15, b = w >> 4 & 15, c = w & 15;
+      const x = r[b], y = r[c], imm = w & 255, near = imm << 24 >> 24, far = w << 20 >> 20;
+      const one = vm.pc + 1 & W, two = vm.pc + 2 & W, second = m[one];
+      let next = one;
+      const when = yes => { next = yes ? second : two; };
+      switch (op) {
+        case 0:
+          switch (a) {
+            case 0:
+              switch (b) {
+                case 0:
+                  if (c === 1) { vm.halt = true; break; }
+                  if (c === 2) { vm.pc = next; vm.cycles = vm.cycles + 1 & 65535; return; }
+                  if (c === 3) { next = r[15]; break; }
+                  if (c === 4 || c === 5) {
+                    const n = r[3];
+                    if (n && (r[1] + n > (c === 5 ? size() : words) || r[2] + n > words)) return fault(4);
+                    vm.copy(n); vm.copied = 0; delete vm.op; break;
+                  }
+                  if (c === 6) { next = second; break; }
+                  if (c === 7) { r[15] = two; next = second; break; }
+                  return fault(1);
+                case 1: r[c] = second; next = two; break;
+                case 2: r[c] = size(); break;
+                case 3: vm.file = y; break;
+                case 4: next = y; break;
+                case 5: r[15] = one; next = y; break;
+                case 6: if (r[14] <= FLOOR) return fault(2); m[r[14] - 1] = y; r[14]--; break;
+                case 7: { if (r[14] === 65535) return fault(3); const v = m[r[14]]; r[14]++; r[c] = v; break; }
+                default: return fault(1);
+              } break;
+            case 1: r[b] = y; break;
+            case 2: r[b] = +(x < y); break;
+            case 3: r[b] = +(x << 16 < y << 16); break;
+            case 4: r[b] = x & y; break;
+            case 5: r[b] = x | y; break;
+            case 6: r[b] = x ^ y; break;
+            case 7: r[b] = x << (y & 15); break;
+            case 8: r[b] = x >>> (y & 15); break;
+            case 9: r[b] = ~y; break;
+            case 10: r[b] = text[vm.file]?.[y] ?? 0; break;
+            case 11: when(x === y); break;
+            case 12: r[b] = +(x === y); break;
+            case 13: when(x !== y); break;
+            case 14: when(x < y); break;
+            case 15: when(x >= y); break;
+          } break;
+        case 1: r[a] = imm; break;
+        case 2: r[a] = imm << 8 | r[a] & 255; break;
+        case 3: r[a] += near; break;
+        case 4: r[a] = m[x + c & W]; break;
+        case 5: m[x + c & W] = r[a]; break;
+        case 6: r[a] = x + y; break;
+        case 7: r[a] = x - y; break;
+        case 8: r[a] = x * y; break;
+        case 9: r[a] = y ? Math.floor(x / y) : 0; break;
+        case 10: r[a] = y ? x % y : 0; break;
+        case 11: if (!r[a]) next = one + near & W; break;
+        case 12: if (r[a]) next = one + near & W; break;
+        case 13: next = one + far & W; break;
+        case 14: r[15] = one; next = one + far & W; break;
+        case 15: when((r[a] === (imm & 127)) !== imm > 127); break;
+      }
+      vm.pc = next; vm.cycles = vm.cycles + 1 & 65535;
     }
-    vm.pc = next;
-    vm.cycles = (vm.cycles + 1) & 65535;
-  }
-  restart();
-  return { get pc() { return vm.pc; }, get sp() { return vm.sp; }, get cycles() { return vm.cycles; },
-    get fault() { return vm.fault; }, get halt() { return vm.halt; }, m, r, restart, tick };
+  };
+  vm.restart();
+  return vm;
 }
 
 if (process.argv[1] === import.meta.filename) {
-  const step = (p, n) => { for (let i = 0; i < n; i++) p.tick(); };
-  const src = [65, 0, 255];
-  const input = processor([0x0023, 0x0012, 0xfffd, 5, 0x5000, 0x0d40, 0x0d53], src);
-  src[0] = 42;
-  step(input, 8);
-  assert.deepEqual([...input.m.slice(-3)], [65, 0, 255]);
-  assert.equal(input.m[0], 0);
-  assert.equal(input.r[4], 65);
-  assert.equal(input.r[5], 0);
+  const { assemble } = await import('../c12-clock/seed.mjs');
+  const go = (source, { files, r = {}, m = {}, n = 1e5 } = {}) => {
+    const p = cpu(assemble('AT 0000\n' + source), files);
+    for (const [i, x] of Object.entries(r)) p.r[i] = x;
+    for (const [i, x] of Object.entries(m)) p.m[i] = x;
+    p.run(n); return p;
+  };
+  const list = (p, at, n) => [...p.m.slice(at, at + n)];
+  const seq = n => Array.from({ length: n }, (_, i) => 100 + i);
 
-  const move = processor([4, 4]);
-  const data = Array.from({length: 17}, (_, i) => 100 + i);
-  move.m.set(data, 0x8000);
-  move.r.set([0x8000, 0x8001, 17], 1);
-  step(move, 16);
-  assert.equal(move.pc, 0);
-  assert.equal(move.cycles, 0);
-  move.tick();
-  assert.equal(move.pc, 1);
-  assert.deepEqual([...move.r.slice(1, 4)], [0x8000, 0x8001, 17]);
-  assert.deepEqual([...move.m.slice(0x8001, 0x8012)], data);
-  move.r.set([0x8001, 0x8000], 1);
-  step(move, 17);
-  assert.deepEqual([...move.m.slice(0x8000, 0x8011)], data);
-  assert.equal(move.cycles, 2);
+  // text is apart from RAM, and the end is told from a zero byte by the length
+  let p = go('CT\nST 000\nTX 40\nTX 53\nLN 6\nLI 7 01\nTF 7\nTX 80\nLN 9\nLI 7 09\nTF 7\nLN A\nTX B0\nHL',
+    { files: [[65, 0, 255], [7, 8]], r: { 2: 0xfffd, 3: 3 } });
+  assert.deepEqual(list(p, 0xfffd, 3), [65, 0, 255]);
+  assert.deepEqual([p.r[4], p.r[5], p.r[6], p.r[8], p.r[9], p.r[10], p.r[11]], [65, 0, 3, 7, 2, 0, 0]);
 
-  const calls = processor([7, 0x8000, 1]);
-  calls.m.set([0x0e0f, 7, 0x9000, 0x0f0f, 3], 0x8000);
-  calls.m[0x9000] = 3;
-  step(calls, 6);
-  assert.equal(calls.pc, 2);
-  assert.equal(calls.sp, 65535);
-  assert.equal(calls.r[15], 2);
-
-  const wrap = processor([6, 65535]);
-  wrap.m[65535] = 0x0018;
-  step(wrap, 2);
-  assert.equal(wrap.r[8], 6);
-  assert.equal(wrap.pc, 1);
-  const self = processor([4, 4, 0, 0, 1, 2, 3]);
-  self.tick();
-  self.r.set([4, 1, 3], 1);
-  step(self, 3);
-  assert.deepEqual([...self.m.slice(1, 4)], [1, 2, 3]);
-  assert.equal(self.pc, 2);
-  for (const op of [4, 5]) {
-    const bounds = processor([op], [1]);
-    bounds.r.set([0, op === 4 ? 65535 : 10, 2], 1);
-    bounds.tick();
-    assert.equal(bounds.fault, 'range');
-    assert.equal(bounds.m[bounds.r[2]], 0);
-    assert.equal(bounds.pc, 0);
-    assert.equal(bounds.cycles, 0);
+  // a copy is a memmove in both directions, keeps its registers, and can cover its own opcode
+  for (const [from, to] of [[0x8000, 0x8001], [0x8001, 0x8000], [0x8000, 0x8000]]) {
+    const data = seq(200), m = Object.fromEntries(data.map((x, i) => [from + i, x]));
+    p = go('CP\nHL', { r: { 1: from, 2: to, 3: 200 }, m });
+    assert.deepEqual(list(p, to, 200), data); assert.deepEqual([...p.r.slice(1, 4)], [from, to, 200]); assert.equal(p.cycles, 2);
   }
-  const stack = processor([0x0f00]);
-  stack.tick();
-  assert.equal(stack.fault, 'underflow');
-  stack.restart();
-  stack.m.fill(0x0e00, 0, 8192);
-  step(stack, 8192);
-  assert.equal(stack.fault, 'overflow');
-  assert.equal(stack.sp, 0xe000);
-  assert.equal(stack.cycles, 8191);
-  console.log('Processor design vectors passed');
+  p = go('CP\nHL\nHL', { r: { 1: 0x100, 2: 0, 3: 2 }, m: { 0x100: 1, 0x101: 1 } });
+  assert.deepEqual([p.pc, p.cycles, p.fault], [2, 2, 0]);
+
+  // calls, the stack, and locals through RE
+  p = go('CX @A\nHL\n:A\nPU F\nAI E FE\nLI 1 2A\nST 1E1\nCL @B\nLD 2E1\nAI E 02\nPO F\nRT\n:B\nRT');
+  assert.deepEqual([p.r[2], p.r[14], p.fault, p.m[0xfffc + 1]], [42, 65535, 0, 42]);
+  p = go('LW 1 1234\nPU 1\nPO E\nHL'); assert.equal(p.r[14], 0x1234);
+  p = go('PU E\nPO 1\nHL'); assert.equal(p.r[1], 65535);
+  p = go(':A\nPU 0\nJP @A'); assert.deepEqual([p.fault, p.r[14], p.pc], [2, 0xe000, 0]);
+  p = go('PO 1\nHL'); assert.deepEqual([p.fault, p.pc, p.cycles], [3, 0, 0]);
+
+  // compare and jump: taken and not taken
+  for (const [code, x, y, yes] of [['BE', 5, 5, 1], ['BE', 5, 6, 0], ['BN', 5, 6, 1], ['BN', 5, 5, 0], ['BL', 5, 6, 1], ['BL', 6, 6, 0],
+    ['BL', 1, 65535, 1], ['BA', 6, 6, 1], ['BA', 5, 6, 0], ['BA', 65535, 1, 1]]) {
+    p = go(`${code} 12 @Y\nHL\n:Y\nLI 3 01\nHL`, { r: { 1: x, 2: y } }); assert.equal(p.r[3], yes, code + x + y);
+  }
+  for (const [code, x, k, yes] of [['IE', 65, '41', 1], ['IE', 65, '42', 0], ['IE', 193, '41', 0], ['IN', 65, '41', 0], ['IN', 65, '42', 1], ['IN', 193, '41', 1]]) {
+    p = go(`${code} 1 ${k} @Y\nHL\n:Y\nLI 3 01\nHL`, { r: { 1: x } }); assert.equal(p.r[3], yes, code + x + k);
+  }
+
+  // faults leave everything as it was
+  for (const w of [0, 8, 15, 0x80, 0xff]) { p = cpu([w]); p.run(9); assert.deepEqual([p.fault, p.pc, p.cycles], [1, 0, 0]); }
+  for (const [op, r] of [['CP', { 1: 0, 2: 65535, 3: 2 }], ['CT', { 1: 0, 2: 9, 3: 2 }], ['CP', { 1: 65535, 2: 0, 3: 2 }]]) {
+    p = go(op, { r, files: [[1]] }); assert.deepEqual([p.fault, p.pc, p.cycles, p.m[r[2]]], [4, 0, 0, r[2] ? 0 : 4]);
+  }
+  p = go('CP\nCT\nHL', { r: { 1: 65535, 2: 65535 } }); assert.deepEqual([p.fault, p.cycles], [0, 3]);
+  // a literal across the end of memory
+  p = cpu([6, 65535]); p.m[65535] = 0x18; p.run(2); assert.deepEqual([p.r[8], p.pc], [6, 1]);
+  console.log('Processor model passed');
 }

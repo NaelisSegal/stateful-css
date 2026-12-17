@@ -1,6 +1,8 @@
+// Two kinds of memory: words that can be written, and text that can't.
+//
 // Three 16-bit words fit exactly in a double. Leave the packed value as an unregistered
 // calc() token stream until the read: serialising a large computed number loses digits.
-import { STORES, LINE, LINES, BANK, BANKS, masks } from './machine.mjs';
+import { STORES, LINE, LINES, BANK, BANKS, masks, WORDS, files } from './machine.mjs';
 
 export function memory({ add, prop, fn, rep }) {
   const pack = f => `calc(${f(0)} + 65536 * ${f(1)} + 4294967296 * ${f(2)})`;
@@ -35,11 +37,13 @@ export function memory({ add, prop, fn, rep }) {
     add(`@function --store${k}(--line <integer>){result:if(${select}else:var(--absent))}`);
   }
 
-  // Don't make Chrome parse the list of line animations for every empty bank on a write.
+  // Don't make Chrome follow the line animations of every empty bank on a write. An empty bank
+  // still takes up its full length in the list: when an animation's place in the list changes,
+  // Chrome reads its keyframes again, and a paused line would lose its words.
   // Changing the duration makes a second consecutive hit on a running line sample again.
   const hit = rep(STORES, i => `style(--l${i}:var(--line))`, ' or ');
   add(`@function --duration(--line <integer>){result:if(${hit}:var(--load);else:1ms infinite paused)}`);
-  add(`.ram{--load:if(style(--beat:0):2ms infinite;else:3ms infinite);animation:${rep(BANKS, g => `var(--animations${g},none)`, ',')}}`);
+  add(`.ram{--load:if(style(--beat:0):2ms infinite;else:3ms infinite);animation:${rep(BANKS, g => `var(--animations${g},${rep(Math.min(BANK, LINES - g * BANK), () => 'none', ',')})`, ',')}}`);
   for (let g = 0; g < BANKS; g++) {
     const first = g * BANK, count = Math.min(BANK, LINES - first);
     prop('active' + g);
@@ -52,20 +56,46 @@ export function memory({ add, prop, fn, rep }) {
       `--triple${n * LINE / 3 + k}:--store${k}(${n + 1});`)}}}`);
   }
 
-  // Look up one triple by hex digits. Only the final 16-bit result is typed.
-  const leaf = n => `var(--triple${n},${pack(w => `var(--boot${n * 3 + w},0)`)})`;
-  function table(start, width) {
-    const size = width / 16, name = `--read${width}_${start}`;
-    const count = Math.min(16, Math.ceil((LINES * LINE / 3 - start) / size));
-    const body = rep(count, j => {
-      const n = start + j * size;
-      return (j === count - 1 ? 'else:' : `style(--digit:${j}):`) +
-        (size === 1 ? leaf(n) : table(n, size)) + ';';
-    });
-    add(`@function ${name}(--index <integer>,--digit <integer>){result:if(${body})}`);
-    return `${name}(var(--index),mod(round(down,var(--index) / ${size}),16))`;
-  }
-  const lookup = table(0, 65536);
+  const lookup = table({ add, rep }, 'read', LINES * LINE / 3, n => `var(--triple${n},${pack(w => `var(--boot${n * 3 + w},0)`)})`);
   fn('unpack', ['index','offset'], `mod(round(down,${lookup} / pow(65536,var(--offset))),65536)`);
   fn('ram', ['at'], '--unpack(round(down,var(--at) / 3),mod(var(--at),3))');
 }
+
+// Look up one packed value of many by the hex digits of its number. Only what is taken
+// out of it is typed.
+function table({ add, rep }, label, total, leaf) {
+  let width = 16;
+  while (width < total) width *= 16;
+  const level = (start, width) => {
+    const size = width / 16, name = `--${label}${width}_${start}`;
+    const count = Math.min(16, Math.ceil((total - start) / size));
+    const body = rep(count, j => {
+      const n = start + j * size;
+      return (j === count - 1 ? 'else:' : `style(--digit:${j}):`) + (size === 1 ? leaf(n) : level(n, size)) + ';';
+    });
+    add(`@function ${name}(--index <integer>,--digit <integer>){result:if(${body})}`);
+    return `${name}(var(--index),mod(round(down,var(--index) / ${size}),16))`;
+  };
+  return level(0, width);
+}
+
+// The text never changes while a program runs, and sits on :root, above everything that
+// does. So it costs nothing until it is read. Six bytes are packed in one value.
+// The keys change file 0 only at its end: --keep bytes of the file are still there, and what
+// was typed after them is in the memory lines that start at word 65,536.
+export const SIX = 6;
+export function text({ add, fn, rep }) {
+  files.forEach((bytes, f) => {
+    if (!bytes.length) return fn('byte' + f, ['at'], '0');
+    const lookup = table({ add, rep }, `text${f}_`, Math.ceil(bytes.length / SIX), n => `var(--text${f}-${n},0)`);
+    fn('six' + f, ['index', 'offset'], `mod(round(down,${lookup} / pow(256,var(--offset))),256)`);
+    fn('byte' + f, ['at'], `--six${f}(round(down,var(--at) / ${SIX}),mod(var(--at),${SIX}))`);
+  });
+  const rest = files.slice(1);
+  fn('textlen', ['file'], `if(style(--file:0):var(--len);${rep(rest.length, i => `style(--file:${i + 1}):var(--size${i + 1});`)}else:0)`);
+  fn('text', ['at', 'file'], `if(style(--file:0):if(style(--at >= var(--len)):0;style(--at < var(--keep)):--byte0(var(--at));else:--ram(calc(${WORDS} + var(--at) - var(--keep))));
+${rep(rest.length, i => `style(--file:${i + 1}):if(style(--at < var(--size${i + 1})):--byte${i + 1}(var(--at));else:0);`)}else:0)`);
+}
+// the text as it stands in data.css
+export const packed = (bytes, f, rep) => rep(Math.ceil(bytes.length / SIX), n =>
+  `--text${f}-${n}:calc(${bytes.slice(n * SIX, n * SIX + SIX).map((b, i) => i ? `${256 ** i} * ${b}` : b).join(' + ')});`, '\n');
