@@ -186,7 +186,7 @@ pre{background:var(--panel);padding:16px}
  style(--st:1) and style(--pc < 2048) and style(--r13:5):"Jump too far · line " counter(line);
  style(--st:1) and style(--pc < 2048) and style(--r13:6):"Program too long · line " counter(line);
  style(--st:1):"Halted";
- style(--st:2) and style(--pc:0):"Assembled · press Run to run it";
+ style(--st:2) and style(--pc:1123):"Assembled · press Run to run it";
  style(--st > 3):"Waiting for a key";
  style(--st:3):"Ready · press Run to assemble";
  else:"Paused");}

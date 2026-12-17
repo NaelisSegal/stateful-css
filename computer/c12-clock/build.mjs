@@ -163,7 +163,9 @@ if (SCREEN) {
   // characters. 256 and up are the sixteen ways to fill the quarters of a cell.
   const { at, across, down } = SCREEN, quarters = ' ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█';
   add('@counter-style none{system:cyclic;symbols:" "}');
-  add(`@counter-style cell{system:fixed 0;fallback:none;symbols:${rep(272, i => i > 255 ? `"${quarters[i - 256]}"` : i < 32 || i > 126 ? '" "' : `"\\${i.toString(16)} "`, ' ')}}`);
+  // 512 more is the same character with a line under it, for the cursor
+  add(`@counter-style cursor{system:fixed 544;fallback:none;symbols:${rep(95, i => i ? `"\\${(32 + i).toString(16)} \\332 "` : '"_"', ' ')}}`);
+  add(`@counter-style cell{system:fixed 0;fallback:cursor;symbols:${rep(272, i => i > 255 ? `"${quarters[i - 256]}"` : i < 32 || i > 126 ? '" "' : `"\\${i.toString(16)} "`, ' ')}}`);
   const word = n => `mod(round(down,var(--triple${Math.floor(n / 3)},0) / ${65536 ** (n % 3)}),65536)`;
   add(`.screen{counter-reset:${rep(across * down, i => `s${i} ${word(at + i)}`, ' ')}}`);
   add(`.screen::before{content:${rep(across * down, i => `counter(s${i},cell)${i % across === across - 1 ? ' "\\A "' : ''}`, ' ')}}`);

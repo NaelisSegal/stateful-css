@@ -33,6 +33,7 @@ struct System {
     place: [u16; FILES],
     files: u16,
     free: u16, // the first word of the pool that isn't used
+    made: u16, // the file that the program in memory is from, or NONE
 
     // what was typed, and how much
     line: [u16; 40],
@@ -299,6 +300,7 @@ impl System {
     }
 
     fn delete(&mut self, file: u16) {
+        self.made = NONE;
         self.remove(file);
         self.files -= 1;
         self.names[file as usize] = self.names[self.files as usize];
@@ -306,6 +308,11 @@ impl System {
     }
 
     fn run(&mut self, file: u16) {
+        if self.made == file {
+            self.start();
+            return;
+        }
+        self.made = NONE;
         print("Compiling...\n");
         let source = self.place[file as usize];
         store(SOURCE, source);
@@ -333,6 +340,11 @@ impl System {
             print("It needs too much memory\n");
             return;
         }
+        self.made = file;
+        self.start();
+    }
+
+    fn start(&self) {
         if call(PROGRAM) != 0 {
             end_line();
             print("The program panicked");
@@ -343,6 +355,7 @@ impl System {
     // ---- the editor ----
 
     fn edit(&mut self, file: u16) {
+        self.made = NONE;
         if !self.bring_last(file) {
             print("There is no room\n");
             return;
@@ -629,6 +642,7 @@ fn main() {
         place: [0; FILES],
         files: 0,
         free: POOL,
+        made: NONE,
         line: [0; 40],
         long: 0,
         text: 0,
