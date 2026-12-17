@@ -8,24 +8,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { memory, text, packed } from './memory.mjs';
 import * as M from './machine.mjs';
-const { STAGES: N, BLOCK, STORES, LINE, LINES, WORDS, PLACES, FLOOR, TURNS, PAGE, TAKE, PORT, TEXT, SHOWN, RADIX, codes, state, stores, labels, chars, files, boot } = M;
+const { OS, SCREEN, STAGES: N, BLOCK, STORES, LINE, LINES, WORDS, PLACES, FLOOR, TURNS, PAGE, TAKE, PORT, TEXT, SHOWN, RADIX, codes, state, stores, labels, chars, files, boot } = M;
 
 const here = f => path.join(import.meta.dirname, f);
-const made = f => path.join(process.env.C12_OUT || import.meta.dirname, f);
+const home = OS ? path.join(import.meta.dirname, '../os') : import.meta.dirname;
+const made = f => path.join(process.env.C12_OUT || home, f);
 const read = f => fs.readFileSync(here(f), 'utf8');
 const rep = (n, f, join = '') => Array.from({ length: n }, (_, i) => f(i)).join(join);
 const down = (from, to, f) => from < to ? '' : rep(from - to + 1, i => f(from - i));
 const READY = boot.indexOf(2) + 1;                // where the assembler waits when it has finished
-const consts = { READY, STAGES: N, N, STORES, LINE, SPAN: STORES * LINE, WORDS, FLOOR, TURNS, PAGE, TAKE, PORT, PORT2: 2 * PORT, RADIX };
+const consts = { READY, STAGES: N, N, STORES, LINE, SPAN: STORES * LINE, WORDS, FLOOR, TURNS, PAGE, TAKE, PORT, PORT2: 2 * PORT, RADIX,
+  IDLE: OS ? 0 : 3 };                             // with an operating system it starts by itself
 const fill = s => s.replace(/%([A-Z0-9]+)%/g, (all, k) => k in consts ? consts[k] : all);
 
 // ---- data.css: the boot image ----
-if (boot.length > 0x800 || boot.some(w => !(w >= 0 && w < 65536))) throw Error('Bad boot image');
+if (boot.length > (OS ? 0xd000 : 0x800) || boot.some(w => !(w >= 0 && w < 65536))) throw Error('Bad boot image');
 fs.writeFileSync(made('data.css'), `/* The boot image: word number and value. Then the text: the length of each file in
    bytes, and its bytes, six to a line, the first one first. */
 :root{--init-window:128;${files.map((f, i) => `--size${i}:${f.length}`).join(';')}}
 :root{
-${boot.map((w, i) => `--boot${i}:${w};`).join('\n')}
+${boot.map((w, i) => `--boot${i}:${w};`).filter(Boolean).join('\n')}
 ${files.map((f, i) => packed(f, i, rep)).join('\n')}
 }
 `);
@@ -141,32 +143,51 @@ for (let i = 0; i < STORES; i++) for (let w = 0; w < LINE; w++) {
 add(`@container style(--copy:1){.cpu{${moves.join('\n')}}}`);
 
 // keys
-labels.forEach((l, i) => add(`.key${i + 1}{anchor-name:--key${i + 1}}.keys>details:nth-of-type(${i + 1})>summary{position-anchor:--key${i + 1}}.turn:has(>.keys>details:nth-of-type(${i + 1})[open]){--k:${i + 1}}`));
+const shown = labels.map((label, i) => ({ label, k: i + 1 })).filter(key => key.label);
+shown.forEach(({ k }, i) => add(`.key${k}{anchor-name:--key${k}}.keys>details:nth-of-type(${i + 1})>summary{position-anchor:--key${k}}.turn:has(>.keys>details:nth-of-type(${i + 1})[open]){--k:${k}}`));
 
 // the text, register and memory panels
 add('@counter-style glyph{system:fixed 0;symbols:' + rep(256, i => i === 10 ? '"\\A "' : i === 0 ? '""' : i < 32 || i > 126 ? '"·"' : `"\\${i.toString(16)} "`, ' ') + '}');
-for (let i = 0; i < SHOWN; i++) { prop('char' + i, true); prop('from' + i); }
-add(`.source{${rep(SHOWN, i => `--from${i}:if(style(--st:0):-1;else:calc(max(0,var(--len) - ${SHOWN}) + ${i}));--char${i}:if(style(--from${i}:-1):0;style(--len > ${i}):--text(var(--from${i}),0);else:0);`, '\n')}}`);
-add(`.source{transition-property:${rep(SHOWN, i => `--char${i}`, ',')}}`);
-add(`.source::before{counter-reset:${rep(SHOWN, i => `c${i} var(--char${i})`, ' ')};content:${rep(SHOWN, i => `counter(c${i},glyph)`, ' ')}}`);
-for (let i = 0; i < 16; i++) prop('row' + i);
-add(`.mem{${rep(16, i => `--row${i}:calc(16 * var(--window) + ${i});`)}counter-reset:${rep(16, i => `d${i} if(style(--row${i}:-1):0;else:--ram(var(--row${i})))`, ' ')}}`);
-add(`.regs{counter-reset:${rep(16, i => `d${i} var(--r${i})`, ' ')}}`);
-for (const n of ['mem', 'regs']) add(`.${n}::before{content:${rep(16, i => (n === 'regs' ? `"${i.toString(16).toUpperCase()} " ` : '') + `counter(d${i},word) ${i % 4 === 3 ? '"\\A "' : '"   "'}`, ' ')}}`);
+if (!OS) {
+  for (let i = 0; i < SHOWN; i++) { prop('char' + i, true); prop('from' + i); }
+  add(`.source{${rep(SHOWN, i => `--from${i}:if(style(--st:0):-1;else:calc(max(0,var(--len) - ${SHOWN}) + ${i}));--char${i}:if(style(--from${i}:-1):0;style(--len > ${i}):--text(var(--from${i}),0);else:0);`, '\n')}}`);
+  add(`.source{transition-property:${rep(SHOWN, i => `--char${i}`, ',')}}`);
+  add(`.source::before{counter-reset:${rep(SHOWN, i => `c${i} var(--char${i})`, ' ')};content:${rep(SHOWN, i => `counter(c${i},glyph)`, ' ')}}`);
+  for (let i = 0; i < 16; i++) prop('row' + i);
+  add(`.mem{${rep(16, i => `--row${i}:calc(16 * var(--window) + ${i});`)}counter-reset:${rep(16, i => `d${i} if(style(--row${i}:-1):0;else:--ram(var(--row${i})))`, ' ')}}`);
+  add(`.regs{counter-reset:${rep(16, i => `d${i} var(--r${i})`, ' ')}}`);
+  for (const n of ['mem', 'regs']) add(`.${n}::before{content:${rep(16, i => (n === 'regs' ? `"${i.toString(16).toUpperCase()} " ` : '') + `counter(d${i},word) ${i % 4 === 3 ? '"\\A "' : '"   "'}`, ' ')}}`);
+}
+if (SCREEN) {
+  // Each cell reads its own word straight from the memory line it is in. 32 to 126 are
+  // characters. 256 and up are the sixteen ways to fill the quarters of a cell.
+  const { at, across, down } = SCREEN, quarters = ' ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█';
+  add('@counter-style none{system:cyclic;symbols:" "}');
+  add(`@counter-style cell{system:fixed 0;fallback:none;symbols:${rep(272, i => i > 255 ? `"${quarters[i - 256]}"` : i < 32 || i > 126 ? '" "' : `"\\${i.toString(16)} "`, ' ')}}`);
+  const word = n => `mod(round(down,var(--triple${Math.floor(n / 3)},0) / ${65536 ** (n % 3)}),65536)`;
+  add(`.screen{counter-reset:${rep(across * down, i => `s${i} ${word(at + i)}`, ' ')}}`);
+  add(`.screen::before{content:${rep(across * down, i => `counter(s${i},cell)${i % across === across - 1 ? ' "\\A "' : ''}`, ' ')}}`);
+}
 fs.writeFileSync(made('wiring.css'), out.join('\n') + '\n');
 
 // ---- the page ----
-fs.writeFileSync(made('control.out.css'), fill(read('control.css')) + fill(read('view.css')));
+fs.writeFileSync(made('control.out.css'), fill(read('control.css')) + fill(read('view.css')) + (OS ? fs.readFileSync(path.join(home, 'view.css'), 'utf8') : ''));
 const sheets = ['data.css', 'wiring.css', 'control.out.css'];
 const head = [`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">`,
   `<link rel="icon" href="data:,">`, ...sheets.map(f => `<link rel="stylesheet" href="${f}">`)].join('\n');
-const keys = labels.map((l, i) => `<details><summary class="key" aria-label="${l}"></summary></details>`).join('');
+const quote = s => s.replace(/[&"<]/g, c => `&#${c.charCodeAt(0)};`);
+const keys = shown.map(({ label }) => `<details><summary class="key" aria-label="${quote(label)}"></summary></details>`).join('');
 const turn = `<div class="turn"><div class="keys">${keys}</div><div class="ports ev"><div class="port"><i></i><b></b></div></div></div>`;
-const show = 'source size status stats left-over regs mem addr value'.split(' ').map(c => `<div class="show ${c}"></div>`).join('');
+const show = (OS ? 'screen status left-over' : 'source size status stats left-over regs mem addr value').split(' ').map(c => `<div class="show ${c}"></div>`).join('');
 const machine = `<div class="tape"><div class="turns">\n${`<div class="page">${turn.repeat(PAGE)}</div>\n`.repeat(TURNS / PAGE)}</div>
 <div class="log">${rep(M.PARTS, p => `<div class="ram part${p}">`)}<div class="bus"><div class="cpu"><div class="ports"><div class="port out"><i></i><b></b></div></div></div>${show}</div>${'</div>'.repeat(M.PARTS)}</div></div>`;
-const html = read('page.html').replace('<!-- @head -->', () => head).replace('<!-- @machine -->', () => machine)
-  .replace('<!-- @keypad -->', () => rep(36, i => `<b class="key${i + 8}">${chars[i]}</b>`));
+const html = (OS ? fs.readFileSync(path.join(home, 'page.html'), 'utf8') : read('page.html')).replace('<!-- @head -->', () => head).replace('<!-- @machine -->', () => machine)
+  .replace('<!-- @keypad -->', () => rep(36, i => `<b class="key${i + 8}">${chars[i]}</b>`))
+  // a row of keys, by their labels
+  .replace(/<!-- @row (.*) -->/g, (_, row) => `<div class="keyrow">${row.split(' ').map(l => {
+    const k = labels.indexOf(l.length > 1 ? l.split('=')[0] : l) + 1; if (!k) throw Error('no key ' + l);
+    return `<b class="key${k}${l.length > 1 ? ' ' + l.split('=')[0].toLowerCase() : ''}">${quote(l.split('=')[1] || l)}</b>`;
+  }).join('')}</div>`);
 fs.writeFileSync(made('index.html'), html);
 const kb = f => Math.round(fs.statSync(made(f)).size / 1024) + ' KB';
 console.log(`C12 clocked: ${N} instructions a step, ${carried.length} values carried, ${LINES} memory lines, ${TURNS} turns. index.html ${kb('index.html')}, wiring.css ${kb('wiring.css')}`);

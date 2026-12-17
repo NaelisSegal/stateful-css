@@ -24,6 +24,14 @@ pub fn offset(val: Val, n: u16) -> Val {
     }
 }
 
+pub fn same_place(a: Val, b: Val) -> bool {
+    match a {
+        Val::Local(x) => if let Val::Local(y) = b { x == y } else { false },
+        Val::Fixed(x) => if let Val::Fixed(y) = b { x == y } else { false },
+        _ => false,
+    }
+}
+
 impl Compiler {
     // ---- instructions ----
 
@@ -166,6 +174,7 @@ impl Compiler {
         self.fixes = mark.fixes;
         self.renamed = 0;
         self.landed = mark.pc;
+        self.filled_to = 0;
         self.returns = self.before(self.returns);
         self.breaks = self.before(self.breaks);
         self.continues = self.before(self.continues);

@@ -57,6 +57,9 @@ impl Compiler {
             self.note_items();
             file += 1;
         }
+        if self.library {
+            self.read_library();
+        }
         self.check_types();
         self.noted = true;
         if self.main as usize >= FNS {
@@ -79,6 +82,33 @@ impl Compiler {
         store(REPORT, 0);
         store(REPORT + 3, self.pc);
         store(REPORT + 4, self.data_most);
+        // after the code, where each fn is
+        if self.pc < MOST - FNS as u16 {
+            for f in 0..self.fns {
+                store(OUT + self.pc + f, ORIGIN + self.fn_place[f as usize]);
+            }
+        }
+    }
+
+    // What `use os::*` brings in was compiled before. A text file has a line for each function:
+    // what it is called with, and its address. A fn of the program's own goes before it.
+    fn read_library(&mut self) {
+        self.open_file(LIBRARY);
+        while self.tok != Tok::End {
+            self.expect(Tok::Fn);
+            let name = self.num as usize;
+            self.note_fn(UNIT);
+            self.expect(Tok::Assign);
+            let f = self.fns - 1;
+            self.fn_place[f as usize] = self.num - ORIGIN;
+            self.fn_ready[f as usize] = true;
+            if self.global[name] == Global::Nothing {
+                self.global[name] = Global::Fn;
+                self.global_val[name] = f;
+            }
+            self.expect(Tok::Num);
+            self.expect(Tok::Semi);
+        }
     }
 
     // ---- what there is ----
@@ -91,12 +121,30 @@ impl Compiler {
             match tok {
                 Tok::Hash => self.attribute(),
                 Tok::Pub => {}
-                Tok::Use => self.skip_to(Tok::Semi),
+                Tok::Use => {
+                    if self.is(N_MACHINE) {
+                        self.machine |= 2;
+                    } else if self.is(N_OS) {
+                        if self.machine & 4 == 0 {
+                            if LIBRARY == 0 {
+                                self.fail(Why::Unknown);
+                            }
+                            self.library = true;
+                        }
+                        self.machine |= 3;
+                    }
+                    self.skip_to(Tok::Semi);
+                }
                 Tok::Mod => {
                     let name = self.expect_name();
                     self.expect(Tok::Semi);
-                    if name != N_MACHINE {
-                        if self.file != 0 {
+                    if name == N_MACHINE {
+                        self.machine |= 1;
+                    } else {
+                        if name == N_OS {
+                            self.machine |= 4;
+                        }
+                        if self.file != 0 || LIBRARY != 0 {
                             self.fail(Why::NotYet);
                         }
                         self.files += 1;
@@ -211,7 +259,7 @@ impl Compiler {
     // `trait A { fn f(&self) -> T; }`
     fn trait_item(&mut self) {
         let name = self.expect_name();
-        if self.global[name as usize] != Global::Nothing || name <= N_STATIC {
+        if self.global[name as usize] != Global::Nothing || name <= N_LAST {
             self.fail(Why::Twice);
         }
         self.global[name as usize] = Global::Trait;

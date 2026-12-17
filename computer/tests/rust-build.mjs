@@ -12,19 +12,19 @@ export const rustc = (from, to, quick = false) => spawnSync('rustc', ['--edition
 export const words = f => { const b = fs.readFileSync(f); return Uint16Array.from({ length: b.length / 2 }, (_, i) => b.readUInt16LE(2 * i)); };
 const reasons = fs.readFileSync(path.join(home, 'compiler/main.rs'), 'utf8').match(/enum Why \{([^}]*)\}/)[1].split(',').map(s => s.trim()).filter(Boolean);
 
-// place.rs says where things are in memory. `place` can put other numbers in it.
-const numbers = t => Object.fromEntries([...t.matchAll(/const (\w+): u16 = (\w+)/g)].map(m => [m[1], +m[2]]));
+// place.rs says where things are in memory, and main.rs how big the tables are. `place` can put
+// other numbers in them.
+const numbers = t => Object.fromEntries([...t.matchAll(/const (\w+): \w+ = (\w+)/g)].map(m => [m[1], +m[2]]));
 export const alone = numbers(fs.readFileSync(path.join(home, 'compiler/place.rs'), 'utf8'));
-export const placeText = place => fs.readFileSync(path.join(home, 'compiler/place.rs'), 'utf8')
-  .replace(/const (\w+): u16 = (\w+)/g, (all, n, x) => `const ${n}: u16 = ${place[n] ?? x}`);
+export const withPlace = (text, place) => text.replace(/^(.*const (\w+): \w+ = )(\w+);/gm, (all, start, n, x) => `${start}${place[n] ?? x};`);
 let built = 0;
 export function build(place = {}) {
   const dir = path.join(tmp, 'build' + built++), exe = path.join(dir, 'exe');
   fs.cpSync(path.join(home, 'compiler'), path.join(dir, 'compiler'), { recursive: true });
   fs.copyFileSync(path.join(home, 'machine.rs'), path.join(dir, 'machine.rs'));
-  fs.writeFileSync(path.join(dir, 'compiler/place.rs'), placeText(place));
+  for (const f of ['place.rs', 'main.rs']) fs.writeFileSync(path.join(dir, 'compiler', f), withPlace(fs.readFileSync(path.join(home, 'compiler', f), 'utf8'), place));
   const r = rustc(path.join(dir, 'compiler/main.rs'), exe); assert.equal(r.status, 0, r.stderr);
-  return { exe, place: { ...alone, ...place } };
+  return { exe, main: path.join(dir, 'compiler/main.rs'), place: { ...alone, ...place } };
 }
 const usual = build();
 

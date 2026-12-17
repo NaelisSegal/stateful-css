@@ -20,14 +20,6 @@ fn set_operator(tok: Tok) -> Tok {
     }
 }
 
-fn same_place(a: Val, b: Val) -> bool {
-    match a {
-        Val::Local(x) => if let Val::Local(y) = b { x == y } else { false },
-        Val::Fixed(x) => if let Val::Fixed(y) = b { x == y } else { false },
-        _ => false,
-    }
-}
-
 impl Compiler {
     pub fn flow(&mut self) -> Expr {
         let tok = self.tok;
@@ -573,7 +565,7 @@ impl Compiler {
                 e.owner = Owner::Shared;
                 if self.is_any() {
                     self.advance();
-                } else if self.tok == Tok::Name && self.global[self.num as usize] == Global::Nothing && self.num > N_STATIC || self.tok == Tok::Mut {
+                } else if self.tok == Tok::Name && self.global[self.num as usize] == Global::Nothing && self.num >= N_MACHINE || self.tok == Tok::Mut {
                     let can_set = self.take(Tok::Mut);
                     let name = self.expect_name();
                     self.bind(name, &Subject { e, r: 0, by_ref: s.by_ref }, can_set);
@@ -611,7 +603,7 @@ impl Compiler {
     // A name in a pattern: a new variable with the value, or a reference if what is matched was
     // reached through one.
     fn bind(&mut self, name: u16, s: &Subject, can_set: bool) {
-        if name <= N_STATIC {
+        if name < N_MACHINE {
             self.fail(Why::Expected);
         }
         let top = self.top;

@@ -84,7 +84,7 @@ impl Compiler {
     // Start on a struct or enum.
     pub fn new_type(&mut self, shape: Shape) -> u16 {
         let name = self.num;
-        if self.tok != Tok::Name || name <= N_STATIC {
+        if self.tok != Tok::Name || name <= N_LAST {
             self.fail(Why::Expected);
         }
         let t = self.named_type(name);
@@ -126,7 +126,7 @@ impl Compiler {
                     self.this
                 }
                 _ => {
-                    if name <= N_STATIC {
+                    if name <= N_LAST {
                         self.fail(Why::Type);
                     }
                     self.named_type(name)

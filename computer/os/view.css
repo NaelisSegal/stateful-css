@@ -1,0 +1,16 @@
+
+/* ---- the page with the operating system ---- */
+.app{max-width:640px}
+.lab{background:var(--panel);border:1px solid #2d3b3f;border-radius:10px;padding:16px;display:grid;gap:6px;--cell:min(22px,(100vw - 90px) / 24.2)}
+.display{background:#0e1517;border-radius:5px;height:calc(20lh + 20px);font:var(--cell)/1.1641 var(--font);anchor-name:--display}
+.line{display:grid;grid-template-columns:1fr 100px 100px;gap:6px}
+.line .message{background:none;height:36px}
+.line .key3{color:#ffd895}
+.keyrow{display:flex;gap:5px}
+.keyrow b{flex:1 1 0}
+.keyrow .space{flex-grow:4}.keyrow .enter,.keyrow .shift,.keyrow .backspace{flex-grow:1.7}
+.keyrow .enter,.keyrow .shift,.keyrow .backspace,.keyrow .escape,.keyrow .up,.keyrow .down,.keyrow .left,.keyrow .right{color:#ffd895}
+.screen{position-anchor:--display;font:min(22px,(100vw - 90px) / 24.2)/1.1641 var(--font);color:var(--accent);padding:10px 12px;text-align:center}
+.screen::before{display:inline-block;text-align:left}
+.free{width:160px;height:22px}
+.status{padding:7px 4px;font-size:13px;color:var(--dim)}

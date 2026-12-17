@@ -1205,7 +1205,7 @@ impl Compiler {
 
     // What machine.rs has. On the computer each of these is an instruction or so.
     fn machine_call(&mut self, name: u16) -> Expr {
-        if self.tok != Tok::LParen || name < N_TEXT || name > N_KEY {
+        if self.tok != Tok::LParen || name < N_TEXT || name > N_KEY || self.machine & 3 != 3 {
             self.fail(Why::Unknown);
         }
         self.advance();
@@ -1416,22 +1416,51 @@ impl Compiler {
     // Put `count` copies of a value in a place.
     fn fill(&mut self, place: Val, e: Expr, count: u16) {
         let size = self.size[e.ty as usize];
-        if self.one[e.ty as usize] && count <= 8 {
-            let r = self.any_reg(e);
-            self.address_in(2, place);
-            for n in 0..count {
-                self.put(r, Val::At(2, n));
-            }
+        if !self.one[e.ty as usize] {
+            self.set(place, e);
+            self.address_in(1, place);
+            self.spread(size, size * count);
             return;
         }
-        // the first one, then copy all there is until it is full: each copy doubles it
-        self.set(place, e);
+        let mut place = place;
+        let mut words = count;
+        let from = self.pc;
+        let fixes = self.fixes;
+        if let Val::Const(n) = e.val {
+            // arrays next to each other with the same number are filled together
+            if self.filled_to == self.pc && self.landed != self.pc && self.filled_with == n
+                && same_place(offset(self.filled_at, self.filled_words), place) {
+                self.pc = self.filled_from;
+                self.fixes = self.filled_fixes;
+                place = self.filled_at;
+                words += self.filled_words;
+            } else {
+                self.filled_from = from;
+                self.filled_fixes = fixes;
+                self.filled_at = place;
+                self.filled_with = n;
+            }
+            self.filled_words = words;
+        }
+        let r = self.any_reg(e);
         self.address_in(1, place);
-        self.number(3, size);
+        for n in 0..if words < 16 { words } else { 16 } {
+            self.put(r, Val::At(1, n));
+        }
+        if words > 16 {
+            self.spread(16, words);
+        }
+        self.filled_to = if let Val::Const(_) = e.val { self.pc } else { 0 };
+    }
+
+    // The first words from R1 on are there. Copy all there is until there are enough: each copy
+    // doubles it.
+    fn spread(&mut self, first: u16, words: u16) {
+        self.number(3, first);
         let left = self.new_reg();
         let start = self.here();
         self.emit_abc(AD, 2, 1, 3);
-        self.number(left, size * count);
+        self.number(left, words);
         self.emit_abc(SU, left, left, 3);
         let last = self.jump(BA | 3 << 4 | left, 0);
         self.emit(CP);

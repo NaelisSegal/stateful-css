@@ -1,0 +1,211 @@
+/* The clocked C12: what each element is for.
+
+   .tape   holds the clicks (.turn, one <details> opened each) and how many were taken.
+   .log    the stores of the last two steps.
+   .ram    65,536 words in lines of 6, and after them what was typed. It is 16 elements, one
+           inside the other, with a sixteenth of the lines each. A line is an animation that
+           runs only in the step after a store to it, and is paused the rest of the time,
+           which holds its words.
+   .bus    the registers, the PC and the newest click.
+   .cpu    reads all of these, works out a batch of instructions, and fills the boxes.
+
+   Values go from .cpu back up to the others through the boxes of .ports. A view timeline
+   reads where a box is, and an animation further out turns that back into a number. For a
+   click the place of the box is the value. .cpu has one box for all its values: each has
+   its own timeline, and the value is how far that timeline's window is shifted. The browser
+   reads timelines again after layout, so what a step puts in a box is there for the next
+   step. That is the clock: a step starts because the last one finished, so a slow frame
+   loses nothing. .ram is outside .bus so that memory is left alone in steps that store
+   nothing.
+
+   The machine only ever takes the next click when it has stopped, and the same clicks give
+   the same steps. So the open <details> are the whole state: a saved page or an Undo starts
+   from the boot image and works forward again. */
+
+/* ---- the tape ---- */
+/* Turns come in blocks of 25. Only the blocks with work to show are displayed: the one the
+   machine has reached, and the one holding the newest click and the next free turn. The
+   browser skips the rest, so a click late in a long session costs the same as the first. */
+.page{--before:calc(25 * (sibling-index() - 1));--near:calc(var(--at) - var(--before));
+ display:if(style(-16 < --near <= 25):contents;else:none)}
+.page:has([open]):not(:has(+ .page [open])),
+.page:has(>.turn:last-child>.keys>[open]) + .page:not(:has([open])){display:contents}
+.turn{display:contents;--i:calc(var(--before) + sibling-index());--rel:calc(var(--i) - var(--at))}
+/* the last turn taken and the next 16 show the machine their number and key */
+.ev{display:if(style(0 <= --rel <= 16):block;else:none)}
+.ev b{view-timeline-axis:inline;--is:calc(128 * var(--i) + var(--k))}
+
+/* ---- boxes that carry values ---- */
+.ports{position:absolute;top:0;left:0;width:0;height:0;overflow:clip;visibility:hidden;pointer-events:none}
+.port{position:absolute;top:0;left:0;width:131072px;height:131072px;overflow:hidden;contain:strict}
+.port>i{display:block;width:262144px;height:262144px}
+.port>b{position:absolute;width:0;height:0;left:calc(131072px - 1px * var(--is));top:0}
+
+/* ---- what the machine does next ---- */
+/* A key counts when the machine has stopped and the box shows the turn it is waiting for:
+   for one step after a key is taken the box still shows the old turn. */
+.bus{
+ --pvk:mod(var(--pv),128);
+ --fresh:calc(1 - min(1,abs(round(down,var(--ev1) / 128) - var(--at) - 1)));
+ --same:calc(1 - min(1,abs(round(down,var(--pv) / 128) - var(--at))));
+ /* the last key taken has been closed or changed: start again from the boot image */
+ --undo:if(style(--at:0) or style(--same:0):0;else:min(1,abs(var(--pvk) - var(--lk))));
+ --do:if(style(--up:0) or style(--undo:1):99;style(--st:0) or style(--fresh:0):0;else:mod(var(--ev1),128));
+ --go:if(style(--up:1) and style(--st:0) and style(--undo:0) and style(--cpy:0):1;else:0);
+ --copy:if(style(--up:1) and style(--st:0) and style(--undo:0) and style(--cpy > 0):1;else:0);
+}
+.cpu{
+ --ip0:var(--pc);--sp0:var(--r14);--g0:1;--n0:0;--lo0:65536;--hi0:-1;--y0:0;--k0:0;
+ --up-new:if(style(--undo:1):0;else:1);
+ --beat-new:if(style(--writing:0):var(--beat);else:calc(1 - var(--beat)));
+ /* 0 running, 1 halted, 2 waiting for Run, 3 not started, 4 and up waiting for a key: 4 for R0, 19 for RF */
+ --st-new:if(style(--edit:1):0;style(--sent > 0):if(style(--one:1):2;else:0);style(--do:1) or style(--do:2):if(style(--st:1) or style(--st > 3):var(--st);else:0);
+  style(--over:1):if(style(--one:1):2;else:0);style(--bad:1):1;
+  style(--go:0):var(--st);style(--y128 < 0):calc(3 - var(--y128));style(--y128:4) or style(--y128:5):0;style(9 <= --y128 <= 15):1;
+  style(--y128:1) or style(--y128:2):var(--y128);style(--one:1):2;else:0);
+ /* why it halted: 0 a HALT, 1 not an instruction, 2 stack full, 3 stack empty, 4 copy out of range */
+ --flt-new:if(style(--edit:1):0;style(--bad:1):4;style(--go:1) and style(9 <= --y128 <= 15):calc(var(--y128) - 8);else:var(--flt));
+ --one-new:if(style(--do:1):0;style(--do:2):1;style(--do:0):var(--one);else:0);
+ --pc-new:if(style(--edit:1):0;style(--go:1):var(--ip128);style(--over:1):mod(var(--pc) + 1,65536);else:var(--pc));
+ --tf-new:if(style(--edit:1):0;style(--go:1) and style(--y128 > 15):calc(var(--y128) - 16);else:var(--tf));
+ --count:if(style(--go:1):calc(var(--cyc) + var(--k128));else:calc(var(--cyc) + var(--over)));
+ --cyc-new:if(style(--edit:1):0;else:mod(var(--count),65536));
+ --mega-new:if(style(--edit:1):0;else:min(65535,var(--mega) + round(down,var(--count) / 65536)));
+}
+/* Step: the first stage is also the last. */
+@container style(--one:1){.cpu{--g1:0}}
+
+/* ---- block copy ---- */
+/* The circuit stops at a CP or CT with the PC still on it, and the registers hold still until
+   the copy is over: R1 from, R2 to, R3 how many. --done words are done. Each step writes whole
+   memory lines, 16 of them, so up to 96 words. All reads see the memory before the
+   step. If the new place overlaps the end of the old one, it works down from the last line.
+   In any other step none of this is worked out, and all of it is 0. */
+@container style(--copy:1){.cpu{
+ --room:if(style(--cpy:2):--textlen(var(--tf));else:65536);
+ --bad:if(style(--r3:0):0;else:max(clamp(0,var(--r1) + var(--r3) - var(--room),1),clamp(0,var(--r2) + var(--r3) - 65536,1)));
+ --move:if(style(--r3:0) or style(--bad:1):0;else:1);
+ --back:if(style(--cpy:1):calc(clamp(0,var(--r2) - var(--r1),1) * clamp(0,var(--r1) + var(--r3) - var(--r2),1));else:0);
+ /* the words still to do: from --low up to but not --high */
+ --low:calc(var(--r2) + (1 - var(--back)) * var(--done));
+ --high:calc(var(--r2) + var(--r3) - var(--back) * var(--done));
+ --first:if(style(--back:1):max(round(down,var(--r2) / 6),round(down,(var(--high) - 1) / 6) - 16 + 1);else:round(down,var(--low) / 6));
+ --copied:if(style(--back:1):calc(var(--r2) + var(--r3) - max(var(--r2),var(--first) * 6));else:min(var(--r3),(var(--first) + 16) * 6 - var(--r2)));
+ --over:if(style(--bad:1):0;style(--r3:0) or style(--copied:var(--r3)):1;else:0);
+}}
+.cpu{
+ --cpy-new:if(style(--edit:1):0;style(--go:1):if(style(--y128:4):1;style(--y128:5):2;else:0);style(--over:1) or style(--bad:1):0;else:var(--cpy));
+ --done-new:if(style(--edit:1) or style(--over:1) or style(--move:0):0;else:var(--copied));
+}
+
+/* ---- keys ---- */
+/* The number of clicks taken changes above all the turns. A turn whose keys are hidden hides
+   them as one box, so the browser does not visit its keys each time. */
+.keys{display:none}
+.page:first-child>.turn:first-child>.keys:not(:has(>[open])),
+.page:has(>.turn:last-child>.keys>[open]) + .page>.turn:first-child>.keys:not(:has(>[open])),
+.turn:has(>.keys>[open]) + .turn>.keys:not(:has(>[open])),
+.page:not(:has(+ .page [open]))>.turn:not(:has(+ .turn>.keys>[open]))>.keys:has(>[open]){display:contents}
+/* Undo is the newest open key, shown over the Undo button. Closing it takes the click back. */
+.keys:has(>[open])>details:not([open]){display:none}
+summary.key{position:fixed;left:anchor(left);top:anchor(top);width:anchor-size(width);height:anchor-size(height);
+ list-style:none;cursor:pointer;border-radius:4px}
+summary.key:hover{background:#fff2}
+summary.key:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.keys>details[open]>summary.key{position-anchor:--rewind}
+:root{--bg:#111719;--ink:#ecf1ec;--panel:#1b2528;--accent:#a5f3be;--dim:#9bb0b4;--font:Menlo,monospace;
+ color-scheme:dark;background:var(--bg);color:var(--ink);font:14px/1.5 var(--font)}
+body{margin:0;position:relative;overflow-x:clip}
+.app{max-width:900px;margin:22px auto;padding:0 16px}
+header,.title{display:flex;align-items:center;justify-content:space-between}
+header{margin-bottom:16px}
+h1{margin:0;font:600 25px system-ui;letter-spacing:-1px}
+em,strong,a,.help summary{color:var(--accent);font-style:normal}
+.columns{display:flex;flex-wrap:wrap;gap:14px;align-items:stretch}
+section{background:var(--panel);flex:1 1 340px;box-sizing:border-box;min-width:0;padding:0 18px 18px;border-radius:10px;border:1px solid #2d3b3f}
+.title{height:42px;font:600 14px system-ui}
+.title span,header span{font:12px var(--font);color:var(--dim)}
+.title .slot{display:block;width:65%;height:22px}
+.code,.message,.memory,.registers{background:#0e1517;border-radius:5px}
+.code{height:308px}.message{height:70px}.memory,.registers{height:112px}
+.length{anchor-name:--length}.address{anchor-name:--address}.free{anchor-name:--free}.output{anchor-name:--output}
+.code{anchor-name:--code}.message{anchor-name:--message}.memory{anchor-name:--memory}.registers{anchor-name:--registers}
+.rewind{anchor-name:--rewind}
+.keypad,.row{display:grid;gap:5px;margin-top:8px}
+.keypad{grid-template-columns:repeat(9,1fr);margin-top:14px}
+.browse{grid-template-columns:repeat(4,1fr)}
+.left .row{grid-template-columns:1fr 1fr 2fr 2fr 1fr 1.8fr}
+.controls{grid-template-columns:1.25fr 1fr 1fr 1fr}
+.app b{font:14px var(--font);background:#304045;border-radius:4px;height:36px;display:grid;place-items:center}
+.keypad b:nth-child(-n+16),.app .key5,.app .key4,.app .key45,.app .key46{color:#ffd895}
+.app .key1{color:#112f20;background:var(--accent);font-weight:bold}
+.result{color:#ffd895;margin-top:4px}
+.app p,.help{font:15px/1.55 system-ui;color:#b8c8c9}
+.help summary{cursor:pointer}
+pre{background:var(--panel);padding:16px}
+.unsupported{display:none}
+@supports not (color:if(else:red)){.unsupported{display:block}.columns{display:none}}
+
+@counter-style word{system:numeric;symbols:"0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "A" "B" "C" "D" "E" "F";pad:4 "0"}
+@counter-style loc{system:extends word;pad:4 "0"}
+
+/* ---- what the machine shows, laid over the empty slots of the panel ---- */
+.show{position:absolute;top:anchor(top);left:anchor(left);width:anchor-size(width);height:anchor-size(height);
+ box-sizing:border-box;contain:strict;pointer-events:none;white-space:pre}
+.source,.mem,.regs{line-height:23px;padding:10px 14px}
+/* Reading the text costs time, so it is read when the machine stops. A transition that
+   waits for longer than anyone will holds the last text while it runs. */
+.source{position-anchor:--code;color:var(--accent);white-space:pre-wrap;overflow-wrap:anywhere;font-size:16px;
+ display:flex;flex-direction:column;justify-content:flex-end;
+ transition-duration:0s;transition-delay:if(style(--st:0):1000000s;else:0s)}
+.source::before{flex:none;margin-bottom:auto}
+.mem{position-anchor:--memory;color:#b6d3ff}
+.regs{position-anchor:--registers}
+.addr,.size,.left-over,.value{color:var(--dim);text-align:right;font:12px/22px var(--font)}
+.addr{position-anchor:--address;counter-reset:first calc(16 * var(--window)) last calc(16 * var(--window) + 15)}
+.addr::before{content:counter(first,loc) " – " counter(last,loc)}
+.size{position-anchor:--length;counter-reset:length var(--len)}
+.size::before{content:counter(length) " bytes"}
+.left-over{position-anchor:--free;counter-reset:free calc(1000 - var(--at))}
+.left-over::before{content:counter(free) " clicks left"}
+.value{position-anchor:--output;color:#ffd895;font-size:17px;counter-reset:out --ram(65535)}
+.value::before{content:counter(out,word) "  /  " counter(out)}
+.status,.stats{position-anchor:--message;padding:10px 12px;font:14px/24px var(--font)}
+.status{color:var(--accent);counter-reset:line var(--r12)}
+.status::before{content:if(
+ style(--up:0):"Starting";
+ style(--st:0):"Running";
+ style(--flt:1):"Not an instruction";
+ style(--flt:2):"Stack full";
+ style(--flt:3):"Stack empty";
+ style(--flt:4):"Copy out of range";
+ style(--st:1) and style(--pc < 2048) and style(--r13:1):"Syntax error · line " counter(line);
+ style(--st:1) and style(--pc < 2048) and style(--r13:2):"Duplicate label · line " counter(line);
+ style(--st:1) and style(--pc < 2048) and style(--r13:3):"Unknown label · line " counter(line);
+ style(--st:1) and style(--pc < 2048) and style(--r13:4):"Unknown mnemonic · line " counter(line);
+ style(--st:1) and style(--pc < 2048) and style(--r13:5):"Jump too far · line " counter(line);
+ style(--st:1) and style(--pc < 2048) and style(--r13:6):"Program too long · line " counter(line);
+ style(--st:1):"Halted";
+ style(--st:2) and style(--pc:0):"Assembled · press Run to run it";
+ style(--st > 3):"Waiting for a key";
+ style(--st:3):"Ready · press Run to assemble";
+ else:"Paused");}
+.stats{padding-top:36px;color:var(--dim);counter-reset:pc var(--pc) low var(--cyc) total calc(65536 * var(--mega) + var(--cyc))}
+.stats::before{content:"PC " counter(pc,loc) "    Instructions " counter(total)}
+@media(max-width:820px){.regs,.mem{font-size:12px}section{padding-inline:12px}.browse b{font-size:12px}.app{max-width:440px}header span{font-size:10px}}
+
+/* ---- the page with the operating system ---- */
+.app{max-width:640px}
+.lab{background:var(--panel);border:1px solid #2d3b3f;border-radius:10px;padding:16px;display:grid;gap:6px;--cell:min(22px,(100vw - 90px) / 24.2)}
+.display{background:#0e1517;border-radius:5px;height:calc(20lh + 20px);font:var(--cell)/1.1641 var(--font);anchor-name:--display}
+.line{display:grid;grid-template-columns:1fr 100px 100px;gap:6px}
+.line .message{background:none;height:36px}
+.line .key3{color:#ffd895}
+.keyrow{display:flex;gap:5px}
+.keyrow b{flex:1 1 0}
+.keyrow .space{flex-grow:4}.keyrow .enter,.keyrow .shift,.keyrow .backspace{flex-grow:1.7}
+.keyrow .enter,.keyrow .shift,.keyrow .backspace,.keyrow .escape,.keyrow .up,.keyrow .down,.keyrow .left,.keyrow .right{color:#ffd895}
+.screen{position-anchor:--display;font:min(22px,(100vw - 90px) / 24.2)/1.1641 var(--font);color:var(--accent);padding:10px 12px;text-align:center}
+.screen::before{display:inline-block;text-align:left}
+.free{width:160px;height:22px}
+.status{padding:7px 4px;font-size:13px;color:var(--dim)}

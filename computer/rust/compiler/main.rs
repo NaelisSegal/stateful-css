@@ -97,7 +97,7 @@ const NOT: u16 = 0x0080; // in IE: jump if it is not equal
 // They are the first names in the table, so a name's number says what it is.
 const WORDS: &str = "as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while \
 self Self u8 u16 usize bool char str machine main derive Clone Copy PartialEq len as_bytes \
-text text_len text_file load store copy halt call key static ";
+text text_len text_file load store copy halt call key static os ";
 const KEYWORDS: u16 = 24;
 const N_SELF: u16 = 25;
 const N_SELF_TYPE: u16 = 26;
@@ -124,7 +124,9 @@ const N_COPY: u16 = 46;
 const N_HALT: u16 = 47;
 const N_CALL: u16 = 48;
 const N_KEY: u16 = 49;
-const N_STATIC: u16 = 50; // the last one
+const N_STATIC: u16 = 50;
+const N_OS: u16 = 51;
+const N_LAST: u16 = 51;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tok {
@@ -311,6 +313,8 @@ struct Compiler {
     continues: u16,
 
     noted: bool, // it is the second time over the source
+    machine: u16, // `mod machine` was there, 1, and `use machine::*`, 2. 4 is for `mod os`.
+    library: bool, // `use os::*`, with the system's own functions
     file: u16,
     files: u16,
     source: u16, // the text file that is the first, or its address
@@ -367,7 +371,6 @@ struct Compiler {
 
     local_name: [u16; LOCALS],
     local_ty: [u16; LOCALS],
-    local_val: [Val; LOCALS],
     local_mut: [bool; LOCALS],
 
     string_at: [u16; STRINGS], // in the source, first the consts and then the fn's own
@@ -375,6 +378,15 @@ struct Compiler {
     string_use: [u16; STRINGS], // the word of code that wants its address
     fix: [u16; FIXES], // words of code that are a place in main's memory
     copies: [u16; 17], // calls to copy this many words
+    local_val: [Val; LOCALS],
+
+    // the last array that was filled with one number: where its code starts and ends, and so on
+    filled_from: u16,
+    filled_to: u16,
+    filled_fixes: u16,
+    filled_at: Val,
+    filled_words: u16,
+    filled_with: u16,
 }
 
 impl Compiler {
@@ -398,7 +410,7 @@ fn main() {
         result: UNIT, result_at: Val::Unit, in_main: false, calls: false, f: 0, data: 0, data_most: 0,
         strings: 0, const_strings: 0, fixes: 0, this: UNIT, no_struct: false,
         in_loop: false, broke: false, breaks: 0, continues: 0,
-        noted: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u16, names: 0, letter: 0, types: 0, members: 0, payloads: 0,
+        noted: false, machine: 0, library: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u16, names: 0, letter: 0, types: 0, members: 0, payloads: 0,
         fns: 0, params: 0, taken: 0, derives: 0,
         name_at: [0; NAMES], name_key: [0; NAMES], name_next: [0; NAMES], letters: [0; LETTERS],
         buckets: [0; BUCKETS], global: [Global::Nothing; NAMES], global_val: [0; NAMES],
@@ -411,9 +423,10 @@ fn main() {
         fn_first: [0; FNS], fn_params: [0; FNS], fn_result: [0; FNS], fn_place: [0; FNS],
         fn_ready: [false; FNS], fn_calls: [0; FNS], fn_self: [false; FNS], fn_name: [0; FNS],
         fn_taken: [0; FNS], param_ty: [0; PARAMS], taken_name: [0; TAKEN],
-        local_name: [0; LOCALS], local_ty: [0; LOCALS], local_val: [Val::Unit; LOCALS],
-        local_mut: [false; LOCALS],
+        local_name: [0; LOCALS], local_ty: [0; LOCALS], local_mut: [false; LOCALS],
         string_at: [0; STRINGS], string_file: [0; STRINGS], string_use: [0; STRINGS], fix: [0; FIXES], copies: [0; 17],
+        local_val: [Val::Unit; LOCALS],
+        filled_from: 0, filled_to: 0, filled_fixes: 0, filled_at: Val::Unit, filled_words: 0, filled_with: 0,
     };
     c.add_words();
     c.add_types();
