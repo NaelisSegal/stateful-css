@@ -67,9 +67,14 @@ impl Compiler {
         if n < 128 || n >= 65408 {
             self.emit_a(AI, reg, n);
         } else {
-            self.number(1, n);
-            self.emit_abc(AD, reg, reg, 1);
+            self.sum(reg, reg, 0, n);
         }
+    }
+
+    // a = b + c + n
+    pub fn sum(&mut self, a: u16, b: u16, c: u16, n: u16) {
+        self.emit(AW | a << 8 | b << 4 | c);
+        self.emit(n);
     }
 
     // Put a value that was worked out in `from`, which isn't needed after this, in another
@@ -230,8 +235,7 @@ impl Compiler {
         if n < 16 {
             self.emit_abc(op, reg, base, n);
         } else {
-            self.number(1, n);
-            self.emit_abc(AD, 1, 1, base);
+            self.sum(1, base, 0, n);
             self.emit_abc(op, reg, 1, 0);
         }
         if op == ST {
@@ -260,10 +264,15 @@ impl Compiler {
 
     // Main's memory comes after the code, so its address is filled in at the end.
     fn fixed_address(&mut self, reg: u16, n: u16) {
+        self.emit(LW | reg);
+        self.fixed(n);
+    }
+
+    // A word of code that is a place in main's memory.
+    pub fn fixed(&mut self, n: u16) {
         if self.fixes as usize >= FIXES {
             self.fail(Why::TooMany);
         }
-        self.emit(LW | reg);
         self.fix[self.fixes as usize] = self.pc;
         self.fixes += 1;
         self.emit(n);
@@ -285,14 +294,12 @@ impl Compiler {
             }
             _ => self.fail(Why::NotPlace),
         }
-        if n < 128 || reg == base {
-            if reg != base {
-                self.emit_bc(MV, reg, base);
-            }
+        if reg == base {
             self.add_number(reg, n);
+        } else if n == 0 {
+            self.emit_bc(MV, reg, base);
         } else {
-            self.number(reg, n);
-            self.emit_abc(AD, reg, reg, base);
+            self.sum(reg, base, 0, n);
         }
     }
 

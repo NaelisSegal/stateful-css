@@ -44,7 +44,8 @@ to 16 bits. A distance is signed and counts from the next instruction.
 | TX BC | 0ABC | Set B to the text byte at C, or zero past the end |
 | BE BC T, BN BC T | 0BBC TTTT, 0DBC TTTT | Jump to T if B = C, if B ≠ C |
 | BL BC T, BA BC T | 0EBC TTTT, 0FBC TTTT | Jump to T if B < C, if B ≥ C, unsigned |
-| LI A II, HI A II | 1AII, 2AII | Load a byte, or replace the high byte |
+| LI A II | 1AII | Load a byte |
+| AW ABC T | 2ABC TTTT | A = B + C + T. With R0 as C, it is B plus a whole word |
 | AI A II | 3AII | Add a signed byte to A |
 | LD ABK, ST ABK | 4ABK, 5ABK | Read A from, or store it at, B plus K |
 | AD, SU, MU, DV, MD ABC | 6ABC to AABC | A = B + C, B − C, B × C, B ÷ C, remainder. Dividing by zero gives zero |

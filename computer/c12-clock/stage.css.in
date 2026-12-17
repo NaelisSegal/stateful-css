@@ -24,13 +24,13 @@
 --cS:mod(var(--wS),16);
 
 /* Operands: only the ones this instruction uses. */
---raS:if(style(--oS:2) or style(--oS:3) or style(--oS:5) or style(--oS:11) or style(--oS:12) or style(--oS:15):[reg a];else:0);
---rbS:if(style(4 <= --oS <= 10) or style(--oS:0) or style(--oS:16):[reg b];else:0);
---rcS:if(style(6 <= --oS <= 10) or style(--oS:0) or style(--oS:16) or style(--oS:18) or style(--oS:20):[reg c];else:0);
+--raS:if(style(--oS:3) or style(--oS:5) or style(--oS:11) or style(--oS:12) or style(--oS:15):[reg a];else:0);
+--rbS:if(style(4 <= --oS <= 10) or style(--oS:2) or style(--oS:0) or style(--oS:16):[reg b];else:0);
+--rcS:if(style(6 <= --oS <= 10) or style(--oS:2) or style(--oS:0) or style(--oS:16) or style(--oS:18) or style(--oS:20):[reg c];else:0);
 
 /* Reading memory: LD, POP and the second word of a long instruction share one place to read. */
 --atS:if(style(--oS:4) or style(--oS:5):mod(var(--rbS) + var(--cS),65536);
- style(15 <= --oS <= 17):mod(var(--ipP) + 1,65536);style(--oS:19):var(--spP);else:-1);
+ style(15 <= --oS <= 17) or style(--oS:2):mod(var(--ipP) + 1,65536);style(--oS:19):var(--spP);else:-1);
 --ldS:if(style(--atS:-1) or style(--oS:5):0;style(--atS < --loP) or style(--atS > --hiP):--ram(var(--atS));else:[mem atS]);
 
 /* Where the result goes: --eS is a memory address, --tS a register, -1 is neither. */
@@ -57,7 +57,7 @@
  style(--oS:7):mod(var(--rbS) - var(--rcS),65536);
  style(--oS:14):mod(var(--ipP) + 1,65536);
  style(--oS:8):mod(var(--rbS) * var(--rcS),65536);
- style(--oS:2):calc(256 * mod(var(--wS),256) + mod(var(--raS),256));
+ style(--oS:2):mod(var(--rbS) + var(--rcS) + var(--ldS),65536);
  style(--oS:17):if(style(--wS:7):mod(var(--ipP) + 2,65536);else:var(--ldS));
  style(--oS:20):if(style(--bS:2):--textlen(var(--tf));else:mod(var(--ipP) + 1,65536));
  style(--rcS:0):0;
@@ -79,7 +79,7 @@
 /* A copy is counted when its last word is done. */
 --kS:if(style(--oS < 0) or style(--wS:4) or style(--wS:5):var(--kP);else:calc(var(--kP) + 1));
 --spS:if(style(--tS:14):var(--xS);style(--oS:18):var(--eS);style(--oS:19):calc(var(--spP) + 1);else:var(--spP));
---ipS:if(style(0 <= --oS <= 10):mod(var(--ipP) + 1,65536);
+--ipS:if(style(0 <= --oS <= 1) or style(3 <= --oS <= 10):mod(var(--ipP) + 1,65536);
  style(--oS < 0) or style(--wS:4) or style(--wS:5):var(--ipP);
  style(--oS:12):mod(var(--ipP) + 1 + min(1,var(--raS)) * (mod(mod(var(--wS),256) + 128,256) - 128),65536);
  style(--oS:11):mod(var(--ipP) + 1 + (1 - min(1,var(--raS))) * (mod(mod(var(--wS),256) + 128,256) - 128),65536);
@@ -88,7 +88,7 @@
   style(--bS < 8):mod(var(--ipP) + 2,65536);else:var(--ldS));
  style(--oS:16) and ((style(--aS:11) and style(--rbS:var(--rcS))) or (style(--aS:13) and (not style(--rbS:var(--rcS)))) or (style(--aS:14) and style(--rbS < --rcS)) or (style(--aS:15) and style(--rbS >= --rcS))):var(--ldS);
  style(--wS:6) or style(--wS:7):var(--ldS);
- style(--oS:16) or style(--oS:17):mod(var(--ipP) + 2,65536);
+ style(16 <= --oS <= 17) or style(--oS:2):mod(var(--ipP) + 2,65536);
  style(--wS:3):[link];
  style(64 <= --wS <= 95):var(--rcS);
  else:mod(var(--ipP) + 1,65536));

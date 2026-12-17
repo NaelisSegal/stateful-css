@@ -81,6 +81,7 @@ const BN: u16 = 0x0D00;
 const BL: u16 = 0x0E00;
 const BA: u16 = 0x0F00;
 const LI: u16 = 0x1000;
+const AW: u16 = 0x2000;
 const AI: u16 = 0x3000;
 const LD: u16 = 0x4000;
 const ST: u16 = 0x5000;

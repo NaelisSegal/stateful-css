@@ -75,7 +75,7 @@ export function cpu(image, files = [[]], words = 65536) {
             case 15: when(x >= y); break;
           } break;
         case 1: r[a] = imm; break;
-        case 2: r[a] = imm << 8 | r[a] & 255; break;
+        case 2: r[a] = x + y + second; next = two; break;
         case 3: r[a] += near; break;
         case 4: r[a] = m[x + c & W]; break;
         case 5: m[x + c & W] = r[a]; break;
@@ -139,6 +139,10 @@ if (process.argv[1] === import.meta.filename) {
   for (const [code, x, k, yes] of [['IE', 65, '41', 1], ['IE', 65, '42', 0], ['IE', 193, '41', 0], ['IN', 65, '41', 0], ['IN', 65, '42', 1], ['IN', 193, '41', 1]]) {
     p = go(`${code} 1 ${k} @Y\nHL\n:Y\nLI 3 01\nHL`, { r: { 1: x } }); assert.equal(p.r[3], yes, code + x + k);
   }
+
+  // a sum of two registers and a whole word, which wraps
+  p = go('AW 1 23 FFF0\nAW 2 22 0001\nAW 3 00 1234\nHL', { r: { 2: 0x8000, 3: 0x8020 } });
+  assert.deepEqual([p.r[1], p.r[2], p.r[3], p.cycles], [0x10, 1, 0x1234, 4]);
 
   // faults leave everything as it was
   for (const w of [0, 8, 15, 0x80, 0xff]) { p = cpu([w]); p.run(9); assert.deepEqual([p.fault, p.pc, p.cycles], [1, 0, 0]); }

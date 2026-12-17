@@ -85,7 +85,8 @@ impl Compiler {
         }
         self.at = at;
         if is_letter(c) {
-            self.read_name(at, c);
+            self.next = at;
+            self.read_name(c);
         } else if is_digit(c) {
             self.next = at;
             self.read_number();
@@ -107,14 +108,15 @@ impl Compiler {
     }
 
     // Its letters go to the end of the table, two to a word, and stay there if the name is new.
-    fn read_name(&mut self, start: u16, first: u16) {
+    // The first variables get registers, so the busiest ones come first.
+    fn read_name(&mut self, first: u16) {
+        let mut c = first;
+        let mut at = self.next;
         let mut to = self.letter as usize;
+        let mut hash = 0;
         if to > LETTERS - 16 {
             self.fail(Why::TooMany);
         }
-        let mut hash = 0;
-        let mut at = start;
-        let mut c = first;
         loop {
             let next = text(at + 1);
             // small letters are tried first, as most are
@@ -136,9 +138,10 @@ impl Compiler {
                 break;
             }
         }
+        let start = self.next;
         self.next = at;
         // b'a' is a byte
-        if c == 39 && at == start + 1 && first == 98 {
+        if c == 39 && at == start + 1 && text(start) == 98 {
             self.next = at + 1;
             self.read_char();
             self.tok = Tok::Byte;
@@ -155,24 +158,25 @@ impl Compiler {
     // The number of the name whose letters were put at the end of the table. Names are numbered
     // from 1, so that the same name is the same number.
     fn find_name(&mut self, key: u16) -> u16 {
-        let new = self.letter;
-        let words = ((key >> 11) + 1) / 2;
         let mut n = self.buckets[(key & 0xFF) as usize];
+        let words = ((key >> 11) + 1) / 2;
         while n != 0 {
             if self.name_key[n as usize] == key {
-                let at = self.name_at[n as usize];
-                let mut i = 0;
-                while i < words && self.letters[(at + i) as usize] == self.letters[(new + i) as usize] {
-                    i += 1;
+                let mut at = self.name_at[n as usize];
+                let mut new = self.letter;
+                while new < self.letter + words && self.letters[at as usize] == self.letters[new as usize] {
+                    at += 1;
+                    new += 1;
                 }
-                if i == words {
+                if new == self.letter + words {
                     return n;
                 }
             }
             n = self.name_next[n as usize];
         }
+        let at = self.letter;
         self.letter += words;
-        self.add_name(new, key)
+        self.add_name(at, key)
     }
 
     fn add_name(&mut self, at: u16, key: u16) -> u16 {
@@ -327,7 +331,7 @@ impl Compiler {
     fn read_quote(&mut self) -> Tok {
         let c = text(self.next);
         if is_letter(c) && text(self.next + 1) != 39 {
-            self.read_name(self.next, c);
+            self.read_name(c);
             if self.tok != Tok::Name || self.num != N_STATIC {
                 self.fail(Why::NotYet);
             }

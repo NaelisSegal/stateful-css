@@ -304,17 +304,21 @@ impl Compiler {
                 }
                 return plain(Val::Const(n), ty);
             }
-            if op == Tok::Plus && (b < 128 || b >= 65408) || op == Tok::Minus && b <= 128 {
+            if op == Tok::Plus || op == Tok::Minus {
                 let r = self.left_reg(left);
                 self.top = base;
                 let to = self.new_reg();
-                self.send(to, r);
-                self.add_number(to, if op == Tok::Plus || b == 0 { b } else { 65535 - b + 1 });
+                let n = if op == Tok::Plus || b == 0 { b } else { 65535 - b + 1 };
+                if r == to {
+                    self.add_number(to, n);
+                } else {
+                    self.sum(to, r, 0, n);
+                }
                 return self.narrow(to, ty);
             }
         }
         if let Val::Const(a) = left.val {
-            if op == Tok::Plus && a < 128 {
+            if op == Tok::Plus {
                 let r = self.to_reg(right);
                 self.add_number(r, a);
                 return self.narrow(r, ty);
@@ -642,18 +646,12 @@ impl Compiler {
             r = to;
         }
         match from {
-            Val::Local(at) => {
-                self.emit_abc(AD, dst, r, SP);
-                to.val = Val::At(dst, at);
-            }
-            Val::Fixed(_) => {
-                self.address_in(1, from);
-                self.emit_abc(AD, dst, r, 1);
+            Val::Local(at) => to.val = self.indexed(dst, SP, r, at),
+            Val::At(p, at) => to.val = self.indexed(dst, p, r, at),
+            Val::Fixed(at) => {
+                self.emit(AW | dst << 8 | r << 4);
+                self.fixed(at);
                 to.val = Val::At(dst, 0);
-            }
-            Val::At(p, at) => {
-                self.emit_abc(AD, dst, p, r);
-                to.val = Val::At(dst, at);
             }
             _ => self.fail(Why::NotPlace),
         }
@@ -661,6 +659,16 @@ impl Compiler {
             to.val = offset(to.val, 1);
         }
         to
+    }
+
+    // The place n words after the sum of two registers, with the address in `to`.
+    fn indexed(&mut self, to: u16, base: u16, i: u16, n: u16) -> Val {
+        if n < 16 {
+            self.emit_abc(AD, to, base, i);
+            return Val::At(to, n);
+        }
+        self.sum(to, base, i, n);
+        Val::At(to, 0)
     }
 
     pub fn primary(&mut self) -> Expr {

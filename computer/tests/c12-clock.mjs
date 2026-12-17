@@ -199,15 +199,15 @@ const suites = {
     g.want('reopened copy', await g.ev(all) === before, true);
   },
   // the arithmetic, at the edges, then each compare-and-jump both ways
-  isa: { rom: asm(`LI 1 FF\nHI 1 FE\nLI 2 F0\nHI 2 01\nSL 31\nSL 32\nEQ 41\nAN 42\nOR 51\nXR 52\nMV 61\nSH 62\nSR 71\nNT 81\nEQ 91\nAD A12\nSU B12
-    MU C12\nDV D12\nMD F12\nDV 010\nWT\nLW 1 FFFF\nLI 2 05\nMV 32\nBE 23 @A\nHL\n:A\nBE 12 @Z\nBN 12 @B\nHL\n:B\nBN 23 @Z\nBL 21 @C\nHL\n:C\nBL 12 @Z
+  isa: { rom: asm(`LW 1 FEFF\nLW 2 01F0\nSL 31\nSL 32\nEQ 41\nAN 42\nOR 51\nXR 52\nMV 61\nSH 62\nSR 71\nNT 81\nEQ 91\nAD A12\nSU B12
+    MU C12\nDV D12\nMD F12\nDV 010\nAW 2 12 0012\nWT\nLW 1 FFFF\nLI 2 05\nMV 32\nBE 23 @A\nHL\n:A\nBE 12 @Z\nBN 12 @B\nHL\n:B\nBN 23 @Z\nBL 21 @C\nHL\n:C\nBL 12 @Z
     BL 23 @Z\nBA 12 @D\nHL\n:D\nBA 23 @E\nHL\n:E\nBA 21 @Z\nIE 2 05 @F\nHL\n:F\nIE 1 7F @Z\nIN 1 7F @G\nHL\n:G\nIN 2 05 @Z\nJZ 2 @Z\nNZ 2 @H\nHL\n:H
     WT\nLW 4 @I\nJR 4\nHL\n:I\nLW 4 @J\nCR 4\nCX @K\nJX @L\n:J\nRT\n:K\nRT\n:L\nLI 5 77\n:Z\nHL`), async play(g) {
-      await g.press(RUN); g.want('signed', await g.get('r3'), 1); await g.press(RUN);
+      await g.press(RUN); g.want('signed', await g.get('r3'), 1); g.want('three added', await g.get('r2'), 0x0101); await g.press(RUN);
       g.want('every jump', await g.get('st'), 2); await g.press(RUN); g.want('the end', await g.get('r5'), 0x77);
     } },
   // PUSH and POP, with register E also used as an ordinary register, and locals in a frame
-  stack: { rom: asm(`LI 1 06\nPU E\nPO 5\nPU 1\nPU 1\nPO 6\nCL @F\nPO 7\nMV 8E\nLW E F000\nPU 1\nPO E\nMV 9E\nLI E 00\nHI E F0\nLD AE0\nAI E 01\nMV BE\nMV E8\nHL
+  stack: { rom: asm(`LI 1 06\nPU E\nPO 5\nPU 1\nPU 1\nPO 6\nCL @F\nPO 7\nMV 8E\nLW E F000\nPU 1\nPO E\nMV 9E\nLI E 00\nAW E E0 F000\nLD AE0\nAI E 01\nMV BE\nMV E8\nHL
     :F\nPU F\nAI E FD\nST 1E2\nNZ 1 @G\nLI 2 01\nJP @H\n:G\nAI 1 FF\nCL @F\nLD 1E2\nMU 221\n:H\nAI E 03\nPO F\nRT`), async play(g) {
       await g.press(RUN); g.want('6!', await g.get('r2'), 720);
       for (const [r, x] of [[5, 65535], [6, 6], [7, 6], [8, 65535], [9, 6], [11, 0xf001], [14, 65535]]) g.want('r' + r, await g.get('r' + r), x);
