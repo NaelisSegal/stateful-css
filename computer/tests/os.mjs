@@ -9,6 +9,8 @@ import { start, presses, SCREEN } from './os-type.mjs';
 
 const random = seed => () => (seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0, (seed >>> 0) / 2 ** 32);
 const ROWS = 19, WIDEST = 39;
+// where the files start: main.rs says
+const POOL = +fs.readFileSync(new URL('../os/main.rs', import.meta.url), 'utf8').match(/^const POOL: u16 = (0x\w+);/m)[1];
 
 // What the editor should do, with a list of lines.
 class Editor {
@@ -39,21 +41,21 @@ const suites = {
     const rand = random(+(process.env.SEED || 1)), n = +(process.env.EDITS || 20000);
     const vm = start(), keys = [...presses('{Up}{Up}{Down}{Down}{Down}{Left}{Right}{Right}\n\n\n{}{} {Back}{Back}xyz;'), ...[10, 8, 8, 20, 20, 19, 18, 17]].filter(c => c !== 14);
     vm.type('e long\n');
-    const pool = vm.m.slice(0x1300), ed = new Editor(String.fromCharCode(...pool.slice(1, 1 + pool[0])));
+    const pool = vm.m.slice(POOL), ed = new Editor(String.fromCharCode(...pool.slice(1, 1 + pool[0])));
     let most = 0, mode = 0;
     for (let i = 0; i < n; i++) {
       if (i % 400 === 0) mode = rand() * 3 | 0;
       // lines grow in one mode, the text gets shorter in another
       const r = rand(), c = mode === 1 && r < .4 ? 88 : mode === 2 && r < .4 ? 8 : mode === 0 && r < .1 ? 10 : keys[rand() * keys.length | 0];
-      if (ed.lines.join('\n').length > 5000 && c !== 8) continue;
+      if (ed.lines.join('\n').length > 0x2800 - POOL - 300 && c !== 8) continue;
       most = Math.max(most, vm.press(c)); ed.key(c >= 65 && c <= 90 ? c + 32 : c);
-      const text = ed.lines.join('\n'), got = String.fromCharCode(...vm.m.slice(0x1301, 0x1301 + text.length));
+      const text = ed.lines.join('\n'), got = String.fromCharCode(...vm.m.slice(POOL + 1, POOL + 1 + text.length));
       const cells = vm.m.slice(SCREEN.at, SCREEN.at + ROWS * 40), where = cells.findIndex(w => w & 512);
       const top = ed.y - Math.floor(where / 40), shown = ed.lines.slice(top, top + ROWS);
       const want = Array.from({ length: ROWS }, (_, y) => (shown[y] ?? '').padEnd(40)).join('');
       const have = Array.from(cells, w => String.fromCharCode((w & 511) || 32)).join('');
       assert.equal(got, text, `edit ${i}, key ${c}`);
-      assert.ok(!vm.halt && vm.m[0x1301 + text.length] === 10 && have === want && where % 40 === ed.x,
+      assert.ok(!vm.halt && vm.m[POOL + 1 + text.length] === 10 && have === want && where % 40 === ed.x,
         `edit ${i}, key ${c}\n${have.match(/.{40}/g).join('|\n')}|\nwanted\n${want.match(/.{40}/g).join('|\n')}|\ncursor ${where % 40} ${Math.floor(where / 40)}, wanted ${ed.x}, line ${ed.y}`);
     }
     return `${n} keys, at most ${most} instructions for one`;
@@ -87,6 +89,41 @@ const suites = {
     assert.deepEqual(listed.trim().split(' ').sort(), [...have.keys()].sort());
     return `${n} times, ${full} without room, ${have.size} files at the end`;
   },
+  // A restart, or a fault in a program, keeps the files, also one that is being edited.
+  restart() {
+    const vm = start(), names = () => { vm.type('c\nlist\n'); return vm.screen().split('\n').slice(1, -2).join(' ').trim().split(/ +/).sort(); };
+    vm.type('e mine\n{Down}{Down}{Down}{Right}{Right}{Right}{Right}abc{Esc}');
+    vm.type('e two\n{Down}{Down}{Down}{Right}{Right}{Right}{Right}xyz');
+    vm.restart(); vm.go();
+    assert.match(vm.screen(), /Your files are still here/);
+    assert.deepEqual(names(), ['draw', 'guess', 'hello', 'mine', 'primes', 'two']);
+    vm.type('e two\n');
+    assert.match(vm.screen(), /^use os::\*;\n\nfn main\(\) \{\n {4}xyz/);
+    vm.type('{Esc}e mine\n');
+    assert.match(vm.screen(), /^use os::\*;\n\nfn main\(\) \{\n {4}abc/);
+    // a program that never stops calling itself fills the stack, and that is a fault
+    vm.type('{Esc}e deep\n{Down}{Down}{Down}f(1);{Down}{Down}\nfn f(n: u16) {\nf(n + 1);\n}{Esc}');
+    vm.type('c\nrun deep\n');
+    for (let i = 0; i < 400 && !vm.halt; i++) vm.run(100000);
+    assert.ok(vm.fault, 'it should stop with a fault');
+    vm.restart(); vm.go();
+    assert.match(vm.screen(), /Your files are still here/);
+    assert.deepEqual(names(), ['deep', 'draw', 'guess', 'hello', 'mine', 'primes', 'two']);
+    // the editor says when a line is full
+    vm.type('e mine\n{Down}{Down}{Down}' + 'x'.repeat(40));
+    assert.match(vm.screen().split('\n')[19], /Line full$/);
+    vm.type('{Left}');
+    assert.doesNotMatch(vm.screen().split('\n')[19], /full/);
+    return 'files kept after a restart in the editor and after a stack fault; Line full shown';
+  },
+  // The messages for the compiler's errors are in the same order as its enum Why.
+  reasons() {
+    const read = f => fs.readFileSync(new URL(f, import.meta.url), 'utf8');
+    const why = read('../rust/compiler/main.rs').match(/enum Why \{([^}]*)\}/)[1].split(',').map(t => t.trim()).filter(Boolean);
+    const arms = [...read('../os/main.rs').match(/fn reason[^]*?\n\}/)[0].matchAll(/^ +(\d+) => /gm)].map(m => +m[1]);
+    assert.deepEqual(arms, Array.from({ length: why.length - 1 }, (_, i) => i + 1), `enum Why has ${why.length - 1} reasons`);
+    return `${arms.length} messages for ${why.length - 1} reasons`;
+  },
   // The compiler in the system makes the same words as the one built by rustc, or says the same.
   // Then rustc builds the program itself, with the system's functions as a library, and the
   // screen has to be the same.
@@ -106,9 +143,9 @@ const suites = {
         // type it: the editor puts in the spaces
         vm.type('e p\n' + '{Down}'.repeat(5) + '{Back}'.repeat(40) + '{Esc}');
         vm.type('e p\n');
-        while (vm.m[0x1300] || vm.m[0x1301] !== 10) { vm.type('{Down}'.repeat(3) + '{Back}'.repeat(10)); }
+        while (vm.m[POOL] || vm.m[POOL + 1] !== 10) { vm.type('{Down}'.repeat(3) + '{Back}'.repeat(10)); }
         vm.type(text.split('\n').map(l => l.trim()).join('\n') + '{Esc}');
-        assert.equal(String.fromCharCode(...vm.m.slice(0x1301, 0x1301 + vm.m[0x1300])), text);
+        assert.equal(String.fromCharCode(...vm.m.slice(POOL + 1, POOL + 1 + vm.m[POOL])), text);
       }
       vm.type(`clear\nrun ${own ? 'p' : what}`);
       // the last Enter makes the seed of random() 0, as it is with rustc

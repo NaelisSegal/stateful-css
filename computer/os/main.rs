@@ -2,7 +2,8 @@
 // an editor, and a Rust compiler, and it runs one program at a time.
 //
 //   0000   this system, and its own memory
-//   1300   POOL, the files: for each its length, its characters, and two zeros
+//   1600   TABLE, a copy of the list of files, which a restart finds again
+//   1740   POOL, the files: for each its length, its characters, and two zeros
 //   2800   COMPILER, with its own memory up to 9AF0, where it leaves its report
 //   9B00   PROGRAM, what the compiler made, with its memory up to DCB0
 //   DCE0   the screen
@@ -12,7 +13,9 @@ mod machine;
 mod os;
 use os::*;
 
-const POOL: u16 = 0x1300;
+const TABLE: u16 = 0x1600;
+const POOL: u16 = 0x1740;
+const KEPT: u16 = 0xC12F; // the first word of TABLE, when the rest is a copy
 const POOL_END: u16 = 0x2800;
 const COMPILER: u16 = 0x2800;
 const REPORT: u16 = 0x9AF0; // what went wrong, where, in which file, and how long the program is
@@ -25,6 +28,7 @@ const NAME: usize = 12; // letters in a name
 const NONE: u16 = 0xFFFF;
 const ROWS: u16 = 19; // of text in the editor
 const WIDEST: u16 = 39; // characters in a line of a file
+const NOTE: u16 = 28; // where the editor's last row has room to say something
 
 struct System {
     // the files. `place` is an address in the pool, or a number below 16 for a text that came
@@ -47,6 +51,7 @@ struct System {
     row: u16,
     col: u16,
     rows: [u16; ROWS as usize], // how long the line in each row is, or NONE after the end
+    noted: bool,                // something is said in the last row, until the next key
 }
 
 // The files that come with the page: their names, and the number of their text.
@@ -60,6 +65,7 @@ fn supplied(n: u16) -> &'static str {
     }
 }
 
+// In the order of `enum Why` in the compiler. tests/os.mjs checks that they agree.
 fn reason(why: u16) -> &'static str {
     match why {
         1 => "I don't know this character",
@@ -78,12 +84,17 @@ fn reason(why: u16) -> &'static str {
         14 => "This is past the end of the array",
         15 => "This divides by zero",
         16 => "There is no loop here",
-        21 => "The program is too long",
-        23 => "There is no fn main",
-        24 => "I can't compile this yet",
-        25 => "Something is missing",
-        26 => "This can't be copied",
-        27 => "Please write the type of this number",
+        17 => "This is nested too deep",
+        18 => "There are too many variables",
+        19 => "This needs too much memory",
+        20 => "The program is too long",
+        21 => "This is too much for me",
+        22 => "There is no fn main",
+        23 => "I can't compile this yet",
+        24 => "Something is missing",
+        25 => "This can't be copied",
+        26 => "Please write the type of this number",
+        27 => "Put this type before what uses it",
         _ => "This is too much for me",
     }
 }
@@ -109,6 +120,57 @@ impl System {
             self.place[i] = if i == 0 { 0 } else { self.files + 1 };
             self.files += 1;
         }
+    }
+
+    // Copy the list of files to TABLE. A restart, or a fault in a program, starts the system again
+    // and leaves memory as it was, so the files are still in the pool. This is how it finds them.
+    fn save(&self) {
+        store(TABLE, 0);
+        store(TABLE + 1, self.files);
+        let mut a = TABLE + 2;
+        for i in 0..self.files as usize {
+            store(a, self.place[i]);
+            for j in 0..NAME {
+                store(a + 1 + j as u16, self.names[i][j]);
+            }
+            a += NAME as u16 + 1;
+        }
+        store(TABLE, KEPT);
+    }
+
+    // The files from TABLE, if it has a copy that makes sense. A program may have written over it.
+    fn restore(&mut self) -> bool {
+        let files = load(TABLE + 1);
+        if load(TABLE) != KEPT || files as usize > FILES {
+            return false;
+        }
+        let mut free = POOL;
+        for i in 0..files {
+            let place = load(TABLE + 2 + i * (NAME as u16 + 1));
+            if place >= 16 {
+                if place < POOL || place >= POOL_END {
+                    return false;
+                }
+                let end = place + load(place) + 3;
+                if end > POOL_END || end < place {
+                    return false;
+                }
+                if end > free {
+                    free = end;
+                }
+            }
+        }
+        let mut a = TABLE + 2;
+        for i in 0..files as usize {
+            self.place[i] = load(a);
+            for j in 0..NAME {
+                self.names[i][j] = load(a + 1 + j as u16);
+            }
+            a += NAME as u16 + 1;
+        }
+        self.files = files;
+        self.finish(free - 2);
+        true
     }
 
     // The file whose name was typed after the command, or NONE.
@@ -158,6 +220,7 @@ impl System {
             store(self.free + 1 + j as u16, start[j] as u16);
         }
         self.finish(self.free + 1 + start.len() as u16);
+        self.save();
         i
     }
 
@@ -313,6 +376,7 @@ impl System {
         self.files -= 1;
         self.names[file as usize] = self.names[self.files as usize];
         self.place[file as usize] = self.place[self.files as usize];
+        self.save();
     }
 
     fn run(&mut self, file: u16) {
@@ -368,6 +432,7 @@ impl System {
             print("There is no room\n");
             return;
         }
+        self.save();
         let place = self.place[file as usize];
         clear();
         go(0, ROWS);
@@ -387,6 +452,12 @@ impl System {
         loop {
             go(self.col, self.row);
             let c = read_key();
+            if self.noted {
+                for i in NOTE..WIDE {
+                    store(cell(ROWS) + i, 0);
+                }
+                self.noted = false;
+            }
             match c {
                 ESCAPE => break,
                 LEFT => self.left(),
@@ -409,6 +480,8 @@ impl System {
                 }
                 _ => {}
             }
+            // the length as it is now, for a restart
+            store(place, self.end - self.text);
         }
         store(place, self.end - self.text);
         self.finish(self.end);
@@ -529,10 +602,24 @@ impl System {
         n
     }
 
+    // Say something at the end of the last row, until the next key.
+    fn note(&mut self, text: &str) {
+        let t = text.as_bytes();
+        for i in 0..t.len() {
+            store(cell(ROWS) + NOTE + i as u16, t[i] as u16);
+        }
+        self.noted = true;
+    }
+
     // Put some of the same character in the line.
     fn insert(&mut self, c: u16, n: u16) {
         let long = self.rows[self.row as usize] + n;
-        if long > WIDEST || self.end + n + 4 > POOL_END {
+        if long > WIDEST {
+            self.note("Line full");
+            return;
+        }
+        if self.end + n + 4 > POOL_END {
+            self.note("File full");
             return;
         }
         let to = cell(self.row) + self.col;
@@ -565,6 +652,7 @@ impl System {
 
     fn new_line(&mut self) {
         if self.end + 5 > POOL_END {
+            self.note("File full");
             return;
         }
         // start the new line as far in as this one, or further after a {
@@ -594,7 +682,7 @@ impl System {
         self.row += 1;
         self.col = 0;
         self.at += 1;
-        if far > 0 {
+        if far > 0 && rest + far <= WIDEST {
             self.insert(32, far);
         }
     }
@@ -608,6 +696,7 @@ impl System {
         }
         if self.col + rest > WIDEST {
             // it doesn't fit
+            self.note("Too long");
             self.at -= self.col;
             self.col = 0;
             self.down();
@@ -659,10 +748,16 @@ fn main() {
         row: 0,
         col: 0,
         rows: [0; ROWS as usize],
+        noted: false,
     };
     clear();
     print("Cascade C12. Type help and Enter.\n");
-    s.supply();
+    if s.restore() {
+        print("Your files are still here.\n");
+    } else {
+        s.supply();
+        s.save();
+    }
     loop {
         s.command();
     }

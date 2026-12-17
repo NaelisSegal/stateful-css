@@ -14,7 +14,7 @@ import { tab } from './tab.mjs';
 
 const { labels } = await import('../c12-clock/machine.mjs');
 const folder = process.env.C12_OUT || path.join(import.meta.dirname, '../os'), shown = labels.map((l, i) => l ? i : -1).filter(i => i >= 0);
-const UNDO = -1, RESTART = labels.indexOf('Restart');
+const UNDO = -1, RESTART = labels.indexOf('Restart'), RESTART_KEY = -2;
 
 function inPage() {
   const cpu = document.querySelector('.cpu'), css = getComputedStyle(cpu), raw = n => css.getPropertyValue('--' + n), G = n => +raw(n);
@@ -82,7 +82,8 @@ async function open(file = path.join(folder, 'index.html')) {
     await g.click(i); g.taken.push(c); await g.settle(); g.model.key(c); g.instructions += g.model.go();
   };
   g.type = async (text, each = true) => { for (const c of presses(text)) { await g.key(c); if (each) await g.same(`${JSON.stringify(text)}, at ${c}`); } await g.same(JSON.stringify(text)); };
-  g.replay = () => { g.model = start(); for (const c of g.taken) { g.model.key(c); g.model.go(); } };
+  g.replay = () => { g.model = start(); for (const c of g.taken) { if (c === RESTART_KEY) g.model.restart(); else g.model.key(c); g.model.go(); } };
+  g.restart = async () => { await g.click(RESTART); g.taken.push(RESTART_KEY); await g.settle(); g.model.restart(); g.instructions += g.model.go(); await g.same('Restart'); };
   g.undo = async () => { await g.click(UNDO); g.taken.pop(); await g.settle(); g.replay(); await g.same('Undo'); };
   g.shot = async name => { if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, name + '.png'), Buffer.from((await b.send('Page.captureScreenshot', { format: 'png' })).data, 'base64')); };
   await g.settle();
@@ -105,6 +106,15 @@ const suites = {
     await g.type('st\n'); assert.match(g.model.screen(), /letters free/);
   },
   async draw(g) { await g.type('r draw\n', false); await g.type('{Right}{Right}{Down}{Down}{Down}{Left} {Left} {Left}{Up}{Esc}'); await g.shot('draw'); },
+  // Restart in the middle of an edit keeps the files, and the changes made so far.
+  async restart(g) {
+    assert.equal(await g.ev(`getComputedStyle(document.querySelector('.unsupported')).display`), 'none', 'the notice for old browsers shows');
+    await g.type('e kept\n{Down}{Down}{Down}{Right}{Right}{Right}{Right}abc', false);
+    await g.restart();
+    assert.match(g.model.screen(), /Your files are still here/);
+    await g.type('e kept\n', false); assert.match(g.model.screen(), /^use os::\*;\n\nfn main\(\) \{\n {4}abc/);
+    await g.shot('restart');
+  },
   // Save the page as a browser does, and open the copy. It plays the clicks again.
   async save(g) {
     await g.type('e note\nkeep this{Esc}', false);

@@ -28,7 +28,9 @@ section{background:var(--panel);flex:1 1 340px;box-sizing:border-box;min-width:0
 .app p,.help{font:15px/1.55 system-ui;color:#b8c8c9}
 .help summary{cursor:pointer}
 pre{background:var(--panel);padding:16px}
-.unsupported{display:none}
+/* Shown unless the browser has if() and also range style queries such as style(0 <= --a <= 2).
+   Chrome 140 and 141 have if() without the ranges, and the processor would hang there. */
+.unsupported{display:block;--probe:1;display:if(style(0 <= --probe <= 2):none;else:block)}
 @supports not (color:if(else:red)){.unsupported{display:block}.columns{display:none}}
 
 @counter-style word{system:numeric;symbols:"0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "A" "B" "C" "D" "E" "F";pad:4 "0"}

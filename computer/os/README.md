@@ -16,6 +16,8 @@ Open `index.html` in a recent Chrome and click the keys. Type `help` and Enter.
 
 The first letter is enough: `r hello`. Shift makes the next letter a capital. Shift and then `/`,
 `6`, `4`, `-` or `'` gives `?`, `^`, `$`, `~` or a backquote. In the editor, Enter keeps the indent and Esc goes back.
+A line can be 39 characters long, as wide as the screen; the editor says *Line full* at the bottom when
+it is, and Rust lets you break a line anywhere between words.
 
 Compiling the shortest example takes about 40 seconds, and the longest, `draw`, about 100. Running a
 program again without changing it starts at once. **Undo** takes back a click, also while a program
@@ -23,6 +25,10 @@ runs, which is how you stop one that never ends. The page has 1,000 clicks.
 
 Your files are in the computer's memory, and that comes from the clicks. A copy of the live page,
 with its open attributes, has them all and plays the clicks again when you open it.
+
+**Restart**, and a program that stops with a fault such as a full stack, start the system again and
+keep your files, also one you were in the middle of editing. Opening the page again, or Undo, plays
+every click from the start, so they get slower the longer you use one page.
 
 ## Programs
 
@@ -39,9 +45,12 @@ fn main() {
 functions, so a program doesn't carry a copy. The examples are in [programs/](programs).
 
 A program gets about 16,800 words for its code and variables. Only one runs at a time, and nothing
-stops it from writing over the system. Restart doesn't help then, but Undo does.
+stops it from writing over the system or the files. Restart doesn't help then, but Undo does.
 
 ## How it works
+
+The system keeps a copy of its list of files at 1600, and the files from 1740. When it starts it
+looks there first, and keeps the files if the copy makes sense.
 
 The screen is 800 words of memory from DCE0, 40 across and 20 down. CSS counters show them as
 characters. A word of 256 to 271 is one of the sixteen ways to fill the quarters of a cell, which

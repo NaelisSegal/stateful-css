@@ -16,7 +16,7 @@ export const at = Object.fromEntries([...system.matchAll(/^const (\w+): u16 = (0
 const ok = (c, what) => { if (c.error) throw Error(`${what}: ${c.error} in ${c.file}, line ${c.line}`); return c; };
 
 const os = ok(compile(here('main.rs')), 'The system');
-if (os.code.length + os.data > at.POOL) throw Error(`The system needs ${os.code.length + os.data} words`);
+if (os.code.length + os.data > at.TABLE) throw Error(`The system needs ${os.code.length + os.data} words`);
 
 // after the code is the address of each fn, in the order of the source
 const fns = text => [...text.matchAll(/^ *(?:pub )?fn (\w+)/gm)].map(m => m[1]), all = [...fns(system), ...fns(shared)];
