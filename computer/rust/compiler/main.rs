@@ -32,7 +32,7 @@ const MOST: u16 = 0x5A00; // and how long it can be. The stack comes down to mee
 
 const NAMES: usize = 760;
 const LETTERS: usize = 2600; // two to a word
-const BUCKETS: usize = 256;
+const BUCKETS: usize = 256; // find_name counts on this
 const TYPES: usize = 90;
 const MEMBERS: usize = 480;
 const PAYLOADS: usize = 40;
@@ -278,7 +278,9 @@ struct Compiler {
     // the code
     pc: u16,
     origin: u16,  // where it will be when it runs
-    top: u16,     // the last register in use for values
+    top: u16,     // the last register in use for values, the last one there is, and the most used
+    last: u16,
+    top_most: u16,
     vars: u16,    // the lowest register in use for variables
     landed: u16,  // the last place a jump was pointed at
     renamed: u16, // the place after an instruction whose result can still go elsewhere
@@ -392,7 +394,7 @@ impl Compiler {
 fn main() {
     let mut c = Compiler {
         tok: Tok::End, num: 0, at: 0, next: 0, end: 0,
-        pc: 0, origin: 0, top: FIRST - 1, vars: VARS + 1, landed: 0, renamed: 0,
+        pc: 0, origin: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, renamed: 0,
         frame: 0, frame_most: 0, vars_most: VARS + 1, writes: 0, var_writes: 0, locals: 0, returns: 0,
         result: UNIT, result_at: Val::Unit, in_main: false, calls: false, f: 0, data: 0, data_most: 0,
         strings: 0, const_strings: 0, fixes: 0, this: UNIT, no_struct: false,

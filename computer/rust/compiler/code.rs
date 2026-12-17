@@ -78,7 +78,7 @@ impl Compiler {
         if to == from {
             return;
         }
-        if from >= FIRST && from <= LAST && self.renamed == self.pc && self.landed != self.pc {
+        if self.is_temp(from) && self.renamed == self.pc && self.landed != self.pc {
             let w = load(OUT + self.pc - 1);
             if w >> 8 & 15 == from {
                 store(OUT + self.pc - 1, w & 0xF0FF | to << 8);
@@ -185,18 +185,26 @@ impl Compiler {
 
     // ---- registers ----
 
+    // Is this a register for values, and not for a variable?
+    pub fn is_temp(&self, r: u16) -> bool {
+        r >= FIRST && r <= self.last
+    }
+
     pub fn new_reg(&mut self) -> u16 {
-        if self.top >= LAST {
+        if self.top >= self.last {
             self.fail(Why::TooDeep);
         }
         self.top += 1;
+        if self.top > self.top_most {
+            self.top_most = self.top;
+        }
         self.top
     }
 
     // The register of a place if it is one that can be changed, or a new one.
     fn reg_of(&mut self, val: Val) -> u16 {
         if let Val::At(r, _) = val {
-            if r >= FIRST && r <= LAST {
+            if self.is_temp(r) {
                 return r;
             }
         }
@@ -392,7 +400,7 @@ impl Compiler {
         if !self.one[ty as usize] {
             return self.new_place(ty);
         }
-        if self.vars == LAST + 1 {
+        if self.vars == self.last + 1 {
             return self.new_local(1);
         }
         for i in self.fn_taken[self.f as usize]..self.fn_taken[self.f as usize + 1] {
@@ -541,7 +549,7 @@ impl Compiler {
             Val::Test(_) | Val::Const(_) | Val::Unit => e,
             _ => {
                 let r = self.any_reg(e);
-                if r >= FIRST && r <= LAST {
+                if self.is_temp(r) {
                     self.top = r - 1;
                 }
                 plain(Val::Test(IE | r << 8 | NOT), BOOL)

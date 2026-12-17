@@ -22,6 +22,11 @@ fn digit(c: u16) -> u16 {
     }
 }
 
+// The length of a name and 11 bits that depend on all its letters.
+fn name_key(hash: u16, len: u16) -> u16 {
+    len << 11 | (hash ^ hash >> 8) & 0x7FF
+}
+
 fn keyword(n: u16) -> Tok {
     match n {
         1 => Tok::As,
@@ -60,26 +65,27 @@ impl Compiler {
         self.advance();
     }
 
+    // Read the next token. Most of the time goes here, so it doesn't use other functions much.
     pub fn advance(&mut self) {
         let mut at = self.next;
         let mut c = text(at);
         loop {
-            if c == 32 || c == 10 || c == 13 || c == 9 {
+            while c == 32 || c == 10 {
                 at += 1;
                 c = text(at);
-            } else if c == 47 && text(at + 1) == 47 {
-                while c != 10 && at < self.end {
-                    at += 1;
-                    c = text(at);
-                }
+            }
+            if c == 47 && text(at + 1) == 47 {
+                at = self.skip_line(at);
+            } else if c == 9 || c == 13 {
+                at += 1;
             } else {
                 break;
             }
+            c = text(at);
         }
         self.at = at;
-        self.next = at + 1;
         if is_letter(c) {
-            self.read_name(at);
+            self.read_name(at, c);
         } else if is_digit(c) {
             self.next = at;
             self.read_number();
@@ -87,74 +93,86 @@ impl Compiler {
             self.next = at;
             self.tok = Tok::End;
         } else {
+            self.next = at + 1;
             self.tok = self.read_sign(c);
         }
     }
 
-    fn read_name(&mut self, start: u16) {
+    fn skip_line(&self, start: u16) -> u16 {
+        let mut at = start;
+        while text(at) != 10 && at < self.end {
+            at += 1;
+        }
+        at
+    }
+
+    // Its letters go to the end of the table, two to a word, and stay there if the name is new.
+    fn read_name(&mut self, start: u16, first: u16) {
+        let mut to = self.letter as usize;
+        if to > LETTERS - 16 {
+            self.fail(Why::TooMany);
+        }
         let mut hash = 0;
         let mut at = start;
-        let mut c = text(at);
-        while is_letter(c) || is_digit(c) {
-            hash = (hash * 31 + c) & 0x7FF;
-            at += 1;
-            c = text(at);
+        let mut c = first;
+        loop {
+            let next = text(at + 1);
+            // small letters are tried first, as most are
+            if next >= 97 && next <= 122 || is_letter(next) || is_digit(next) {
+                let two = next << 8 | c;
+                self.letters[to] = two;
+                hash = hash * 31 + two;
+                to += 1;
+                at += 2;
+                c = text(at);
+                if !(c >= 97 && c <= 122 || is_letter(c) || is_digit(c)) {
+                    break;
+                }
+            } else {
+                self.letters[to] = c;
+                hash = hash * 31 + c;
+                at += 1;
+                c = next;
+                break;
+            }
         }
         self.next = at;
         // b'a' is a byte
-        if c == 39 && at == start + 1 && text(start) == 98 {
+        if c == 39 && at == start + 1 && first == 98 {
             self.next = at + 1;
             self.read_char();
             self.tok = Tok::Byte;
             return;
         }
-        let n = self.find_name(start, at - start, hash);
-        self.num = n;
-        self.tok = if n <= KEYWORDS { keyword(n) } else { Tok::Name };
-    }
-
-    // Names are numbered from 1, so that the same name is the same number.
-    fn find_name(&mut self, start: u16, len: u16, hash: u16) -> u16 {
-        if len > 31 {
+        if at - start > 31 {
             self.fail(Why::TooMany);
         }
-        let key = len << 11 | hash;
-        let mut n = self.buckets[hash as usize % BUCKETS];
+        let n = self.find_name(name_key(hash, at - start));
+        self.num = n;
+        self.tok = if n > KEYWORDS { Tok::Name } else { keyword(n) };
+    }
+
+    // The number of the name whose letters were put at the end of the table. Names are numbered
+    // from 1, so that the same name is the same number.
+    fn find_name(&mut self, key: u16) -> u16 {
+        let new = self.letter;
+        let words = ((key >> 11) + 1) / 2;
+        let mut n = self.buckets[(key & 0xFF) as usize];
         while n != 0 {
             if self.name_key[n as usize] == key {
-                let mut at = self.name_at[n as usize];
+                let at = self.name_at[n as usize];
                 let mut i = 0;
-                while i < len && self.letters[at as usize] == self.two_letters(start, i, len) {
-                    i += 2;
-                    at += 1;
+                while i < words && self.letters[(at + i) as usize] == self.letters[(new + i) as usize] {
+                    i += 1;
                 }
-                if i >= len {
+                if i == words {
                     return n;
                 }
             }
             n = self.name_next[n as usize];
         }
-        let at = self.letter;
-        let mut i = 0;
-        while i < len {
-            self.add_letters(self.two_letters(start, i, len));
-            i += 2;
-        }
-        self.add_name(at, key)
-    }
-
-    // The letters of a name are kept two to a word.
-    fn two_letters(&self, start: u16, i: u16, len: u16) -> u16 {
-        let c = text(start + i);
-        if i + 1 < len { c | text(start + i + 1) << 8 } else { c }
-    }
-
-    fn add_letters(&mut self, two: u16) {
-        if self.letter as usize >= LETTERS {
-            self.fail(Why::TooMany);
-        }
-        self.letters[self.letter as usize] = two;
-        self.letter += 1;
+        self.letter += words;
+        self.add_name(new, key)
     }
 
     fn add_name(&mut self, at: u16, key: u16) -> u16 {
@@ -163,12 +181,77 @@ impl Compiler {
         if n >= NAMES {
             self.fail(Why::TooMany);
         }
-        let bucket = (key & 0x7FF) as usize % BUCKETS;
+        let bucket = (key & 0xFF) as usize;
         self.name_at[n] = at;
         self.name_key[n] = key;
         self.name_next[n] = self.buckets[bucket];
         self.buckets[bucket] = n as u16;
         n as u16
+    }
+
+    // Is the character before this one a ) or ]? Then an & is an operator.
+    fn after_bracket(&self, from: u16) -> bool {
+        let mut at = from;
+        while text(at) == 32 {
+            at -= 1;
+        }
+        text(at) == 41 || text(at) == 93
+    }
+
+    // Skip the rest of a { } without making tokens of it. Note the names after an &: they need
+    // an address, so they can't be kept in a register.
+    pub fn skip_body(&mut self) {
+        let mut at = self.next;
+        let mut depth = 1u16;
+        while depth != 0 {
+            let c = text(at);
+            at += 1;
+            if c == 32 || c >= 97 && c <= 122 {
+                continue;
+            }
+            match c {
+                123 => depth += 1,
+                125 => depth -= 1,
+                38 => if text(at) == 38 {
+                    at += 1;
+                } else if !self.after_bracket(at - 2) {
+                    self.next = at;
+                    self.advance();
+                    self.take(Tok::Mut);
+                    at = self.at;
+                    if self.tok == Tok::Name {
+                        if self.taken as usize >= TAKEN {
+                            self.fail(Why::TooMany);
+                        }
+                        self.taken_name[self.taken as usize] = self.num;
+                        self.taken += 1;
+                    }
+                },
+                47 => if text(at) == 47 { at = self.skip_line(at) },
+                34 => {
+                    self.next = at;
+                    self.read_string();
+                    at = self.next;
+                }
+                39 => {
+                    self.next = at;
+                    self.read_quote();
+                    at = self.next;
+                }
+                0 => if at > self.end {
+                    self.at = self.end;
+                    self.fail(Why::Expected);
+                },
+                _ => {}
+            }
+        }
+        self.next = at;
+        self.advance();
+    }
+
+    fn add_letters(&mut self, two: u16) {
+        self.letters[self.letter as usize] = two;
+        self.letter += 1;
     }
 
     // Number the words that mean something to the compiler.
@@ -183,17 +266,19 @@ impl Compiler {
             if c == 32 {
                 if len & 1 != 0 {
                     self.add_letters(last);
+                    hash = hash * 31 + last;
                 }
-                self.add_name(at, len << 11 | hash);
+                self.add_name(at, name_key(hash, len));
                 at = self.letter;
                 hash = 0;
                 len = 0;
             } else {
                 if len & 1 != 0 {
-                    self.add_letters(last | c << 8);
+                    let two = c << 8 | last;
+                    self.add_letters(two);
+                    hash = hash * 31 + two;
                 }
                 last = c;
-                hash = (hash * 31 + c) & 0x7FF;
                 len += 1;
             }
         }
@@ -236,6 +321,20 @@ impl Compiler {
         }
         self.tok = Tok::Num;
         self.num = n;
+    }
+
+    // After a '. 'static is the only lifetime there is here.
+    fn read_quote(&mut self) -> Tok {
+        let c = text(self.next);
+        if is_letter(c) && text(self.next + 1) != 39 {
+            self.read_name(self.next, c);
+            if self.tok != Tok::Name || self.num != N_STATIC {
+                self.fail(Why::NotYet);
+            }
+            return Tok::Static;
+        }
+        self.read_char();
+        Tok::Char
     }
 
     // What a \ and this letter stand for.
@@ -337,18 +436,7 @@ impl Compiler {
             58 => if self.also(58) { Tok::PathSep } else { Tok::Colon },
             61 => if self.also(62) { Tok::FatArrow } else { self.with_set(Tok::Same, Tok::Assign) },
             35 => Tok::Hash,
-            39 => {
-                // 'static is the only lifetime there is here
-                if is_letter(text(self.next)) && text(self.next + 1) != 39 {
-                    self.read_name(self.next);
-                    if self.tok != Tok::Name || self.num != N_STATIC {
-                        self.fail(Why::NotYet);
-                    }
-                    return Tok::Static;
-                }
-                self.read_char();
-                Tok::Char
-            }
+            39 => self.read_quote(),
             34 => {
                 self.read_string();
                 Tok::Str

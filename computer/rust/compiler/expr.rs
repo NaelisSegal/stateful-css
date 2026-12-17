@@ -410,7 +410,8 @@ impl Compiler {
 
     fn cast(&mut self) -> Expr {
         let mut e = self.unary();
-        while self.take(Tok::As) {
+        while self.tok == Tok::As {
+            self.advance();
             let from = self.real(e.ty);
             let to = self.read_type();
             let small = self.one[from as usize] && !self.is_ref(from) && from != STR && from != BYTES;
@@ -436,26 +437,29 @@ impl Compiler {
     }
 
     fn unary(&mut self) -> Expr {
-        if self.take(Tok::Not) {
-            let e = self.unary();
-            return self.not(e);
-        }
-        if self.take(Tok::Star) {
-            let e = self.unary();
-            return self.follow(e);
-        }
-        if self.tok == Tok::AndAnd {
-            self.fail(Why::NotYet);
-        }
-        if self.take(Tok::And) {
-            let change = self.take(Tok::Mut);
-            let e = self.unary();
-            if change && !e.can_set {
-                self.fail(Why::NotMut);
+        match self.tok {
+            Tok::Not => {
+                self.advance();
+                let e = self.unary();
+                self.not(e)
             }
-            return self.reference(e, change);
+            Tok::Star => {
+                self.advance();
+                let e = self.unary();
+                self.follow(e)
+            }
+            Tok::And => {
+                self.advance();
+                let change = self.take(Tok::Mut);
+                let e = self.unary();
+                if change && !e.can_set {
+                    self.fail(Why::NotMut);
+                }
+                self.reference(e, change)
+            }
+            Tok::AndAnd => self.fail(Why::NotYet),
+            _ => self.postfix(),
         }
-        self.postfix()
     }
 
     pub fn reference(&mut self, e: Expr, change: bool) -> Expr {
@@ -538,9 +542,11 @@ impl Compiler {
         let base = self.top;
         let mut e = self.primary();
         loop {
-            if self.take(Tok::LBracket) {
+            if self.tok == Tok::LBracket {
+                self.advance();
                 e = self.element(e, base);
-            } else if self.take(Tok::Dot) {
+            } else if self.tok == Tok::Dot {
+                self.advance();
                 let name = self.expect_name();
                 if self.tok == Tok::LParen {
                     e = self.method(e, name, base);
@@ -574,7 +580,7 @@ impl Compiler {
             from = Val::At(self.any_reg(e), 0);
         }
         if let Val::At(r, at) = from {
-            if r == LAST - 1 || r == LAST {
+            if self.is_temp(r) && r >= LAST - 1 {
                 let r = self.address(Val::At(r, at));
                 parked = self.new_local(1);
                 self.put(r, parked);
@@ -1033,7 +1039,10 @@ impl Compiler {
                 self.fetch(FIRST + j, offset(slots, j));
             }
         }
-        self.calls = true;
+        // what never comes back doesn't need the way back kept
+        if ty != NEVER {
+            self.calls = true;
+        }
         self.writes += 1;
         if self.fn_ready[i] {
             let distance = self.pc + 1 - self.fn_place[i];
@@ -1119,7 +1128,7 @@ impl Compiler {
         self.copy_words(place, e.val, self.size[e.ty as usize]);
         // the register with its old address is free again
         if let Val::At(r, _) = e.val {
-            if r >= FIRST && r <= LAST {
+            if self.is_temp(r) {
                 self.top = r - 1;
             }
         }

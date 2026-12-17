@@ -125,31 +125,11 @@ impl Compiler {
         }
     }
 
-    // Skip the body of a fn. Note the names after an &: they need an address, so they can't be
-    // kept in a register.
     fn skip_braces(&mut self) {
-        self.expect(Tok::LBrace);
-        let mut depth = 1u16;
-        while depth != 0 {
-            let tok = self.tok;
-            self.advance();
-            match tok {
-                Tok::End => self.fail(Why::Expected),
-                Tok::LBrace => depth += 1,
-                Tok::RBrace => depth -= 1,
-                Tok::And => {
-                    self.take(Tok::Mut);
-                    if self.tok == Tok::Name {
-                        if self.taken as usize >= TAKEN {
-                            self.fail(Why::TooMany);
-                        }
-                        self.taken_name[self.taken as usize] = self.num;
-                        self.taken += 1;
-                    }
-                }
-                _ => {}
-            }
+        if self.tok != Tok::LBrace {
+            self.fail(Why::Expected);
         }
+        self.skip_body();
     }
 
     fn note_const(&mut self) {
@@ -406,52 +386,43 @@ impl Compiler {
 
     fn write_fn(&mut self, f: u16) {
         let i = f as usize;
-        let start = self.here();
         let types = self.types;
         self.f = f;
         self.in_main = f == self.main;
         self.result = self.fn_result[i];
-        self.result_at = Val::Unit;
-        self.returns = 0;
-        self.top = FIRST - 1;
-        self.vars = VARS + 1;
-        self.vars_most = VARS + 1;
-        self.frame = 0;
-        self.frame_most = 0;
-        self.calls = false;
-        self.locals = 0;
-        self.in_loop = false;
-        self.no_struct = false;
         self.strings = self.const_strings;
-        self.expect_name();
-        self.expect(Tok::LParen);
-        self.params_in(i);
-        if self.take(Tok::Arrow) {
-            self.read_type();
-        }
-        let e = self.block();
-        self.give(e);
-        self.land(self.returns);
-        let saved = self.calls || self.vars_most <= VARS || self.frame_most != 0;
-        if self.result != NEVER {
-            self.add_number(SP, self.frame_most);
-            for r in self.vars_most..VARS + 1 {
-                self.emit(PO | r);
-            }
+        self.last = LAST;
+        self.vars = VARS + 1;
+        let start = self.here();
+        let mark = self.mark();
+        self.body_of(i);
+        // If it calls nothing, and has few variables, do it again with its variables in the
+        // registers for values that it has no use for. Then it has none to save.
+        let vars = VARS + 1 - self.vars_most;
+        let light = !self.calls && vars != 0 && vars <= LAST - self.top_most && self.arguments(i) < ARGS - 1;
+        if light {
+            self.check_open(types);
+            self.types = types;
+            self.returns = 0;
+            self.last = self.top_most;
+            self.vars = LAST + 1;
+            self.go_back(&mark);
+            self.body_of(i);
             if self.calls {
-                self.emit(PO | LINK);
+                self.fail(Why::TooDeep);
             }
-            self.emit(RT);
         }
+        self.end_of_fn(light);
         self.write_strings();
         // only now is it known what has to be saved, so that comes last
+        let saved = self.calls || !light && self.vars_most <= VARS || self.frame_most != 0;
         let mut place = start;
         if saved {
             place = self.here();
             if self.calls {
                 self.emit(PU | LINK);
             }
-            let mut r = VARS;
+            let mut r = if light { 0 } else { VARS };
             while r >= self.vars_most {
                 self.emit(PU | r);
                 r -= 1;
@@ -468,10 +439,57 @@ impl Compiler {
         self.types = types;
     }
 
+    // The parameters and the body.
+    fn body_of(&mut self, i: usize) {
+        self.result_at = Val::Unit;
+        self.returns = 0;
+        self.top = FIRST - 1;
+        self.top_most = FIRST - 1;
+        self.vars_most = self.vars;
+        self.frame = 0;
+        self.frame_most = 0;
+        self.calls = false;
+        self.locals = 0;
+        self.in_loop = false;
+        self.no_struct = false;
+        self.expect_name();
+        self.expect(Tok::LParen);
+        self.params_in(i);
+        if self.take(Tok::Arrow) {
+            self.read_type();
+        }
+        let e = self.block();
+        self.give(e);
+        self.land(self.returns);
+    }
+
+    fn end_of_fn(&mut self, light: bool) {
+        if self.result == NEVER {
+            return;
+        }
+        self.add_number(SP, self.frame_most);
+        if !light {
+            for r in self.vars_most..VARS + 1 {
+                self.emit(PO | r);
+            }
+        }
+        if self.calls {
+            self.emit(PO | LINK);
+        }
+        self.emit(RT);
+    }
+
+    // How many arguments it gets, with the address for its result.
+    fn arguments(&self, i: usize) -> u16 {
+        let result = self.fn_result[i];
+        let wide = !self.one[result as usize] && result != UNIT && result != NEVER;
+        self.fn_params[i] + if wide { 1 } else { 0 }
+    }
+
     // Take the arguments out of the registers they came in.
     fn params_in(&mut self, i: usize) {
-        let wide = !self.one[self.result as usize] && self.result != UNIT && self.result != NEVER;
-        let all = self.fn_params[i] + if wide { 1 } else { 0 };
+        let all = self.arguments(i);
+        let wide = all != self.fn_params[i];
         let mut n = 0;
         while !self.take(Tok::RParen) {
             let by_ref = self.take(Tok::And);
