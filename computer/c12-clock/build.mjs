@@ -22,7 +22,7 @@ const consts = { READY, STAGES: N, N, STORES, LINE, SPAN: STORES * LINE, WORDS, 
 const fill = s => s.replace(/%([A-Z0-9]+)%/g, (all, k) => k in consts ? consts[k] : all);
 
 // ---- data.css: the boot image ----
-if (boot.length > (OS ? 0xd000 : 0x800) || boot.some(w => !(w >= 0 && w < 65536))) throw Error('Bad boot image');
+if (boot.length > (OS || process.env.C12_BOOT ? 0xd000 : 0x800) || boot.some(w => !(w >= 0 && w < 65536))) throw Error('Bad boot image');
 fs.writeFileSync(made('data.css'), `/* The boot image: word number and value. Then the text: the length of each file in
    bytes, and its bytes, six to a line, the first one first. */
 :root{--init-window:128;${files.map((f, i) => `--size${i}:${f.length}`).join(';')}}

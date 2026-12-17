@@ -84,7 +84,8 @@ const suites = {
     }
     vm.type('c\nlist\n');
     const listed = vm.screen().split('\n').slice(1, -2).join(' ').replace(/ +/g, ' ');
-    return `${n} times, ${full} without room. ${listed.trim().split(' ').length} files listed, ${have.size} there`;
+    assert.deepEqual(listed.trim().split(' ').sort(), [...have.keys()].sort());
+    return `${n} times, ${full} without room, ${have.size} files at the end`;
   },
   // The compiler in the system makes the same words as the one built by rustc, or says the same.
   // Then rustc builds the program itself, with the system's functions as a library, and the
@@ -136,6 +137,20 @@ const suites = {
       said.push('the screen is the same');
     }
     return '\n  ' + said.join('\n  ');
+  },
+  // Everything in boot.hex comes out the same from the compiler when it runs on the processor.
+  async image() {
+    const { compile, build, sources, result } = await import('./rust-build.mjs'), { user, at } = await import('../os/seed.mjs');
+    const { cpu } = await import('./processor.mjs'), { boot } = await import('./os-type.mjs');
+    const say = [];
+    for (const [what, by, main, from] of [['the system', build(), new URL('../os/main.rs', import.meta.url).pathname, 0], ['the compiler', build({ ORIGIN: at.COMPILER }), user.main, at.COMPILER]]) {
+      const files = sources(main), vm = cpu(compile(by.main).code, files.map(f => fs.readFileSync(f)));
+      while (!vm.halt) vm.run(1000);
+      const { code, error } = result(vm.m, files);
+      assert.ok(!error, error); code.forEach((w, i) => assert.equal(boot[from + i], w, `${what}, word ${i}`));
+      say.push(`${what}, ${code.length} words`);
+    }
+    return say.join(', and ');
   },
 };
 const extra = [

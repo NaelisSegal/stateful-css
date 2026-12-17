@@ -349,7 +349,7 @@ AT 0000
  DW 0930
  DW 4D44          ; MD
  DW 0A30
- DW 5741          ; AW
+ DW 4157          ; AW
  DW 0233
  DW 4C4E          ; LN
  DW 0210

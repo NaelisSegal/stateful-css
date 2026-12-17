@@ -34,9 +34,10 @@ to 16 bits. A distance is signed and counts from the next instruction.
 | JX T, CX T | 0006 TTTT, 0007 TTTT | Jump to or call T, anywhere |
 | LW A T | 001A TTTT | Load a whole word |
 | LN A | 002A | Set A to the length of the text file |
-| TF A | 003A | Choose text file A |
+| TF A | 003A | Choose text file A, or a text in memory |
 | JR A, CR A | 004A, 005A | Jump to or call the address in A |
 | PU A, PO A | 006A, 007A | Push A, pop into A |
+| KY A | 008A | Wait for a key and put its code in A |
 | MV BC, NT BC | 01BC, 09BC | Set B to C, or to its complement |
 | LT BC, SL BC, EQ BC | 02BC, 03BC, 0CBC | Set B to 1 or 0 for unsigned B < C, signed B < C, B = C |
 | AN BC, OR BC, XR BC | 04BC to 06BC | Set B to the AND, OR or XOR of B and C |
@@ -106,6 +107,18 @@ machine remembers how much of the original file is left in front of it. Typing
 restarts the processor, and waits while a program runs. The files come with the
 page and the typing is replayed from the clicks, so Undo and reopening a saved
 page bring back the same text.
+
+From 16 on, the number for TF is the address of a text in memory: a word with its
+length, then a word for each character. LN and TX read it like a file, so a
+compiler can read what was just typed. TX doesn't look where it ends, so there
+should be zeros after it. CT from one is a fault.
+
+## Keys
+
+KY stops until a key is clicked. A key with a character gives that character.
+Backspace is 8, Clear 12, Previous and Next 17 and 18, and the two keys for 4,096
+words 19 and 20. Run and Step choose between running and stepping, as always, and
+Restart restarts. While a program waits, the keys don't change the text.
 
 ## Block copy
 

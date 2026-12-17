@@ -7,6 +7,9 @@ and the database. The clocked machine uses view timelines to advance automatical
 - [The clocked computer](c12-clock/README.md) runs by itself after one click. It has 65,536
   words of 16-bit memory, a stack, block copy and up to 16 read-only text files. Its
   [assembler](c12-clock/assembler.asm) can assemble itself in the page.
+- [An operating system](os/README.md) for it, written in Rust: a command line, files, an editor,
+  and a [Rust compiler](rust/README.md) that also runs in the page. You can write a program there,
+  compile it and run it.
 - [`c12/`](c12/README.md): the click-driven computer. 16-bit words, 4,096 words of writable memory, 16
   registers, subroutine calls, and up to 216 instructions a click. Its assembler is written in its
   own machine code: you type a program with the on-screen keys, the computer turns it into machine

@@ -52,9 +52,9 @@ export const stores = ['up', 'beat', ...masks, ...log(''), ...log('o')];
 
 const here = f => new URL(f, import.meta.url);
 // The boot image: words in hex, from 0, or from the address after an @. Here it is the
-// assembler, as the computer assembled it. See README.md.
+// assembler, as the computer assembled it. See README.md. C12_BOOT is another one.
 export const boot = [];
-for (const w of readFileSync(here(OS ? '../os/boot.hex' : 'boot.hex'), 'utf8').trim().split(/\s+/)) {
+for (const w of readFileSync(process.env.C12_BOOT || here(OS ? '../os/boot.hex' : 'boot.hex'), 'utf8').trim().split(/\s+/)) {
   if (w[0] === '@') boot.length = parseInt(w.slice(1), 16); else boot.push(parseInt(w, 16));
 }
 // The text, byte for byte. C12_SOURCE is one file, or several with the path separator (:)

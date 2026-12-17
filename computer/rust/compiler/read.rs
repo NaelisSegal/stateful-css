@@ -169,12 +169,13 @@ impl Compiler {
         while n != 0 {
             if self.name_key[n as usize] == key {
                 let mut at = self.name_at[n as usize];
+                let end = at + words;
                 let mut new = self.letter;
-                while new < self.letter + words && self.letters[at as usize] == self.letters[new as usize] {
+                while at < end && self.letters[at as usize] == self.letters[new as usize] {
                     at += 1;
                     new += 1;
                 }
-                if new == self.letter + words {
+                if at == end {
                     return n;
                 }
             }

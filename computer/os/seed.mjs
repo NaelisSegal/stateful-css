@@ -12,7 +12,7 @@ import { compile, build } from '../tests/rust-build.mjs';
 
 const here = f => path.join(import.meta.dirname, f);
 const system = fs.readFileSync(here('main.rs'), 'utf8'), shared = fs.readFileSync(here('os.rs'), 'utf8');
-const at = Object.fromEntries([...system.matchAll(/^const (\w+): u16 = (0x\w+);/gm)].map(m => [m[1], +m[2]]));
+export const at = Object.fromEntries([...system.matchAll(/^const (\w+): u16 = (0x\w+);/gm)].map(m => [m[1], +m[2]]));
 const ok = (c, what) => { if (c.error) throw Error(`${what}: ${c.error} in ${c.file}, line ${c.line}`); return c; };
 
 const os = ok(compile(here('main.rs')), 'The system');

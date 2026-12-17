@@ -129,13 +129,16 @@ impl System {
         if at < self.long { self.line[at as usize] } else { 0 }
     }
 
-    fn print_name(&self, file: u16) {
+    // Gives how long it is.
+    fn print_name(&self, file: u16) -> u16 {
         for j in 0..NAME {
             let c = self.names[file as usize][j];
-            if c != 0 {
-                put(c as u8 as char);
+            if c == 0 {
+                return j as u16;
             }
+            put(c as u8 as char);
         }
+        NAME as u16
     }
 
     // A new file, with what most programs start with.
@@ -289,10 +292,15 @@ impl System {
     }
 
     fn list(&self) {
+        let mut long = 0;
         for i in 0..self.files {
-            self.print_name(i);
-            put(' ');
-            put(' ');
+            // does the longest name still fit, with its spaces?
+            if long > WIDE - NAME as u16 - 3 {
+                put('\n');
+                long = 0;
+            }
+            long += self.print_name(i) + 2;
+            print("  ");
         }
         put('\n');
         number(POOL_END - self.free);
