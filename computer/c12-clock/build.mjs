@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { memory, text, packed } from './memory.mjs';
 import * as M from './machine.mjs';
-const { STAGES: N, BLOCK, STORES, LINE, LINES, WORDS, PLACES, FLOOR, TURNS, PAGE, TAKE, PORT, TEXT, SHOWN, state, stores, labels, chars, files, boot } = M;
+const { STAGES: N, BLOCK, STORES, LINE, LINES, WORDS, PLACES, FLOOR, TURNS, PAGE, TAKE, PORT, TEXT, SHOWN, RADIX, codes, state, stores, labels, chars, files, boot } = M;
 
 const here = f => path.join(import.meta.dirname, f);
 const made = f => path.join(process.env.C12_OUT || import.meta.dirname, f);
@@ -16,7 +16,7 @@ const read = f => fs.readFileSync(here(f), 'utf8');
 const rep = (n, f, join = '') => Array.from({ length: n }, (_, i) => f(i)).join(join);
 const down = (from, to, f) => from < to ? '' : rep(from - to + 1, i => f(from - i));
 const READY = boot.indexOf(2) + 1;                // where the assembler waits when it has finished
-const consts = { READY, STAGES: N, N, STORES, LINE, SPAN: STORES * LINE, WORDS, FLOOR, TURNS, PAGE, TAKE, PORT, PORT2: 2 * PORT };
+const consts = { READY, STAGES: N, N, STORES, LINE, SPAN: STORES * LINE, WORDS, FLOOR, TURNS, PAGE, TAKE, PORT, PORT2: 2 * PORT, RADIX };
 const fill = s => s.replace(/%([A-Z0-9]+)%/g, (all, k) => k in consts ? consts[k] : all);
 
 // ---- data.css: the boot image ----
@@ -93,25 +93,29 @@ add(`@container style(--go:1){.cpu{\n${circuit.join('\n')}\n}}`);
 
 // what goes back on the bus
 const E = Math.ceil(N / BLOCK);
-add(`.cpu{${rep(16, j => `--r${j}-new:if(style(--edit:1):${j === 14 ? 65535 : 0};style(--go:1):var(--${j === 14 ? 'sp' + N : `q${E}_${j}`});else:var(--r${j}));`, '\n')}}`);
+add(`.cpu{${rep(16, j => `--r${j}-new:if(style(--edit:1):${j === 14 ? 65535 : 0};style(--sent > 0) and style(--st:${j + 4}):var(--sent);style(--go:1):var(--${j === 14 ? 'sp' + N : `q${E}_${j}`});else:var(--r${j}));`, '\n')}}`);
 // The keys waiting on the tape. Run and Step are taken alone. Editing keys (Restart, Clear,
 // Backspace, the arrows and the characters) are taken up to TAKE at once, each one working on
 // what the key before it left; a typed character is a store.
-for (const n of ['len0', 'keep0', 'window0', 'edit0', 'edit']) prop(n);
+// A program that waits for a key (--st > 3) gets one, as a number in its register, and only
+// Restart still edits.
+for (const n of ['len0', 'keep0', 'window0', 'edit0', 'edit', 'ed1', 'sent']) prop(n);
+add(`.cpu{--ed1:if(style(--st > 3) and (not style(--key1:3)):0;else:var(--key1));
+--sent:if(style(--st < 4) or style(--key1:0):0;${codes.map((c, i) => c ? `style(--key1:${i + 1}):${c};` : '').join('')}else:0)}`);
 add('.cpu{--len0:var(--len);--keep0:var(--keep);--window0:var(--window);--edit0:0}');
 for (let j = 1; j <= TAKE; j++) {
-  const p = j - 1;
+  const p = j - 1, ed = j === 1 ? '--ed1' : '--key' + j;   // the key, if it edits
   for (const n of ['key', 'typed', 'letter', 'len', 'keep', 'window', 'edit']) prop(n + j);
-  add(`.cpu{--key${j}:if(${j === 1 ? 'style(--do:99):0;else:var(--do)' : `style(--key${p} < 3) or style(--up:0) or style(--undo:1) or style(--st:0):0;style(--turn${j}:0):0;style(--new${j} < 3):0;else:var(--new${j})`});
---typed${j}:if(style(--key${j} < 8) or style(--key${j} >= ${8 + chars.length}) or style(--len${p}:${TEXT}):0;else:1);
---letter${j}:if(style(--typed${j}:0):0;${Array.from(chars, (c, i) => `style(--key${j}:${i + 8}):${c.charCodeAt(0)};`).join('')}else:0);
---len${j}:if(style(--typed${j}:1):calc(var(--len${p}) + 1);style(--key${j}:4):0;style(--key${j}:5):max(0,var(--len${p}) - 1);else:var(--len${p}));
+  add(`.cpu{--key${j}:if(${j === 1 ? 'style(--do:99):0;else:var(--do)' : `style(--key${p} < 3) or style(--up:0) or style(--undo:1) or style(--st:0) or style(--st > 3):0;style(--turn${j}:0):0;style(--new${j} < 3):0;else:var(--new${j})`});
+--typed${j}:if(style(${ed} < 8) or style(${ed} >= ${8 + chars.length}) or style(--len${p}:${TEXT}):0;else:1);
+--letter${j}:if(style(--typed${j}:0):0;${Array.from(chars, (c, i) => `style(${ed}:${i + 8}):${c.charCodeAt(0)};`).join('')}else:0);
+--len${j}:if(style(--typed${j}:1):calc(var(--len${p}) + 1);style(${ed}:4):0;style(${ed}:5):max(0,var(--len${p}) - 1);else:var(--len${p}));
 --keep${j}:if(style(--typed${j}:1):var(--keep${p});else:min(var(--keep${p}),var(--len${j})));
---window${j}:mod(var(--window${p}) + if(style(--key${j}:6):-1;style(--key${j}:7):1;style(--key${j}:48):-256;style(--key${j}:49):256;else:0),${WORDS / 16});
---edit${j}:if(style(--typed${j}:1) or style(--key${j}:3) or style(--key${j}:4) or style(--key${j}:5):1;else:var(--edit${p}))}`);
+--window${j}:mod(var(--window${p}) + if(style(${ed}:6):-1;style(${ed}:7):1;style(${ed}:48):-256;style(${ed}:49):256;else:0),${WORDS / 16});
+--edit${j}:if(style(--typed${j}:1) or style(${ed}:3) or style(${ed}:4) or style(${ed}:5):1;else:var(--edit${p}))}`);
   if (j === 1) continue;
   prop('new' + j); prop('turn' + j);
-  add(`.cpu{--new${j}:mod(var(--ev${j}),64);--turn${j}:calc(1 - min(1,abs(round(down,var(--ev${j}) / 64) - var(--at) - ${j})))}`);
+  add(`.cpu{--new${j}:mod(var(--ev${j}),${RADIX});--turn${j}:calc(1 - min(1,abs(round(down,var(--ev${j}) / ${RADIX}) - var(--at) - ${j})))}`);
 }
 add(`.cpu{--edit:if(style(--do:99):1;else:var(--edit${TAKE}));
 --at-new:if(style(--do:99):0;else:calc(var(--at)${rep(TAKE, j => ` + min(1,var(--key${j + 1}))`)}));

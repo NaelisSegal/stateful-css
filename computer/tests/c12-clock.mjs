@@ -11,13 +11,13 @@ import path from 'node:path';
 import { tab } from './tab.mjs';
 import { cpu } from './processor.mjs';
 import { assemble } from '../c12-clock/seed.mjs';
-import { boot as rom, files, chars, TURNS, WORDS, PAGE } from '../c12-clock/machine.mjs';
+import { boot as rom, files, chars, codes, TURNS, WORDS, PAGE } from '../c12-clock/machine.mjs';
 
 const page = 'file://' + path.resolve(process.env.C12_OUT || path.join(import.meta.dirname, '../c12-clock'), 'index.html');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---- in the page ----
-function inPage(cpu, rom, files, chars, keys, words) {
+function inPage(cpu, rom, files, chars, keys, words, codes) {
   const el = document.querySelector('.cpu'), turns = [...document.querySelectorAll('.turn')];
   const css = getComputedStyle(el), raw = n => css.getPropertyValue('--' + n);
   // Decode the actual keyframe tokens independently of the CSS lookup circuit.
@@ -39,11 +39,12 @@ function inPage(cpu, rom, files, chars, keys, words) {
   const T = window.T = { memory, keys, taken: 0, bad: [], frames: 0, steps: 0, last: -1, fixture: null };
   const total = () => G('mega') * 65536 + G('cyc');
   T.reset = () => { T.v = cpu(rom, files, words); if (T.fixture) T.v.m.set(T.fixture); T.taken = 0; T.base = 0; T.done = 0; T.mode = 0; T.running = false; };
-  T.one = () => { const op = T.v.op ?? T.v.m[T.v.pc]; T.v.run(1); if (!T.v.fault) T.done++; if (op === 2 || T.mode === 2) T.running = false; };
+  T.one = () => { const op = T.v.op ?? T.v.m[T.v.pc]; T.v.run(1); if (!T.v.fault) T.done++; if (op === 2 || T.mode === 2 || T.v.wait >= 0) T.running = false; };
   T.reset();
   // one click on the reference processor
   T.take = k => {
     const v = T.v;
+    if (v.wait >= 0 && k !== 3) { if (k < 3) T.mode = k; else { v.key(codes[k - 1]); T.running = T.mode !== 2; } return; }
     if (k === 1 || k === 2) { T.mode = k; T.running = !v.halt; return; }
     const delta = { 6: -1, 7: 1, 48: -256, 49: 256 }[k];
     if (delta) { v.window = (v.window + delta + words / 16) % (words / 16); return; }
@@ -68,8 +69,8 @@ function inPage(cpu, rom, files, chars, keys, words) {
     while (T.done < n && !v.halt) T.one();
     if (G('flt') && !v.halt) T.one();
     if (G('cpy')) v.copy(G('done'));                        // part of the way through a block copy
-    const want = { pc: v.pc, len: v.text[0].length, window: v.window, halt: +v.halt, flt: v.fault, tf: v.file };
-    const got = { pc: G('pc'), len: G('len'), window: G('window'), halt: +(G('st') === 1), flt: G('flt'), tf: G('tf') };
+    const want = { pc: v.pc, len: v.text[0].length, window: v.window, halt: +v.halt, flt: v.fault, tf: v.file, wait: v.wait };
+    const got = { pc: G('pc'), len: G('len'), window: G('window'), halt: +(G('st') === 1), flt: G('flt'), tf: G('tf'), wait: Math.max(-1, G('st') - 4) };
     const wrong = [];
     if (T.done !== n) wrong.push(`count page ${n} model ${T.done}`);
     for (const k in want) if (want[k] !== got[k]) wrong.push(`${k} page ${got[k]} model ${want[k]}`);
@@ -198,6 +199,18 @@ const suites = {
     await g.settle();
     g.want('reopened copy', await g.ev(all) === before, true);
   },
+  // A program that waits for keys: each goes to its register, and edits nothing. Then a text in
+  // memory, with one of its letters stored in the same step that reads it.
+  keys: { rom: asm(`LW 1 4000\nLW 2 0102\nKY 3\nKY E\nKY F\nKY 0\nMV 40\nLI 0 00\nLI E 41\nSTE11\nLI E 01\nSTE10\nTF 1\nSTE14\nLN 5\nTX 60\nLI 7 03\nTX 87\nLW E FFFF\nKY 9\nBN 92 @A\n:A\nHL`), async play(g) {
+    await g.press(RUN); g.want('waits', [await g.get('st'), await g.says('status')].join(), '7,Waiting for a key');
+    const len = await g.get('len');
+    await g.press(RUN); g.want('still', await g.get('st'), 7);
+    for (const [k, r, code] of [[key('Q'), 3, 81], [NEXT, 14, 18], [BACK, 15, 8], [CLEAR, 0, 12]]) { await g.press(k); if (r) g.want('key', await g.get('r' + r), code); }
+    g.want('then', [await g.get('r4'), await g.get('r5'), await g.get('r6'), await g.get('r8'), await g.get('len')].join(), [12, 1, 65, 1, len].join());
+    await g.press(UNDO); g.want('before', await g.get('st'), 4); await g.press(key(' ')); g.want('another key', await g.get('r4'), 32);
+    await g.press(STEP); await g.press(key('\n')); g.want('a step', [await g.get('st'), await g.get('r9')].join(), '2,10');
+    await g.press(RUN); g.want('end', await g.get('st'), 1); await g.press(RESTART); await g.press(RUN); await g.press(RESTART); g.want('restarted', await g.get('st'), 3);
+  } },
   // the arithmetic, at the edges, then each compare-and-jump both ways
   isa: { rom: asm(`LW 1 FEFF\nLW 2 01F0\nSL 31\nSL 32\nEQ 41\nAN 42\nOR 51\nXR 52\nMV 61\nSH 62\nSR 71\nNT 81\nEQ 91\nAD A12\nSU B12
     MU C12\nDV D12\nMD F12\nDV 010\nAW 2 12 0012\nWT\nLW 1 FFFF\nLI 2 05\nMV 32\nBE 23 @A\nHL\n:A\nBE 12 @Z\nBN 12 @B\nHL\n:B\nBN 23 @Z\nBL 21 @C\nHL\n:C\nBL 12 @Z
@@ -400,7 +413,7 @@ async function open(suite) {
     if (suite.rom) await g.ev(`document.querySelector('.tape').style.display = 'none';
       ${JSON.stringify(suite.rom)}.forEach((w, i) => document.documentElement.style.setProperty('--boot' + i, w));
       document.body.offsetWidth`);
-    await g.ev(`(${inPage})(${cpu}, ${JSON.stringify(rom)}, ${JSON.stringify(files)}, ${JSON.stringify(chars)}, ${JSON.stringify(g.keys)}, ${WORDS})`);
+    await g.ev(`(${inPage})(${cpu}, ${JSON.stringify(rom)}, ${JSON.stringify(files)}, ${JSON.stringify(chars)}, ${JSON.stringify(g.keys)}, ${WORDS}, ${JSON.stringify(codes)})`);
     if (suite.rom) { await g.ev(`T.fixture = ${JSON.stringify(suite.rom)}; T.reset(); document.querySelector('.tape').style.display = ''`); }
   };
   try { await start(page); await g.ev('T.settle()'); } catch (e) { await b.close(); throw e; }

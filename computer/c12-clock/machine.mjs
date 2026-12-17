@@ -29,6 +29,12 @@ export const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ :@\n';
 export const labels = ['Run', 'Step', 'Restart', 'Clear', 'Backspace', 'Previous', 'Next',
   ...Array.from(chars, c => c === ' ' ? 'Space' : c === '\n' ? 'Enter' : c),
   'Back 4096 words', 'Forward 4096 words'];
+// What a program that waits for a key gets. A character key gives the character.
+export const codes = labels.map((l, i) => ({ Clear: 12, Backspace: 8, Previous: 17, Next: 18, 'Back 4096 words': 19, 'Forward 4096 words': 20 })[l]
+  ?? (i >= 7 && i < 7 + chars.length ? chars.charCodeAt(i - 7) : 0));
+// A click is one number: the turn times this, plus the key.
+export const RADIX = labels.length < 64 ? 64 : 128;
+if (TURNS * RADIX >= PORT) throw Error('Too many turns');
 
 // The values that one step hands to the next. First the processor's own.
 export const state = ['st', 'one', 'flt', 'cpy', 'done', 'pc', 'tf', 'cyc', 'mega', 'len', 'keep', 'window',

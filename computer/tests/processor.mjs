@@ -10,10 +10,12 @@ export function cpu(image, files = [[]], words = 65536) {
   m.set(image);
   const vm = { m, r, text, pc: 0, cycles: 0, halt: false, fault: 0, file: 0, window: 128, copied: 0 };
   // faults: 1 not an instruction, 2 stack full, 3 stack empty, 4 copy out of range
+  // Text files 0 to 15 came with the page. Any other number is the address of a text in
+  // memory: its length, then a word for each character.
   const size = () => text[vm.file]?.length ?? 0;
   const fault = n => { vm.halt = true; vm.fault = n; };
   vm.restart = () => {
-    r.fill(0); r[14] = 65535;
+    r.fill(0); r[14] = 65535; vm.wait = -1;
     Object.assign(vm, { pc: 0, cycles: 0, halt: false, fault: 0, file: 0, copied: 0 });
   };
   // Move a pending block copy on until `to` words are done. Nothing retires.
@@ -25,8 +27,10 @@ export function cpu(image, files = [[]], words = 65536) {
       m[at + i] = vm.op === 5 ? text[vm.file][from + i] : m[from + i];
     }
   };
+  // A program is waiting for a key, and this is it.
+  vm.key = code => { r[vm.wait] = code; vm.wait = -1; };
   vm.run = count => {
-    while (count-- > 0 && !vm.halt) {
+    while (count-- > 0 && !vm.halt && vm.wait < 0) {
       const w = vm.op ?? m[vm.pc], op = w >> 12, a = w >> 8 & 15, b = w >> 4 & 15, c = w & 15;
       const x = r[b], y = r[c], imm = w & 255, near = imm << 24 >> 24, far = w << 20 >> 20;
       const one = vm.pc + 1 & W, two = vm.pc + 2 & W, second = m[one];
@@ -50,12 +54,13 @@ export function cpu(image, files = [[]], words = 65536) {
                   if (c === 7) { r[15] = two; next = second; break; }
                   return fault(1);
                 case 1: r[c] = second; next = two; break;
-                case 2: r[c] = size(); break;
+                case 2: r[c] = vm.file > 15 ? m[vm.file] : size(); break;
                 case 3: vm.file = y; break;
                 case 4: next = y; break;
                 case 5: r[15] = one; next = y; break;
                 case 6: if (r[14] <= FLOOR) return fault(2); m[r[14] - 1] = y; r[14]--; break;
                 case 7: { if (r[14] === 65535) return fault(3); const v = m[r[14]]; r[14]++; r[c] = v; break; }
+                case 8: vm.wait = c; break;
                 default: return fault(1);
               } break;
             case 1: r[b] = y; break;
@@ -67,7 +72,7 @@ export function cpu(image, files = [[]], words = 65536) {
             case 7: r[b] = x << (y & 15); break;
             case 8: r[b] = x >>> (y & 15); break;
             case 9: r[b] = ~y; break;
-            case 10: r[b] = text[vm.file]?.[y] ?? 0; break;
+            case 10: r[b] = vm.file > 15 ? m[vm.file + 1 + y & W] : text[vm.file]?.[y] ?? 0; break;
             case 11: when(x === y); break;
             case 12: r[b] = +(x === y); break;
             case 13: when(x !== y); break;
@@ -114,6 +119,11 @@ if (process.argv[1] === import.meta.filename) {
   assert.deepEqual(list(p, 0xfffd, 3), [65, 0, 255]);
   assert.deepEqual([p.r[4], p.r[5], p.r[6], p.r[8], p.r[9], p.r[10], p.r[11]], [65, 0, 3, 7, 2, 0, 0]);
 
+  // a text in memory, and a key
+  p = go('LW 1 4000\nTF 1\nLN 2\nTX 30\nLI 4 01\nTX 54\nLI 6 07\nST 611\nTX 70\nKY 8\nAI 8 01\nHL', { m: { 0x4000: 2, 0x4001: 65, 0x4002: 66 } });
+  assert.deepEqual([p.r[2], p.r[3], p.r[5], p.r[7], p.wait, p.halt], [2, 65, 66, 7, 8, false]);
+  p.key(10); p.run(9); assert.deepEqual([p.r[8], p.halt], [11, true]);
+
   // a copy is a memmove in both directions, keeps its registers, and can cover its own opcode
   for (const [from, to] of [[0x8000, 0x8001], [0x8001, 0x8000], [0x8000, 0x8000]]) {
     const data = seq(200), m = Object.fromEntries(data.map((x, i) => [from + i, x]));
@@ -145,7 +155,7 @@ if (process.argv[1] === import.meta.filename) {
   assert.deepEqual([p.r[1], p.r[2], p.r[3], p.cycles], [0x10, 1, 0x1234, 4]);
 
   // faults leave everything as it was
-  for (const w of [0, 8, 15, 0x80, 0xff]) { p = cpu([w]); p.run(9); assert.deepEqual([p.fault, p.pc, p.cycles], [1, 0, 0]); }
+  for (const w of [0, 8, 15, 0x90, 0xff]) { p = cpu([w]); p.run(9); assert.deepEqual([p.fault, p.pc, p.cycles], [1, 0, 0]); }
   for (const [op, r] of [['CP', { 1: 0, 2: 65535, 3: 2 }], ['CT', { 1: 0, 2: 9, 3: 2 }], ['CP', { 1: 65535, 2: 0, 3: 2 }]]) {
     p = go(op, { r, files: [[1]] }); assert.deepEqual([p.fault, p.pc, p.cycles, p.m[r[2]]], [4, 0, 0, r[2] ? 0 : 4]);
   }

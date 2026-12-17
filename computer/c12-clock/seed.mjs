@@ -10,7 +10,7 @@ import fs from 'node:fs';
 // data (only a word), or the two constant compares
 export const codes = {
   HL: [0x0001, 0], WT: [0x0002, 0], RT: [0x0003, 0], CP: [0x0004, 0], CT: [0x0005, 0], JX: [0x0006, 0, 'word'], CX: [0x0007, 0, 'word'],
-  LW: [0x001, 1, 'word'], LN: [0x002, 1], TF: [0x003, 1], JR: [0x004, 1], CR: [0x005, 1], PU: [0x006, 1], PO: [0x007, 1],
+  LW: [0x001, 1, 'word'], LN: [0x002, 1], TF: [0x003, 1], JR: [0x004, 1], CR: [0x005, 1], PU: [0x006, 1], PO: [0x007, 1], KY: [0x008, 1],
   MV: [0x01, 2], LT: [0x02, 2], SL: [0x03, 2], AN: [0x04, 2], OR: [0x05, 2], XR: [0x06, 2], SH: [0x07, 2], SR: [0x08, 2], NT: [0x09, 2],
   TX: [0x0a, 2], BE: [0x0b, 2, 'word'], EQ: [0x0c, 2], BN: [0x0d, 2, 'word'], BL: [0x0e, 2, 'word'], BA: [0x0f, 2, 'word'],
   LI: [1, 3], AW: [2, 3, 'word'], AI: [3, 3], LD: [4, 3], ST: [5, 3], AD: [6, 3], SU: [7, 3], MU: [8, 3], DV: [9, 3], MD: [10, 3],

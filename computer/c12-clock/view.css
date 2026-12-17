@@ -72,6 +72,7 @@ pre{background:var(--panel);padding:16px}
  style(--st:1) and style(--pc < 2048) and style(--r13:6):"Program too long · line " counter(line);
  style(--st:1):"Halted";
  style(--st:2) and style(--pc:%READY%):"Assembled · press Run to run it";
+ style(--st > 3):"Waiting for a key";
  style(--st:3):"Ready · press Run to assemble";
  else:"Paused");}
 .stats{padding-top:36px;color:var(--dim);counter-reset:pc var(--pc) low var(--cyc) total calc(65536 * var(--mega) + var(--cyc))}

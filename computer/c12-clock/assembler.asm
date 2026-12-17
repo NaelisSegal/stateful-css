@@ -369,6 +369,8 @@ AT 0000
  DW 0500
  DW 4154          ; AT
  DW 0007
+ DW 4B59          ; KY
+ DW 0810
  DW 5754          ; WT
  DW 0200
  DW 0000

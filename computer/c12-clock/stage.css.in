@@ -17,7 +17,7 @@
  style(96 <= --wS <= 111):if(style(--spP <= %FLOOR%):-3;else:18);
  style(112 <= --wS <= 127):if(style(--spP:65535):-4;else:19);
  style(16 <= --wS <= 31) or style(--wS:6) or style(--wS:7):17;
- style(--wS:0) or style(8 <= --wS <= 15) or style(--wS > 127):-2;
+ style(--wS:0) or style(8 <= --wS <= 15) or style(--wS > 143):-2;
  else:20);
 --aS:mod(round(down,var(--wS) / 256),16);
 --bS:mod(round(down,var(--wS) / 16),16);
@@ -28,9 +28,11 @@
 --rbS:if(style(4 <= --oS <= 10) or style(--oS:2) or style(--oS:0) or style(--oS:16):[reg b];else:0);
 --rcS:if(style(6 <= --oS <= 10) or style(--oS:2) or style(--oS:0) or style(--oS:16) or style(--oS:18) or style(--oS:20):[reg c];else:0);
 
-/* Reading memory: LD, POP and the second word of a long instruction share one place to read. */
+/* Reading memory: LD, POP and the second word of a long instruction share one place to read.
+   So do TX and LN, if the text is one in memory. */
 --atS:if(style(--oS:4) or style(--oS:5):mod(var(--rbS) + var(--cS),65536);
- style(15 <= --oS <= 17) or style(--oS:2):mod(var(--ipP) + 1,65536);style(--oS:19):var(--spP);else:-1);
+ style(15 <= --oS <= 17) or style(--oS:2):mod(var(--ipP) + 1,65536);style(--oS:19):var(--spP);
+ style(--tf < 16):-1;style(--oS:0) and style(--aS:10):mod(var(--tf) + 1 + var(--rcS),65536);style(--oS:20) and style(--bS:2):var(--tf);else:-1);
 --ldS:if(style(--atS:-1) or style(--oS:5):0;style(--atS < --loP) or style(--atS > --hiP):--ram(var(--atS));else:[mem atS]);
 
 /* Where the result goes: --eS is a memory address, --tS a register, -1 is neither. */
@@ -50,7 +52,7 @@
  style(--oS:1):mod(var(--wS),256);
  style(--oS:6):mod(var(--rbS) + var(--rcS),65536);
  style(--oS:0):if(style(--rbS:-1) or style(--rcS:-1):0;
-  style(--aS:10):--text(var(--rcS),var(--tf));
+  style(--aS:10):if(style(--tf < 16):--text(var(--rcS),var(--tf));else:var(--ldS));
   else:--misc(var(--aS),var(--rbS),var(--rcS)));
  style(--oS:5):var(--raS);
  style(--oS:18):var(--rcS);
@@ -59,7 +61,7 @@
  style(--oS:8):mod(var(--rbS) * var(--rcS),65536);
  style(--oS:2):mod(var(--rbS) + var(--rcS) + var(--ldS),65536);
  style(--oS:17):if(style(--wS:7):mod(var(--ipP) + 2,65536);else:var(--ldS));
- style(--oS:20):if(style(--bS:2):--textlen(var(--tf));else:mod(var(--ipP) + 1,65536));
+ style(--oS:20):if(style(--bS:2):if(style(--tf < 16):--textlen(var(--tf));else:var(--ldS));else:mod(var(--ipP) + 1,65536));
  style(--rcS:0):0;
  style(--oS:9):round(down,var(--rbS) / var(--rcS));
  else:mod(var(--rbS),var(--rcS)));
@@ -71,11 +73,11 @@
 
 /* Go on? Not after a fault, a halt, a wait, a block copy, a change of text file, or the store
    that fills the last slot. */
---gS:if(style(--oS < 0):0;style(--eS:-1):if(style(--wS > 63):1;style(--wS:3) or style(6 <= --wS <= 47):1;else:0);style(--nS:%STORES%):0;else:1);
+--gS:if(style(--oS < 0):0;style(--eS:-1):if(style(--wS > 255):1;style(--wS > 127):0;style(--wS > 63):1;style(--wS:3) or style(6 <= --wS <= 47):1;else:0);style(--nS:%STORES%):0;else:1);
 /* Why it stopped: 1 halt, 2 wait, 4 copy words, 5 copy text, 8 and a fault number,
-   16 and the number of a text file. */
+   16 and the number of a text file. Below 0 it waits for a key: -1 for R0, down to -16 for RF. */
 --yS:if(style(--gS:1):0;style(--oS:-1):var(--yP);style(--oS < 0):calc(7 - var(--oS));
- style(--oS:20):if(style(48 <= --wS <= 63):calc(16 + var(--rcS));style(--wS:3) or style(--wS > 5):0;else:var(--wS));else:0);
+ style(--oS:20):if(style(48 <= --wS <= 63):calc(16 + var(--rcS));style(--wS > 127):calc(-1 - var(--cS));style(--wS:3) or style(--wS > 5):0;else:var(--wS));else:0);
 /* A copy is counted when its last word is done. */
 --kS:if(style(--oS < 0) or style(--wS:4) or style(--wS:5):var(--kP);else:calc(var(--kP) + 1));
 --spS:if(style(--tS:14):var(--xS);style(--oS:18):var(--eS);style(--oS:19):calc(var(--spP) + 1);else:var(--spP));
