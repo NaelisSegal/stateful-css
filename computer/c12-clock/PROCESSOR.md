@@ -167,5 +167,5 @@ node computer/c12-clock/build.mjs        # back to the demo
 
 * One text file can't pass 65,535 bytes, and they can't be written by a program.
 * Code, output, tables and stack share 65,536 words.
-* Storing gets slower as more of memory is written. See
+* Storing gets a little slower as more of memory is written. See
   [the timings](README.md#timings).

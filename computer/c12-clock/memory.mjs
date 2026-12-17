@@ -2,7 +2,7 @@
 //
 // Three 16-bit words fit exactly in a double. Leave the packed value as an unregistered
 // calc() token stream until the read: serialising a large computed number loses digits.
-import { STORES, LINE, LINES, BANK, BANKS, masks, WORDS, files } from './machine.mjs';
+import { STORES, LINE, LINES, BANK, BANKS, PARTS, masks, WORDS, files } from './machine.mjs';
 
 export function memory({ add, prop, fn, rep }) {
   const pack = f => `calc(${f(0)} + 65536 * ${f(1)} + 4294967296 * ${f(2)})`;
@@ -43,13 +43,27 @@ export function memory({ add, prop, fn, rep }) {
   // Changing the duration makes a second consecutive hit on a running line sample again.
   const hit = rep(STORES, i => `style(--l${i}:var(--line))`, ' or ');
   add(`@function --duration(--line <integer>){result:if(${hit}:var(--load);else:1ms infinite paused)}`);
-  add(`.ram{--load:if(style(--beat:0):2ms infinite;else:3ms infinite);animation:${rep(BANKS, g => `var(--animations${g},${rep(Math.min(BANK, LINES - g * BANK), () => 'none', ',')})`, ',')}}`);
+  // One element with a very long list of animations costs Chrome more than several with short
+  // ones, so the banks are dealt out to a few elements, one inside the other.
+  add('.ram{--load:if(style(--beat:0):2ms infinite;else:3ms infinite)}');
+  const part = g => `.part${g % PARTS}`;
+  for (let p = 0; p < PARTS; p++) {
+    const mine = Array.from({ length: BANKS }, (_, g) => g).filter(g => g % PARTS === p);
+    add(`.part${p}{animation:${mine.map(g => `var(--animations${g},${rep(Math.min(BANK, LINES - g * BANK), () => 'none', ',')})`)}}`);
+  }
+  // Only the banks written in this step ask each of their lines whether it was one of them.
+  // Asking every line in use made each store slower the more memory had been written.
+  for (let i = 0; i < STORES; i++) {
+    prop('hit' + i);
+    add(`.log{--hit${i}:round(down,(var(--l${i}) - 1) / ${BANK})}`);
+  }
   for (let g = 0; g < BANKS; g++) {
     const first = g * BANK, count = Math.min(BANK, LINES - first);
-    prop('active' + g);
-    add(`.log{--active${g}:mod(round(down,var(--${masks[g >> 4]}) / ${2 ** (g % 16)}),2)}`);
-    const list = rep(count, i => `line${first + i} --duration(${first + i + 1})`, ',');
-    add(`@container style(--active${g}:1){.ram{--animations${g}:${list}}}`);
+    prop('active' + g, true);
+    add(`.log{--active${g}:if(${rep(STORES, i => `style(--hit${i}:${g})`, ' or ')}:2;else:mod(round(down,var(--${masks[g >> 4]}) / ${2 ** (g % 16)}),2))}`);
+    const lines = how => rep(count, i => `line${first + i} ${how(first + i + 1)}`, ',');
+    add(`@container style(--active${g}:1){${part(g)}{--animations${g}:${lines(() => '1ms infinite paused')}}}`);
+    add(`@container style(--active${g}:2){${part(g)}{--animations${g}:${lines(n => `--duration(${n})`)}}}`);
   }
   for (let n = 0; n < LINES; n++) {
     add(`@keyframes line${n}{0%,100%{${rep(LINE / 3, k =>

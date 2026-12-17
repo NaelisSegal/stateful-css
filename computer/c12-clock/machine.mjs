@@ -21,6 +21,7 @@ export const PLACES = WORDS + Math.max(1024, TURNS);
 export const LINES = Math.ceil(PLACES / LINE);
 export const BANK = 64;                         // lines allocated together on first write
 export const BANKS = Math.ceil(LINES / BANK);
+export const PARTS = num('C12_PARTS', 16);        // elements the banks are spread over
 export const masks = Array.from({ length: Math.ceil(BANKS / 16) }, (_, i) => 'used' + i);
 export const SHOWN = 112;                       // characters in the source panel
 

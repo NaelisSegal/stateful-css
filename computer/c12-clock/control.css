@@ -2,17 +2,21 @@
 
    .tape   holds the clicks (.turn, one <details> opened each) and how many were taken.
    .log    the stores of the last two steps.
-   .ram    65,536 words in lines of 6, and after them what was typed. A line is an animation that runs only in the step
-           after a store to it, and is paused the rest of the time, which holds its words.
+   .ram    65,536 words in lines of 6, and after them what was typed. It is 16 elements, one
+           inside the other, with a sixteenth of the lines each. A line is an animation that
+           runs only in the step after a store to it, and is paused the rest of the time,
+           which holds its words.
    .bus    the registers, the PC and the newest click.
    .cpu    reads all of these, works out a batch of instructions, and fills the boxes.
 
-   Values go from .cpu back up to the others in the boxes of .ports. A box's place is the
-   value, a view timeline reads the place, and an animation further out turns it back into a
-   number. The browser reads timelines again after layout, so what a step puts in a box is
-   there for the next step. That is the clock: a step starts because the last one finished,
-   so a slow frame loses nothing. .ram is outside .bus so that memory is left alone in steps
-   that store nothing.
+   Values go from .cpu back up to the others through the boxes of .ports. A view timeline
+   reads where a box is, and an animation further out turns that back into a number. For a
+   click the place of the box is the value. .cpu has one box for all its values: each has
+   its own timeline, and the value is how far that timeline's window is shifted. The browser
+   reads timelines again after layout, so what a step puts in a box is there for the next
+   step. That is the clock: a step starts because the last one finished, so a slow frame
+   loses nothing. .ram is outside .bus so that memory is left alone in steps that store
+   nothing.
 
    The machine only ever takes the next click when it has stopped, and the same clicks give
    the same steps. So the open <details> are the whole state: a saved page or an Undo starts
@@ -35,7 +39,7 @@
 .ports{position:absolute;top:0;left:0;width:0;height:0;overflow:clip;visibility:hidden;pointer-events:none}
 .port{position:absolute;top:0;left:0;width:%PORT%px;height:%PORT%px;overflow:hidden;contain:strict}
 .port>i{display:block;width:%PORT2%px;height:%PORT2%px}
-.port>b{position:absolute;width:0;height:0;left:calc(%PORT%px - 1px * var(--is));top:calc(%PORT%px - 1px * var(--and))}
+.port>b{position:absolute;width:0;height:0;left:calc(%PORT%px - 1px * var(--is));top:0}
 
 /* ---- what the machine does next ---- */
 /* A key counts when the machine has stopped and the box shows the turn it is waiting for:

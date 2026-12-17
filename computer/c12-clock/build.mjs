@@ -49,17 +49,15 @@ for (const n of [...carried, ...clicks]) {
   prop(n, true);
   add(`@keyframes ${n}{0%{--${n}:0}100%{--${n}:${PORT}}}`);
 }
-// a box has two places to give, across and down, so it carries two values
 const timeline = n => clicks.includes(n) ? `--${n}` : `--t${n}`;
 const listen = (el, own, also = []) => add(`${el}{timeline-scope:${[...own, ...(el === '.tape' ? clicks : [])].map(timeline).join()};animation:${[...own, ...also].map(n => n + ' linear both').join()};animation-timeline:${[...own, ...also].map(timeline).join()}}`);
 listen('.tape', tape); listen('.log', stores); listen('.bus', state, clicks);
 add(`.ev b{view-timeline-name:if(${rep(TAKE, j => `style(--rel:${j + 1}):--ev${j + 1};`)}else:--pv)}`);
 for (const n of carried) prop(n + '-new', true);
-for (let i = 0; i < carried.length; i += 2) {
-  const [a, b] = carried.slice(i, i + 2);
-  add(`.out>b:nth-of-type(${i / 2 + 1}){--is:var(--${a}-new);${b ? `--and:var(--${b}-new);view-timeline:${timeline(a)} inline,${timeline(b)} block` : `view-timeline:${timeline(a)} inline`}}`);
-}
-for (const n of 'before near i rel k is and'.split(' ')) prop(n, true);
+// One box carries them all. Every value has its own view timeline on that box, and the
+// value is how far the timeline's window is shifted (its inset).
+add(`.out>b{view-timeline-name:${carried.map(timeline)};view-timeline-axis:inline;view-timeline-inset:${carried.map(n => `calc(1px * var(--${n}-new)) calc(-1px * var(--${n}-new))`)}}`);
+for (const n of 'before near i rel k is'.split(' ')) prop(n, true);
 for (const n of 'pvk fresh same undo do go copy'.split(' ')) prop(n, true);
 for (const n of 'count room bad move back low high first copied over'.split(' ')) prop(n);
 
@@ -162,7 +160,7 @@ const keys = labels.map((l, i) => `<details><summary class="key" aria-label="${l
 const turn = `<div class="turn"><div class="keys">${keys}</div><div class="ports ev"><div class="port"><i></i><b></b></div></div></div>`;
 const show = 'source size status stats left-over regs mem addr value'.split(' ').map(c => `<div class="show ${c}"></div>`).join('');
 const machine = `<div class="tape"><div class="turns">\n${`<div class="page">${turn.repeat(PAGE)}</div>\n`.repeat(TURNS / PAGE)}</div>
-<div class="log"><div class="ram"><div class="bus"><div class="cpu"><div class="ports"><div class="port out"><i></i>${'<b></b>'.repeat(Math.ceil(carried.length / 2))}</div></div></div>${show}</div></div></div></div>`;
+<div class="log">${rep(M.PARTS, p => `<div class="ram part${p}">`)}<div class="bus"><div class="cpu"><div class="ports"><div class="port out"><i></i><b></b></div></div></div>${show}</div>${'</div>'.repeat(M.PARTS)}</div></div>`;
 const html = read('page.html').replace('<!-- @head -->', () => head).replace('<!-- @machine -->', () => machine)
   .replace('<!-- @keypad -->', () => rep(36, i => `<b class="key${i + 8}">${chars[i]}</b>`));
 fs.writeFileSync(made('index.html'), html);

@@ -29,7 +29,8 @@ C12_SOURCE=computer/c12-clock/factorial.asm node computer/c12-clock/build.mjs
   processor and panel serve the entire tape.
 * Each clock step runs up to 128 instructions, and ends early at the 16th
   store. A later instruction in the same step can read or fetch what was stored.
-  View timelines feed box positions back into the machine after layout.
+  View timelines feed the results back into the machine after layout: one box has a
+  timeline for each value, and the value is how far that timeline's window is shifted.
   No wall-clock timer advances the program.
 * [One instruction](stage.css.in) is written once and typed out 128 times by the
   builder. It sorts the word into a class first, so that the later lines have
@@ -90,23 +91,32 @@ runs, from the click on Run until it halts.
 
 | Work | Instructions | Seconds | Instructions a second |
 | --- | ---: | ---: | ---: |
-| Arithmetic | 24,578 | 4.69 | 5,241 |
-| Compare and jump | 21,506 | 5.07 | 4,245 |
-| Calls that push and pop | 10,242 | 4.11 | 2,492 |
-| Stores, one after another | 8,195 | 4.36 | 1,880 |
-| Stores, spread over 55,000 words | 8,195 | 19.65 | 417 |
-| Copy 1,024 words with a loop | 6,147 | 2.25 | 2,727 |
+| Arithmetic | 24,578 | 4.77 | 5,155 |
+| Compare and jump | 21,506 | 4.77 | 4,512 |
+| Calls that push and pop | 10,242 | 4.31 | 2,377 |
+| Stores, one after another | 8,195 | 4.31 | 1,901 |
+| Stores, spread over 55,000 words | 8,195 | 8.36 | 981 |
+| Copy 1,024 words with a loop | 6,147 | 2.31 | 2,659 |
 | Copy 1,024 words with CP | 4 | 0.37 | |
-| Assemble the assembler | 99,582 | 31 | 3,200 |
+| Assemble the assembler | 99,582 | 28 | 3,600 |
 
 Runs differ by about 10%.
 
-**Storing slows down as memory fills.** A step that stores anything costs more
-the more memory has been written, wherever the store goes. A loop of 18
-instructions with one store at a random address ran at 2,849 instructions a
-second over 2,048 words, 1,291 over 16,384 and 796 over 32,768. The version
-before this one was the same. A compiler will fill a lot of memory, so this is
-the next thing to improve.
+**Storing used to slow down as memory filled.** Any step that stored cost more the
+more memory had been written, wherever the store went. Two things fixed most of it:
+only the banks written in a step ask each of their lines whether it was one of
+them, and the banks are spread over 16 elements, as one element with a very long
+list of animations costs more than several with short ones. A loop of 18
+instructions with one store at a random address, one run each:
+
+| Words it stores over | Before, instructions a second | Now |
+| ---: | ---: | ---: |
+| 2,048 | 2,849 | 2,819 |
+| 16,384 | 1,291 | 2,293 |
+| 32,768 | 796 | 1,937 |
+
+A full memory still costs something: a step with 16 stores takes about 37 ms when
+memory is empty and 54 ms when 40,960 words have been written.
 
 Against the processor before it, the same machine code runs 5 to 15% slower per
 instruction. In exchange, 27% of the instructions the assembler runs are a
