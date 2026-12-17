@@ -27,18 +27,22 @@ mod items;
 use machine::*;
 use place::*;
 
-const NAMES: usize = 760;
-const LETTERS: usize = 2600; // two to a word
+const NAMES: usize = 790;
+const LETTERS: usize = 2720; // two to a word
 const BUCKETS: usize = 256; // find_name counts on this
 const TYPES: usize = 90;
-const MEMBERS: usize = 480;
+const MEMBERS: usize = 520;
 const PAYLOADS: usize = 40;
 const FNS: usize = 240;
 const PARAMS: usize = 540;
 const TAKEN: usize = 80;
 const LOCALS: usize = 64;
 const STRINGS: usize = 64;
-const FIXES: usize = 250;
+const FIXES: usize = 270;
+const PUB: u16 = 0x1000; // with a name or member: it is pub. Four bits before it say in which file
+const MACHINE: u16 = 0x8000; // the bit of the machine in `sees`
+const LINE: u16 = 48; // the length of the lines in the library, and where in them the name is
+const NAME_AT: u16 = 6;
 
 // Registers. R0 is always zero. R1 to R3 are for a moment's use. Values that an expression is
 // still working on are in FIRST to LAST. Arguments and results travel there too. Variables are
@@ -96,37 +100,42 @@ const NOT: u16 = 0x0080; // in IE: jump if it is not equal
 // The keywords, in the order of `keyword` in read.rs, and then the names the compiler knows.
 // They are the first names in the table, so a name's number says what it is.
 const WORDS: &str = "as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while \
-self Self u8 u16 usize bool char str machine main derive Clone Copy PartialEq len as_bytes \
-text text_len text_file load store copy halt call key static os ";
+self Self static super crate _ u8 u16 usize bool char str machine main derive Clone Copy PartialEq len as_bytes \
+text text_len text_file load store copy halt call key os allow path ";
 const KEYWORDS: u16 = 24;
 const N_SELF: u16 = 25;
 const N_SELF_TYPE: u16 = 26;
-const N_U8: u16 = 27;
-const N_U16: u16 = 28;
-const N_USIZE: u16 = 29;
-const N_BOOL: u16 = 30;
-const N_CHAR: u16 = 31;
-const N_STR: u16 = 32;
-const N_MACHINE: u16 = 33;
-const N_MAIN: u16 = 34;
-const N_DERIVE: u16 = 35;
-const N_CLONE: u16 = 36;
-const N_COPY_TRAIT: u16 = 37;
-const N_PARTIAL_EQ: u16 = 38;
-const N_LEN: u16 = 39;
-const N_AS_BYTES: u16 = 40;
-const N_TEXT: u16 = 41;
-const N_TEXT_LEN: u16 = 42;
-const N_TEXT_FILE: u16 = 43;
-const N_LOAD: u16 = 44;
-const N_STORE: u16 = 45;
-const N_COPY: u16 = 46;
-const N_HALT: u16 = 47;
-const N_CALL: u16 = 48;
-const N_KEY: u16 = 49;
-const N_STATIC: u16 = 50;
-const N_OS: u16 = 51;
-const N_LAST: u16 = 51;
+const N_STATIC: u16 = 27;
+const N_SUPER: u16 = 28;
+const N_CRATE: u16 = 29;
+const N_ANY: u16 = 30;
+const N_U8: u16 = 31;
+const N_U16: u16 = 32;
+const N_USIZE: u16 = 33;
+const N_BOOL: u16 = 34;
+const N_CHAR: u16 = 35;
+const N_STR: u16 = 36;
+const N_MACHINE: u16 = 37;
+const N_MAIN: u16 = 38;
+const N_DERIVE: u16 = 39;
+const N_CLONE: u16 = 40;
+const N_COPY_TRAIT: u16 = 41;
+const N_PARTIAL_EQ: u16 = 42;
+const N_LEN: u16 = 43;
+const N_AS_BYTES: u16 = 44;
+const N_TEXT: u16 = 45;
+const N_TEXT_LEN: u16 = 46;
+const N_TEXT_FILE: u16 = 47;
+const N_LOAD: u16 = 48;
+const N_STORE: u16 = 49;
+const N_COPY: u16 = 50;
+const N_HALT: u16 = 51;
+const N_CALL: u16 = 52;
+const N_KEY: u16 = 53;
+const N_OS: u16 = 54;
+const N_LAST: u16 = 54; // a program can't give these names to its own things
+const N_ALLOW: u16 = 55;
+const N_PATH: u16 = 56;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tok {
@@ -313,8 +322,18 @@ struct Compiler {
     continues: u16,
 
     noted: bool, // it is the second time over the source
-    machine: u16, // `mod machine` was there, 1, and `use machine::*`, 2. 4 is for `mod os`.
+    machine: bool, // `mod machine` was there
     library: bool, // `use os::*`, with the system's own functions
+
+    // Which modules can be seen from where: a bit for each file, and the last for the machine.
+    modules: [u16; 16], // their names
+    uses: [u16; 16], // what a file has a `use` for
+    shares: [u16; 16], // and with `pub use`
+    sees: u16, // the ones that can be seen from this file
+    is_pub: bool, // the item that is next
+    traits: bool,
+    compares: bool, // the type has derive(PartialEq)
+    is_static: bool, // false after a reference type without 'static
     file: u16,
     files: u16,
     source: u16, // the text file that is the first, or its address
@@ -353,15 +372,13 @@ struct Compiler {
     member_next: [u16; MEMBERS], // another with the same name
     member_at: [u16; MEMBERS],
     member_ty: [u16; MEMBERS],    // a field's type, or the first of a variant's payloads
-    member_count: [u16; MEMBERS], // how many payloads
-    member_order: [u16; MEMBERS],
+    member_info: [u16; MEMBERS], // how many payloads. Of a field its order, and where it can be seen
     payload_ty: [u16; PAYLOADS],
 
     fn_first: [u16; FNS], // its parameters in param_ty
     fn_params: [u16; FNS],
     fn_result: [u16; FNS],
-    fn_place: [u16; FNS],
-    fn_ready: [bool; FNS], // has its place
+    fn_place: [u16; FNS], // 0 until it is known
     fn_calls: [u16; FNS],  // calls written before that
     fn_self: [bool; FNS],  // its first parameter is self
     fn_name: [u16; FNS],
@@ -410,7 +427,8 @@ fn main() {
         result: UNIT, result_at: Val::Unit, in_main: false, calls: false, f: 0, data: 0, data_most: 0,
         strings: 0, const_strings: 0, fixes: 0, this: UNIT, no_struct: false,
         in_loop: false, broke: false, breaks: 0, continues: 0,
-        noted: false, machine: 0, library: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u16, names: 0, letter: 0, types: 0, members: 0, payloads: 0,
+        noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],
+        sees: 0, is_pub: false, traits: false, compares: false, is_static: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u16, names: 0, letter: 0, types: 0, members: 0, payloads: 0,
         fns: 0, params: 0, taken: 0, derives: 0,
         name_at: [0; NAMES], name_key: [0; NAMES], name_next: [0; NAMES], letters: [0; LETTERS],
         buckets: [0; BUCKETS], global: [Global::Nothing; NAMES], global_val: [0; NAMES],
@@ -418,10 +436,10 @@ fn main() {
         shape: [Shape::Word; TYPES], inner: [0; TYPES], count: [0; TYPES], size: [0; TYPES],
         one: [false; TYPES], can_copy: [false; TYPES], can_compare: [false; TYPES], has_ref: [false; TYPES],
         member: [Member::Field; MEMBERS], member_of: [0; MEMBERS], member_next: [0; MEMBERS],
-        member_at: [0; MEMBERS], member_ty: [0; MEMBERS], member_count: [0; MEMBERS],
-        member_order: [0; MEMBERS], payload_ty: [0; PAYLOADS],
+        member_at: [0; MEMBERS], member_ty: [0; MEMBERS],
+        member_info: [0; MEMBERS], payload_ty: [0; PAYLOADS],
         fn_first: [0; FNS], fn_params: [0; FNS], fn_result: [0; FNS], fn_place: [0; FNS],
-        fn_ready: [false; FNS], fn_calls: [0; FNS], fn_self: [false; FNS], fn_name: [0; FNS],
+        fn_calls: [0; FNS], fn_self: [false; FNS], fn_name: [0; FNS],
         fn_taken: [0; FNS], param_ty: [0; PARAMS], taken_name: [0; TAKEN],
         local_name: [0; LOCALS], local_ty: [0; LOCALS], local_mut: [false; LOCALS],
         string_at: [0; STRINGS], string_file: [0; STRINGS], string_use: [0; STRINGS], fix: [0; FIXES], copies: [0; 17],

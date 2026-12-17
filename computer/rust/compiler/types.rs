@@ -66,7 +66,12 @@ impl Compiler {
     fn named_type(&mut self, name: u16) -> u16 {
         let i = name as usize;
         match self.global[i] {
-            Global::Type => self.global_val[i],
+            Global::Type => {
+                if self.shape[self.global_val[i] as usize] != Shape::Named {
+                    self.check_seen(self.global_ty[i]);
+                }
+                self.global_val[i]
+            }
             Global::Nothing => {
                 if self.noted {
                     self.fail(Why::Type);
@@ -87,9 +92,20 @@ impl Compiler {
         if self.tok != Tok::Name || name <= N_LAST {
             self.fail(Why::Expected);
         }
+        for k in 1..self.files {
+            if self.modules[k as usize] == name {
+                self.fail(Why::Twice);
+            }
+        }
         let t = self.named_type(name);
         if self.shape[t as usize] != Shape::Named {
             self.fail(Why::Twice);
+        }
+        self.global_ty[name as usize] = self.home();
+        self.compares = self.derives & 2 != 0;
+        // Clone by itself, and not for all of it, isn't here. Copy can't be without it.
+        if self.derives & 5 != 0 && self.derives & 5 != 5 {
+            self.fail(Why::NotYet);
         }
         self.advance();
         self.shape[t as usize] = shape;
@@ -134,7 +150,9 @@ impl Compiler {
             };
         }
         if self.take(Tok::And) {
-            self.take(Tok::Static);
+            if !self.take(Tok::Static) {
+                self.is_static = false;
+            }
             if self.take_name(N_STR) {
                 return STR;
             }
@@ -357,6 +375,19 @@ impl Compiler {
         if self.can_copy[t as usize] && (!self.can_copy[p] || self.shape[p] == Shape::RefMut) {
             self.fail(Why::NotCopy);
         }
+        if self.compares && !self.can_compare[p] {
+            self.fail(Why::NotYet);
+        }
+    }
+
+    // The type of a field. A reference in it has to say that it is 'static.
+    fn part_type(&mut self) -> u16 {
+        self.is_static = true;
+        let ty = self.read_type();
+        if !self.is_static {
+            self.fail(Why::Expected);
+        }
+        ty
     }
 
     pub fn struct_item(&mut self) {
@@ -367,14 +398,14 @@ impl Compiler {
         let mut at = 0;
         let mut order = 0;
         while !self.take(Tok::RBrace) {
-            self.take(Tok::Pub);
+            self.is_pub = self.take(Tok::Pub);
             let name = self.expect_name();
             let m = self.add_member(t, name, Member::Field, at);
             self.expect(Tok::Colon);
-            let ty = self.read_type();
+            let ty = self.part_type();
             self.add_part(t, ty);
             self.member_ty[m as usize] = ty;
-            self.member_order[m as usize] = order;
+            self.member_info[m as usize] = order | self.home();
             order += 1;
             let size = self.size[ty as usize];
             if size > 0x7FFF - at {
@@ -407,7 +438,7 @@ impl Compiler {
             let mut count = 0;
             if self.take(Tok::LParen) {
                 while !self.take(Tok::RParen) {
-                    let ty = self.read_type();
+                    let ty = self.part_type();
                     self.add_part(t, ty);
                     size += self.size[ty as usize];
                     if self.payloads as usize >= PAYLOADS || size > 100 {
@@ -425,7 +456,7 @@ impl Compiler {
                     self.fail(Why::NotYet);
                 }
             }
-            self.member_count[m] = count;
+            self.member_info[m] = count;
             if size > most {
                 most = size;
             }

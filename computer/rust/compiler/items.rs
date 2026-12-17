@@ -1,6 +1,12 @@
 // Consts, structs, enums, traits and functions: the first time, note what there is, and the
 // second time, write the code.
 use super::*;
+use read::*;
+
+const PATH: u16 = 1; // what was before an item
+const DERIVE: u16 = 2;
+const OTHER: u16 = 4;
+const PUBLIC: u16 = 8;
 
 impl Compiler {
     // The words before the first fn start main, and are where a panic and halt() go. Alone, that
@@ -57,9 +63,6 @@ impl Compiler {
             self.note_items();
             file += 1;
         }
-        if self.library {
-            self.read_library();
-        }
         self.check_types();
         self.noted = true;
         if self.main as usize >= FNS {
@@ -90,66 +93,118 @@ impl Compiler {
         }
     }
 
-    // What `use os::*` brings in was compiled before. A text file has a line for each function:
-    // what it is called with, and its address. A fn of the program's own goes before it.
-    fn read_library(&mut self) {
-        self.open_file(LIBRARY);
-        while self.tok != Tok::End {
+    // What `use os::*` brings in was compiled before. A text file has a line for each constant and
+    // function: what it is, and its number or address. All lines are as long, and have the name
+    // at the same place, so it only takes a moment to look for one.
+    fn look_up(&mut self, name: u16) -> Global {
+        let n = name as usize;
+        let len = self.name_key[n] >> 11;
+        let two = self.letters[self.name_at[n] as usize];
+        text_file(LIBRARY);
+        let end = text_len();
+        let mut at = NAME_AT;
+        while at < end {
+            if text(at) == two & 0xFF && (len == 1 || text(at + 1) == two >> 8) && self.is_there(n, len, at) {
+                self.read_line(n, at - NAME_AT);
+                return self.global[n];
+            }
+            at += LINE;
+        }
+        self.choose(self.file);
+        Global::Nothing
+    }
+
+    fn is_there(&self, n: usize, len: u16, at: u16) -> bool {
+        for i in 0..len {
+            let two = self.letters[(self.name_at[n] + i / 2) as usize];
+            if text(at + i) != if i & 1 == 0 { two & 0xFF } else { two >> 8 } {
+                return false;
+            }
+        }
+        let c = text(at + len);
+        !is_letter(c) && !is_digit(c)
+    }
+
+    fn read_line(&mut self, n: usize, at: u16) {
+        let mark = self.mark();
+        let this = self.this;
+        let file = self.file;
+        let end = self.end;
+        self.this = UNIT;
+        self.file = LIBRARY;
+        self.choose(LIBRARY);
+        self.end = text_len();
+        self.next = at;
+        self.advance();
+        if self.take(Tok::Const) {
+            self.expect_name();
+            self.expect(Tok::Colon);
+            self.global_ty[n] = self.read_type();
+            self.expect(Tok::Assign);
+            self.global_val[n] = self.num;
+            self.global[n] = Global::Const;
+        } else {
             self.expect(Tok::Fn);
-            let name = self.num as usize;
             self.note_fn(UNIT);
             self.expect(Tok::Assign);
             let f = self.fns - 1;
             self.fn_place[f as usize] = self.num - ORIGIN;
-            self.fn_ready[f as usize] = true;
-            if self.global[name] == Global::Nothing {
-                self.global[name] = Global::Fn;
-                self.global_val[name] = f;
-            }
-            self.expect(Tok::Num);
-            self.expect(Tok::Semi);
+            self.global_val[n] = f;
+            self.global[n] = Global::Fn;
         }
+        self.this = this;
+        self.file = file;
+        self.choose(file);
+        self.end = end;
+        self.reread(&mark);
+    }
+
+    // What a name is, outside types.
+    pub fn what_is(&mut self, name: u16) -> Global {
+        let kind = self.global[name as usize];
+        if LIBRARY != 0 && kind == Global::Nothing && self.library && name > N_LAST {
+            return self.look_up(name);
+        }
+        kind
     }
 
     // ---- what there is ----
 
     fn note_items(&mut self) {
+        let mut before = 0;
+        let mut first = true;
         while self.tok != Tok::End {
             let tok = self.tok;
             let at = self.at;
             self.advance();
+            if tok == Tok::Hash && before & PUBLIC == 0 {
+                if self.take(Tok::Not) {
+                    if !first {
+                        self.fail(Why::Expected);
+                    }
+                    if self.attribute() != OTHER {
+                        self.fail(Why::NotYet);
+                    }
+                } else {
+                    before |= self.attribute();
+                    first = false;
+                }
+                continue;
+            }
+            first = false;
+            if tok == Tok::Pub && before & PUBLIC == 0 {
+                before |= PUBLIC;
+                continue;
+            }
+            if before & DERIVE != 0 && tok != Tok::Struct && tok != Tok::Enum || before & PATH != 0 && tok != Tok::Mod
+                || before & PUBLIC != 0 && tok == Tok::Impl {
+                self.fail_at(Why::Item, at);
+            }
+            self.is_pub = before & PUBLIC != 0;
+            before = 0;
             match tok {
-                Tok::Hash => self.attribute(),
-                Tok::Pub => {}
-                Tok::Use => {
-                    if self.is(N_MACHINE) {
-                        self.machine |= 2;
-                    } else if self.is(N_OS) {
-                        if self.machine & 4 == 0 {
-                            if LIBRARY == 0 {
-                                self.fail(Why::Unknown);
-                            }
-                            self.library = true;
-                        }
-                        self.machine |= 3;
-                    }
-                    self.skip_to(Tok::Semi);
-                }
-                Tok::Mod => {
-                    let name = self.expect_name();
-                    self.expect(Tok::Semi);
-                    if name == N_MACHINE {
-                        self.machine |= 1;
-                    } else {
-                        if name == N_OS {
-                            self.machine |= 4;
-                        }
-                        if self.file != 0 || LIBRARY != 0 {
-                            self.fail(Why::NotYet);
-                        }
-                        self.files += 1;
-                    }
-                }
+                Tok::Use => self.use_item(),
+                Tok::Mod => self.mod_item(),
                 Tok::Const => self.note_const(),
                 Tok::Struct => self.struct_item(),
                 Tok::Enum => self.enum_item(),
@@ -163,9 +218,10 @@ impl Compiler {
                     }
                     self.global[name as usize] = Global::Fn;
                     self.global_val[name as usize] = self.fns - 1;
+                    self.global_ty[name as usize] = self.home();
                     if name == N_MAIN {
                         let f = self.fns as usize - 1;
-                        if self.fn_params[f] != 0 || self.fn_result[f] != UNIT {
+                        if self.file != 0 || self.fn_params[f] != 0 || self.fn_result[f] != UNIT {
                             self.fail(Why::NotYet);
                         }
                         self.main = f as u16;
@@ -175,27 +231,154 @@ impl Compiler {
                 _ => self.fail_at(Why::Item, at),
             }
         }
+        if before != 0 {
+            self.fail(Why::Expected);
+        }
     }
 
-    // After the #. Only derive means anything here.
-    fn attribute(&mut self) {
-        self.take(Tok::Not);
+    // After the #, and the ! if there is one.
+    fn attribute(&mut self) -> u16 {
         self.expect(Tok::LBracket);
-        if self.take_name(N_DERIVE) {
-            self.derives = 0;
-            self.expect(Tok::LParen);
-            while !self.take(Tok::RParen) {
-                match self.num {
-                    N_COPY_TRAIT => self.derives |= 1,
-                    N_PARTIAL_EQ => self.derives |= 2,
-                    N_CLONE => {}
+        let kind = self.num;
+        self.expect_name();
+        if kind == N_PATH {
+            // which file it is was settled before
+            self.expect(Tok::Assign);
+            self.expect(Tok::Str);
+            self.expect(Tok::RBracket);
+            return PATH;
+        }
+        if kind != N_DERIVE && kind != N_ALLOW {
+            self.fail(Why::NotYet);
+        }
+        self.expect(Tok::LParen);
+        while !self.take(Tok::RParen) {
+            let name = self.expect_name();
+            if kind == N_DERIVE {
+                let bit = match name {
+                    N_COPY_TRAIT => 1,
+                    N_PARTIAL_EQ => 2,
+                    N_CLONE => 4,
                     _ => self.fail(Why::NotYet),
+                };
+                if self.derives & bit != 0 {
+                    self.fail(Why::Twice);
                 }
-                self.expect_name();
-                self.take(Tok::Comma);
+                self.derives |= bit;
+            }
+            if !self.take(Tok::Comma) {
+                self.expect(Tok::RParen);
+                break;
             }
         }
-        self.skip_to(Tok::RBracket);
+        self.expect(Tok::RBracket);
+        if kind == N_DERIVE { DERIVE } else { OTHER }
+    }
+
+    // ---- modules ----
+
+    fn mod_item(&mut self) {
+        let name = self.expect_name();
+        if self.tok != Tok::Semi || self.file != 0 || LIBRARY != 0 || self.traits || self.files > 14 {
+            self.fail(Why::NotYet);
+        }
+        self.advance();
+        if name == N_MACHINE {
+            if self.machine {
+                self.fail(Why::Twice);
+            }
+            self.machine = true;
+            return;
+        }
+        if self.global[name as usize] == Global::Type || self.find_module(name) != 0 {
+            self.fail(Why::Twice);
+        }
+        self.modules[self.files as usize] = name;
+        self.files += 1;
+    }
+
+    // The number of a module's file, 15 for the machine, or 0 if there is no such module yet.
+    fn find_module(&self, name: u16) -> u16 {
+        if name == N_MACHINE {
+            return if self.machine { 15 } else { 0 };
+        }
+        for k in 1..self.files {
+            if self.modules[k as usize] == name {
+                return k;
+            }
+        }
+        0
+    }
+
+    // `use a::*;`, also with crate:: or super:: before it, or `use super::*;`.
+    fn use_item(&mut self) {
+        let file = self.file as usize;
+        let mut k = 0;
+        let from_root = self.take_name(N_CRATE) || file != 0 && self.take_name(N_SUPER);
+        if from_root {
+            self.expect(Tok::PathSep);
+        }
+        if !from_root || file == 0 || self.tok != Tok::Star {
+            let name = self.expect_name();
+            if LIBRARY != 0 && name == N_OS && !from_root {
+                self.library = true;
+                k = 15;
+            } else {
+                k = self.find_module(name);
+            }
+            // a module's name is only known in the first file, or after a `use super::*`
+            if k == 0 || !from_root && file != 0 && self.uses[file] & 1 == 0 {
+                self.fail(Why::Unknown);
+            }
+            self.expect(Tok::PathSep);
+        }
+        if self.tok != Tok::Star || k == 0 && self.is_pub {
+            self.fail(Why::NotYet);
+        }
+        self.advance();
+        self.expect(Tok::Semi);
+        self.uses[file] |= 1 << k;
+        if self.is_pub {
+            self.shares[file] |= 1 << k;
+        }
+        self.look_around();
+    }
+
+    // Which modules' names are known in this file? Everything that the first file uses is also
+    // there for who uses that one.
+    pub fn look_around(&mut self) {
+        let mut sees = self.uses[self.file as usize];
+        if sees & 1 != 0 {
+            sees |= self.uses[0];
+        }
+        for k in 1..self.files {
+            if sees >> k & 1 != 0 {
+                sees |= self.shares[k as usize];
+            }
+        }
+        self.sees = sees;
+    }
+
+    // To keep with a name: where it is, and if it is pub.
+    pub fn home(&self) -> u16 {
+        self.file << 8 | if self.is_pub { PUB } else { 0 }
+    }
+
+    // Can something with this home be used by its name here?
+    pub fn check_seen(&mut self, home: u16) {
+        let k = home >> 8 & 15;
+        if k != self.file && (k != 0 && home & PUB == 0 || self.sees >> k & 1 == 0) {
+            self.fail(Why::Unknown);
+        }
+    }
+
+    // A field or method. Everything in the first file is there for the others.
+    pub fn check_member(&mut self, m: u16) {
+        let home = self.member_info[m as usize];
+        let k = home >> 8 & 15;
+        if m == 0 || k != self.file && k != 0 && home & PUB == 0 {
+            self.fail(Why::Unknown);
+        }
     }
 
     fn skip_to(&mut self, tok: Tok) {
@@ -239,7 +422,7 @@ impl Compiler {
         }
         self.expect(Tok::Semi);
         self.global[name] = Global::Const;
-        self.global_ty[name] = ty;
+        self.global_ty[name] = ty | self.home();
     }
 
     // A number known now, for the length of an array.
@@ -262,6 +445,10 @@ impl Compiler {
         if self.global[name as usize] != Global::Nothing || name <= N_LAST {
             self.fail(Why::Twice);
         }
+        if self.files > 1 {
+            self.fail(Why::NotYet);
+        }
+        self.traits = true;
         self.global[name as usize] = Global::Trait;
         self.global_val[name as usize] = self.fns;
         self.this = SELF;
@@ -295,12 +482,16 @@ impl Compiler {
         let first = self.fns;
         self.expect(Tok::LBrace);
         while !self.take(Tok::RBrace) {
-            self.take(Tok::Pub);
+            self.is_pub = self.take(Tok::Pub);
+            if is_trait && self.is_pub {
+                self.fail(Why::Expected);
+            }
             self.expect(Tok::Fn);
             let at = self.at;
             let name = self.num;
             self.note_fn(ty);
-            self.add_member(ty, name, Member::Method, self.fns - 1);
+            let m = self.add_member(ty, name, Member::Method, self.fns - 1);
+            self.member_info[m as usize] = self.home();
             if is_trait && !self.in_trait(self.fns - 1, from, to, ty) {
                 self.fail_at(Why::Mismatch, at);
             }
@@ -363,9 +554,24 @@ impl Compiler {
         if self.this != UNIT {
             self.self_param(f);
         }
+        if !self.noted {
+            self.locals = 0;
+        }
         while self.tok != Tok::RParen {
-            self.take(Tok::Mut);
-            self.expect_name();
+            let can_set = self.take(Tok::Mut);
+            if can_set && self.this == SELF {
+                self.fail(Why::Expected);
+            }
+            let name = if can_set { self.expect_name() } else { self.new_name() };
+            if !self.noted {
+                // its names have to be different
+                if self.locals as usize >= LOCALS {
+                    self.fail(Why::TooMany);
+                }
+                self.local_name[self.locals as usize] = name;
+                self.locals += 1;
+                self.check_names(0);
+            }
             self.expect(Tok::Colon);
             let ty = self.read_type();
             if ty == UNIT || ty == NEVER {
@@ -380,7 +586,20 @@ impl Compiler {
         self.fn_params[f] = self.params - self.fn_first[f];
         let mut ty = UNIT;
         if self.take(Tok::Arrow) {
+            self.is_static = true;
             ty = self.read_type();
+            // without a lifetime it is the one of the only reference that goes in, or of &self
+            if !self.is_static {
+                let mut refs = 0u16;
+                for i in 0..self.fn_params[f] {
+                    if self.has_ref[self.param_ty[(self.fn_first[f] + i) as usize] as usize] {
+                        refs += 1;
+                    }
+                }
+                if refs != 1 && !(refs > 0 && self.fn_self[f] && self.has_ref[self.param_ty[self.fn_first[f] as usize] as usize]) {
+                    self.fail(Why::Expected);
+                }
+            }
         }
         self.fn_result[f] = ty;
         // the last register for arguments is the last one for values and variables
@@ -515,7 +734,6 @@ impl Compiler {
             self.jump_back(start);
         }
         self.fn_place[i] = place;
-        self.fn_ready[i] = true;
         self.point(self.fn_calls[i], place);
         self.check_open(types);
         self.types = types;
@@ -576,7 +794,7 @@ impl Compiler {
         while !self.take(Tok::RParen) {
             let by_ref = self.take(Tok::And);
             let can_set = self.take(Tok::Mut);
-            let name = self.expect_name();
+            let name = if self.take_name(N_SELF) { N_SELF } else { self.new_name() };
             if self.take(Tok::Colon) {
                 self.read_type();
             }

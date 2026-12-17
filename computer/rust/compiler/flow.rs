@@ -130,7 +130,7 @@ impl Compiler {
     // Returns true if what comes after it is not reached.
     fn let_statement(&mut self) -> bool {
         let can_set = self.take(Tok::Mut);
-        let name = self.expect_name();
+        let name = if can_set { self.expect_name() } else { self.new_name() };
         let mut ty = NEVER;
         let typed = self.take(Tok::Colon);
         if typed {
@@ -437,7 +437,7 @@ impl Compiler {
 
     // Is the token `_`?
     fn is_any(&self) -> bool {
-        self.tok == Tok::Name && self.next == self.at + 1 && text(self.at) == 95
+        self.is(N_ANY)
     }
 
     // One pattern, with what it names. Gives the jumps for when it doesn't match.
@@ -450,7 +450,7 @@ impl Compiler {
         let ty = self.real(s.e.ty);
         let is_enum = self.shape[ty as usize] == Shape::Enum;
         if self.tok == Tok::Mut || self.tok == Tok::Name && self.num > N_SELF_TYPE {
-            let kind = self.global[self.num as usize];
+            let kind = self.what_is(self.num);
             if self.tok == Tok::Mut || kind != Global::Const && kind != Global::Type {
                 seen.all = true;
                 let can_set = self.take(Tok::Mut);
@@ -476,10 +476,10 @@ impl Compiler {
                 }
                 low = self.member_at[m];
                 high = low;
-                if self.member_count[m] != 0 {
+                if self.member_info[m] != 0 {
                     self.expect(Tok::LParen);
-                    let part = self.skip_any(self.member_count[m]);
-                    if part != self.member_count[m] {
+                    let part = self.skip_any(self.member_info[m]);
+                    if part != self.member_info[m] {
                         if yes != 0 {
                             self.fail(Why::NotYet);
                         }
@@ -554,9 +554,10 @@ impl Compiler {
     // The parts of a variant in a pattern, from this one on.
     fn parts(&mut self, s: &Subject, m: usize, from: u16, seen: &mut Seen) -> u16 {
         let mut no = self.jump_if(s.r, self.member_at[m], false, 0);
+        let first = self.locals;
         let mut at = 1;
         let mut sure = true;
-        for i in 0..self.member_count[m] {
+        for i in 0..self.member_info[m] {
             let part = self.payload_ty[(self.member_ty[m] + i) as usize];
             if i >= from {
                 let mut e = s.e;
@@ -565,10 +566,11 @@ impl Compiler {
                 e.owner = Owner::Shared;
                 if self.is_any() {
                     self.advance();
-                } else if self.tok == Tok::Name && self.global[self.num as usize] == Global::Nothing && self.num >= N_MACHINE || self.tok == Tok::Mut {
+                } else if self.tok == Tok::Name && self.num >= N_MACHINE && self.what_is(self.num) == Global::Nothing || self.tok == Tok::Mut {
                     let can_set = self.take(Tok::Mut);
                     let name = self.expect_name();
                     self.bind(name, &Subject { e, r: 0, by_ref: s.by_ref }, can_set);
+                    self.check_names(first);
                 } else {
                     if self.is_ref(part) {
                         self.fail(Why::NotYet);
@@ -577,13 +579,14 @@ impl Compiler {
                     let inner = self.first_word(e, s.by_ref);
                     let mut inner_seen = no_seen();
                     let more = self.pattern(&inner, &mut inner_seen);
+                    self.check_names(first);
                     if !inner_seen.all {
                         sure = false;
                     }
                     no = self.join(more, no);
                     self.top = top;
                 }
-                if i + 1 != self.member_count[m] {
+                if i + 1 != self.member_info[m] {
                     self.expect(Tok::Comma);
                 }
             }
@@ -598,6 +601,17 @@ impl Compiler {
             seen.add(self.member_at[m]);
         }
         no
+    }
+
+    // The variables from this one on are from one pattern, so they need different names.
+    pub fn check_names(&mut self, first: u16) {
+        let mut i = first;
+        while i + 1 < self.locals {
+            if self.local_name[i as usize] == self.local_name[self.locals as usize - 1] && self.local_name[i as usize] != N_ANY {
+                self.fail(Why::Twice);
+            }
+            i += 1;
+        }
     }
 
     // A name in a pattern: a new variable with the value, or a reference if what is matched was
@@ -672,7 +686,7 @@ impl Compiler {
         let vars = self.vars;
         let no_struct = self.no_struct;
         let can_set = self.take(Tok::Mut);
-        let name = self.expect_name();
+        let name = if can_set { self.expect_name() } else { self.new_name() };
         self.expect(Tok::In);
         let start = self.at;
         let from = self.before_brace();

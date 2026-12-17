@@ -9,6 +9,7 @@ import path from 'node:path';
 import { cpu } from './processor.mjs';
 import { program } from './rust-random.mjs';
 import { compile, home, rustc, tmp, words } from './rust-build.mjs';
+import { single, modules, right, borrows } from './rust-strict.mjs';
 
 function both(name, file, random = false) {
   const exe = path.join(tmp, 'native'), mem = path.join(tmp, 'mem');
@@ -75,6 +76,8 @@ const wrong = [
   ['fn main() { let a = $; }', 'Character'], ["fn main() { let a = 'ab'; }", 'Character NotYet'], ["fn main() { let a = '\\q'; }", 'Character'],
 ];
 const more = [
+  ['const A: u16 = 1;\nfn main() { let A = 5u16; store(1, A); }', 'Twice'], ['const A: u16 = 1;\nfn f(A: u16) { store(1, A); }\nfn main() { f(2); }', 'Twice'],
+  ['const A: usize = 1;\nfn main() { for A in 0..3usize { store(1, A as u16); } }', 'Twice'],
   // structs
   ['struct A { a: u16 }\nfn main() { let x = A { b: 1 }; }', 'Unknown'], ['struct A { a: u16, b: u16 }\nfn main() { let x = A { a: 1 }; }', 'Missing'],
   ['struct A { a: u16 }\nfn main() { let x = A { a: 1, a: 2 }; }', 'Twice'], ['struct A { a: u16 }\nfn main() { let x = A { a: true }; }', 'Mismatch'],
@@ -132,8 +135,18 @@ if (!only.length || only.includes('wrong')) {
     const r = spawnSync('rustc', ['--edition', '2021', '-A', 'warnings', '-o', path.join(tmp, 'x'), file], { encoding: 'utf8' });
     if (r.status !== status) odd.push(`rustc on ${body}\n${r.stderr.slice(0, 600)}`);
   }
+  // Each of these is looked at by both, in a folder of its own.
+  const dir = path.join(tmp, 'strict'), head2 = `#[path = "${home}/machine.rs"]\nmod machine;\nuse machine::*;\n`;
+  const says = files => {
+    fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir);
+    for (const [k, t] of Object.entries(files)) if (typeof t === "string") fs.writeFileSync(path.join(dir, k + '.rs'), k === 'main' ? head2 + t : t);
+    const file = path.join(dir, 'main.rs'), r = rustc(file, path.join(dir, 'x'), true);
+    return [r.status === 0, !compile(file).error];
+  };
+  for (const [list, want] of [[single.map(main => ({ main })), [false, false]], [modules, [false, false]], [right, [true, true]], [borrows.map(main => ({ main })), [false, true]]])
+    for (const files of list) { const got = says(files); if (String(got) !== String(want)) odd.push(`${JSON.stringify(files)}: rustc ${got[0]}, here ${got[1]}`); }
   assert(!odd.length, odd.join('\n'));
-  console.log(`wrong: ok, ${wrong.length} programs turned down by both, and ${notYet.length} it can't do yet`);
+  console.log(`wrong: ok, ${wrong.length + single.length + modules.length} programs turned down by both, and ${notYet.length} it can't do yet`);
 }
 
 if (!only.length || only.includes('random')) {

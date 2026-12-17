@@ -59,5 +59,6 @@ for (const w of readFileSync(here(OS ? '../os/boot.hex' : 'boot.hex'), 'utf8').t
 }
 // The text, byte for byte. C12_SOURCE is one file, or several with the path separator (:)
 // between them. The keys edit the first.
-export const files = (process.env.C12_SOURCE?.split(path.delimiter) ?? [here('demo.asm')]).map(f => [...readFileSync(f)]);
+export const files = (process.env.C12_SOURCE?.split(path.delimiter)
+  ?? (OS ? ['programs/hello.rs', 'library.rs', 'programs/guess.rs', 'programs/draw.rs', 'programs/primes.rs'].map(f => here('../os/' + f)) : [here('demo.asm')])).map(f => [...readFileSync(f)]);
 if (files.length > FILES || files.some(f => f.length > TEXT)) throw Error(`At most ${FILES} files of ${TEXT} bytes`);

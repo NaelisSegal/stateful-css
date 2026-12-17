@@ -1,11 +1,11 @@
 // Characters to tokens, and the table of names.
 use super::*;
 
-fn is_digit(c: u16) -> bool {
+pub fn is_digit(c: u16) -> bool {
     c >= 48 && c <= 57
 }
 
-fn is_letter(c: u16) -> bool {
+pub fn is_letter(c: u16) -> bool {
     c >= 97 && c <= 122 || c >= 65 && c <= 90 || c == 95
 }
 
@@ -59,6 +59,7 @@ fn keyword(n: u16) -> Tok {
 impl Compiler {
     pub fn open_file(&mut self, file: u16) {
         self.file = file;
+        self.look_around();
         self.choose(file);
         self.end = text_len();
         self.next = 0;
@@ -181,7 +182,50 @@ impl Compiler {
         }
         let at = self.letter;
         self.letter += words;
+        if self.is_reserved(at, key >> 11) {
+            self.fail(Why::Expected);
+        }
         self.add_name(at, key)
+    }
+
+    // Words that Rust keeps for itself and that mean nothing here.
+    fn is_reserved(&self, at: u16, len: u16) -> bool {
+        let words = match self.letters[at as usize] & 0xFF {
+            97 => "abstract async await ",
+            98 => "become box ",
+            100 => "do dyn ",
+            101 => "extern ",
+            102 => "final ",
+            109 => "macro move ",
+            111 => "override ",
+            112 => "priv ",
+            114 => "ref ",
+            116 => "try type typeof ",
+            117 => "unsafe unsized ",
+            118 => "virtual ",
+            119 => "where ",
+            121 => "yield ",
+            _ => return false,
+        };
+        let words = words.as_bytes();
+        let mut same = 0; // letters, or 100 after one that differs
+        for i in 0..words.len() {
+            let c = words[i] as u16;
+            if c == 32 {
+                if same == len {
+                    return true;
+                }
+                same = 0;
+            } else {
+                let two = self.letters[(at + (same & 15) / 2) as usize];
+                if same < len && c == if same & 1 == 0 { two & 0xFF } else { two >> 8 } {
+                    same += 1;
+                } else {
+                    same = 100;
+                }
+            }
+        }
+        false
     }
 
     fn add_name(&mut self, at: u16, key: u16) -> u16 {
@@ -481,8 +525,19 @@ impl Compiler {
 
     pub fn expect_name(&mut self) -> u16 {
         let name = self.num;
+        if name >= N_SELF && name <= N_ANY && self.tok == Tok::Name {
+            self.fail(Why::Expected);
+        }
         self.expect(Tok::Name);
         name
+    }
+
+    // The name of a new variable. It can be _, which is never found again.
+    pub fn new_name(&mut self) -> u16 {
+        if self.take_name(N_ANY) {
+            return N_ANY;
+        }
+        self.expect_name()
     }
 
     // Is the token this name?

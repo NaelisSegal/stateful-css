@@ -182,7 +182,7 @@ impl Compiler {
             self.copies[n] = self.before(self.copies[n]);
         }
         for f in 0..self.fns as usize {
-            if !self.fn_ready[f] {
+            if self.fn_place[f] == 0 {
                 self.fn_calls[f] = self.before(self.fn_calls[f]);
             }
         }
@@ -435,6 +435,10 @@ impl Compiler {
         let n = self.locals as usize;
         if n >= LOCALS {
             self.fail(Why::TooManyVariables);
+        }
+        // a constant in a pattern is something to compare with
+        if self.what_is(name) == Global::Const {
+            self.fail(Why::Twice);
         }
         self.local_name[n] = name;
         self.local_ty[n] = ty;

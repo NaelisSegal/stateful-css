@@ -561,9 +561,7 @@ impl Compiler {
                 } else {
                     e = self.follow_all(e);
                     let m = self.find_member(e.ty, name, Member::Field);
-                    if m == 0 {
-                        self.fail(Why::Unknown);
-                    }
+                    self.check_member(m);
                     e.val = offset(e.val, self.member_at[m as usize]);
                     e.ty = self.member_ty[m as usize];
                 }
@@ -768,6 +766,9 @@ impl Compiler {
     }
 
     fn name(&mut self, name: u16) -> Expr {
+        if name == N_ANY {
+            self.fail(Why::Expression);
+        }
         let i = self.find_local(name) as usize;
         if i < LOCALS {
             let ty = self.real(self.local_ty[i]);
@@ -784,10 +785,14 @@ impl Compiler {
             }
             return self.in_type(self.this);
         }
+        let kind = self.what_is(name);
         let val = self.global_val[name as usize];
-        match self.global[name as usize] {
+        if kind != Global::Nothing {
+            self.check_seen(self.global_ty[name as usize]);
+        }
+        match kind {
             Global::Const => {
-                let ty = self.global_ty[name as usize];
+                let ty = self.global_ty[name as usize] & 0xFF;
                 if ty == STR {
                     return self.string(self.string_at[val as usize], self.string_file[val as usize]);
                 }
@@ -813,9 +818,7 @@ impl Compiler {
             return self.variant(ty, m as usize);
         }
         let m = self.find_member(ty, name, Member::Method);
-        if m == 0 {
-            self.fail(Why::Unknown);
-        }
+        self.check_member(m);
         self.call(self.member_at[m as usize], plain(Val::Unit, UNIT), self.top)
     }
 
@@ -850,10 +853,8 @@ impl Compiler {
             let mark = self.mark();
             let name = self.expect_name();
             let m = self.find_member(ty, name, Member::Field) as usize;
-            if m == 0 {
-                self.fail(Why::Unknown);
-            }
-            if !seen.add(self.member_order[m]) {
+            self.check_member(m as u16);
+            if !seen.add(self.member_info[m] & 0xFF) {
                 self.fail(Why::Twice);
             }
             // `a` is short for `a: a`
@@ -878,7 +879,7 @@ impl Compiler {
             return plain(Val::Const(n), ty);
         }
         let place = self.new_place(ty);
-        let count = self.member_count[m];
+        let count = self.member_info[m];
         if count != 0 {
             self.expect(Tok::LParen);
             let mut at = 1;
@@ -924,9 +925,7 @@ impl Compiler {
             return e;
         }
         let m = self.find_member(ty, name, Member::Method);
-        if m == 0 {
-            self.fail(Why::Unknown);
-        }
+        self.check_member(m);
         let f = self.member_at[m as usize];
         if !self.fn_self[f as usize] {
             self.fail(Why::Unknown);
@@ -1056,7 +1055,7 @@ impl Compiler {
             self.calls = true;
         }
         self.writes += 1;
-        if self.fn_ready[i] {
+        if self.fn_place[i] != 0 {
             let distance = self.pc + 1 - self.fn_place[i];
             if distance <= 2048 {
                 self.emit(CL | 4096 - distance);
@@ -1205,7 +1204,7 @@ impl Compiler {
 
     // What machine.rs has. On the computer each of these is an instruction or so.
     fn machine_call(&mut self, name: u16) -> Expr {
-        if self.tok != Tok::LParen || name < N_TEXT || name > N_KEY || self.machine & 3 != 3 {
+        if self.tok != Tok::LParen || name < N_TEXT || name > N_KEY || self.sees & MACHINE == 0 {
             self.fail(Why::Unknown);
         }
         self.advance();
