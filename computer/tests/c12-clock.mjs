@@ -268,8 +268,7 @@ const suites = {
   } },
   // Fill a triple with three distinct full-width values, revisit it after a lower bank
   // is allocated and verify that overwriting the middle word preserves both neighbours.
-  packed: { rom: words(`1000 20C0 11FE 21FF 1288 22AA 13FF 23FF 5100 5201 5302 0002
-    1400 2410 5140 0002 4500 4601 4702 5301 0002 4800 4901 4A02 0001`), async play(g) {
+  packed: { rom: asm(`LW 0 C000\nLW 1 FFFE\nLW 2 AA88\nLW 3 FFFF\nST 100\nST 201\nST 302\nWT\nLW 4 1000\nST 140\nWT\nLD 500\nLD 601\nLD 702\nST 301\nWT\nLD 800\nLD 901\nLD A02\nHL`), async play(g) {
     for (let i = 0; i < 4; i++) await g.press(RUN);
     for (const [i, x] of [65534, 0xaa88, 65535, 65534, 65535, 65535].entries())
       g.want('packed read ' + i, await g.get('r' + (5 + i)), x);

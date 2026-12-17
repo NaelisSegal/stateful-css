@@ -9,7 +9,9 @@
 .keyrow{display:flex;gap:5px}
 .keyrow b{flex:1 1 0}
 .keyrow .space{flex-grow:4}.keyrow .enter,.keyrow .shift,.keyrow .backspace{flex-grow:1.7}
-.keyrow .enter,.keyrow .shift,.keyrow .backspace,.keyrow .escape,.keyrow .up,.keyrow .down,.keyrow .left,.keyrow .right{color:#ffd895}
+.app .keyrow b{color:inherit}
+.app .keyrow b:is(.enter,.shift,.backspace,.escape,.up,.down,.left,.right){color:#ffd895}
+@media(max-width:500px){.keyrow{gap:4px}.keyrow b:is(.enter,.shift,.escape){font-size:11px}}
 .screen{position-anchor:--display;font:min(22px,(100vw - 90px) / 24.2)/1.1641 var(--font);color:var(--accent);padding:10px 12px;text-align:center}
 .screen::before{display:inline-block;text-align:left}
 .free{width:160px;height:22px}
