@@ -60,7 +60,18 @@ CDP=http://127.0.0.1:9222 node computer/tests/rust-itself.mjs FOLDER changed
 ```
 
 The page's memory starts with A, the compiler's code, and its text files are the compiler's
-source. Run is the only click. @RESULT@
+source. Run is the only click. The run ends when the page stops. B, the code it made, is then
+compared with A. Every step it took is also checked against
+a JavaScript model of the processor.
+
+It worked (17 December 2026, headless Chrome on a Mac):
+
+- As it is: 24,867,298 instructions in 482 minutes, about 860 a second. B is 23,156 words, every
+  one the same as in A. The memory at the end matched the model's, all 65,536 words.
+- Changed: one line of the compiler's source changed, so that `a = 4` without `mut` gets the
+  message for "not a place" in place of "not mutable". The run took 484 minutes. B differed from A,
+  and when tried on that program, A says NotMut and B says NotPlace. So the page really compiles
+  the source it is given. It does not copy A.
 
 ## Checking it
 
