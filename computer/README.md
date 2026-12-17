@@ -18,8 +18,9 @@ and the database. The clocked machine uses view timelines to advance automatical
   every click.
 
 The [long-term goal](c12/GOAL.md) is a Rust compiler that runs on this computer and can compile
-itself, starting with part of Rust and then growing. That isn't built yet. The
-assembler on the clocked computer can already rebuild itself.
+itself, starting with part of Rust and then growing. The [start of it](rust/README.md) runs on a
+normal computer and makes programs that run on the clocked computer. The assembler there can already
+rebuild itself.
 
 It isn't the first processor in CSS: Lyra Rebane's [x86CSS](https://lyra.horse/x86css/) runs
 compiled 8086 programs. It keeps going by itself with an animation clock. Here you can undo each input.

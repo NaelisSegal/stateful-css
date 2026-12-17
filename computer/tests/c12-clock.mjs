@@ -284,6 +284,15 @@ const suites = {
     for (const [r, x] of [[4, 90], [6, f.length - 1], [7, 0], [8, f.at(-1)], [10, 0], [11, 0]]) g.want('r' + r, await g.get('r' + r), x);
     g.want('copied', (await g.ev(`[...T.memory().slice(0x5001, 0x5001 + ${f.length - 2})].join()`)) === f.slice(2).join(), true);
   } },
+  // Only when named, as it needs rustc: what the small Rust compiler makes of its test programs.
+  rust: { named: true, async play(g) {
+    const { readdirSync } = await import('node:fs'), { compile, home } = await import('./rust-build.mjs');
+    for (const f of readdirSync(home + '/tests').filter(f => f.endsWith('.rs')).sort()) {
+      await g.load([...compile(`${home}/tests/${f}`).code]);
+      const t = performance.now(); await g.click(RUN); await g.ev('T.settle(600000)'); await g.ev('T.compare()');
+      console.log(`   ${f}: ${await g.ev('T.total()')} instructions, ${((performance.now() - t) / 1000).toFixed(1)} s, ${await g.get('flt') ? 'panics' : 'output ' + await g.get('m65535')}`);
+    }
+  } },
   // Only when named, with C12_SOURCE=computer/c12-clock/assembler.asm: the assembler assembles
   // itself, the copy moves into its place, and assembles itself again.
   itself: { named: true, async play(g) {

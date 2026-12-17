@@ -80,7 +80,8 @@ be written in Rust and compiled on the page.
 3. The assembler rebuilds itself. *Done*, on the [clocked computer](computer/c12-clock/README.md).
 4. More memory, and a way to run for much longer. *Done*, on the same one: 65,536 words, and no
    fixed limit on how long it runs.
-5. The Rust compiler, and then the compiler compiling itself. *Next.*
+5. The Rust compiler, and then the compiler compiling itself. *Started*: a
+   [small compiler](computer/rust/README.md) runs on a normal computer, and what it makes runs in CSS.
 6. More of Rust: generics, ownership and borrow checking, and on from there.
 
 CSS can't save a file. So a small tool may copy the finished machine code from one page into the
