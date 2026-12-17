@@ -617,7 +617,15 @@ impl Compiler {
         let top = self.top;
         let mut e = s.e;
         if s.by_ref {
-            e = self.reference(e, e.can_set);
+            // the register with the address is still wanted, so this takes another
+            let ty = self.make_type(if e.can_set { Shape::RefMut } else { Shape::Ref }, e.ty, 0);
+            let home = self.new_home(name, ty);
+            let r = if let Val::Var(v) = home { v } else { self.new_reg() };
+            self.address_in(r, e.val);
+            self.put(r, home);
+            self.top = top;
+            self.declare(name, ty, home, can_set);
+            return;
         }
         let ty = self.real(e.ty);
         let home = self.new_home(name, ty);

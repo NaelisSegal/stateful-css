@@ -216,6 +216,7 @@ impl Compiler {
 
     // It matters what this type is, if it is open.
     pub fn used(&mut self, ty: u16) {
+        let ty = self.real(ty);
         if self.shape[ty as usize] == Shape::Open {
             self.count[ty as usize] = 1;
         }
@@ -241,6 +242,7 @@ impl Compiler {
     }
 
     pub fn is_number(&self, ty: u16) -> bool {
+        let ty = self.real(ty);
         ty == U16 || ty == USIZE || ty == NUM || ty == U8 || self.shape[ty as usize] == Shape::Open
     }
 

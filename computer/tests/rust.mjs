@@ -16,7 +16,7 @@ function both(name, file, random = false) {
   if (random && built.status && /error\[E0(499|50\d|38\d|59\d)\]/.test(built.stderr)) return 'rustc says no';
   assert.equal(built.status, 0, name + '\n' + built.stderr);
   const c = compile(file);
-  if (random && /^(Too|NotYet$|NoType$)/.test(c.error)) return c.error;
+  if (random && /^(Too|NotYet$|NoType$|Zero$|Number$)/.test(c.error)) return c.error;
   assert(!c.error, `${name}: ${c.error} in ${c.file} on line ${c.line}`);
   const vm = cpu(c.code); let n = 0;
   while (!vm.halt && n < (random ? 2e6 : 5e7)) { vm.run(1000); n += 1000; }

@@ -95,6 +95,10 @@ impl Compiler {
                     self.fail(Why::Mismatch);
                 }
                 right = self.through(right);
+                // its jumps have to meet before anything else is written
+                if let Val::Test(_) = right.val {
+                    right = self.hold(right);
+                }
                 if strength == 3 {
                     left = self.compare(op, left, right, base);
                     if self.strength() == 3 {
@@ -1102,7 +1106,7 @@ impl Compiler {
     fn first_argument(&mut self, e: Expr) {
         if !self.one[self.real(e.ty) as usize] {
             let place = self.owned(e);
-            self.new_reg();
+            self.top = FIRST;
             self.address_in(FIRST, place);
             return;
         }
