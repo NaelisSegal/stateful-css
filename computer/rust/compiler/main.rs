@@ -1,0 +1,411 @@
+// A compiler for a part of Rust, for the computer in CSS. It is written in that part of Rust.
+//
+// It reads the source with text() and writes machine code to memory from OUT. It goes over the
+// source twice: once to note what there is (items.rs), once to write the code. There is no
+// syntax tree. Code is written as each expression is read (expr.rs).
+//
+//   read.rs    characters to tokens, and the table of names
+//   types.rs   types, and the fields, variants and methods that belong to them
+//   code.rs    instructions, jumps, registers and places in memory
+//   expr.rs    operators, calls, and everything else that gives a value
+//   flow.rs    blocks, statements, if, match and loops
+//   items.rs   consts, structs, enums, traits and functions
+//
+// Whatever it accepts should be Rust that means the same to rustc. If it can't do something it
+// has to say so. What it doesn't check is listed in README.md.
+
+#[path = "../machine.rs"]
+mod machine;
+mod read;
+mod types;
+mod code;
+mod expr;
+mod flow;
+mod items;
+use machine::*;
+
+// Memory, while it runs.
+const REPORT: u16 = 0x8FF0; // what went wrong (0 is nothing), where, in which file; then the
+                            // length of the code, and of the memory its main wants after it
+const OUT: u16 = 0x9000; // the code
+const MOST: u16 = 0x5000; // and how long it can be
+
+const NAMES: usize = 900;
+const LETTERS: usize = 6000;
+const BUCKETS: usize = 256;
+const TYPES: usize = 160;
+const MEMBERS: usize = 500;
+const PAYLOADS: usize = 64;
+const FNS: usize = 300;
+const PARAMS: usize = 700;
+const TAKEN: usize = 200;
+const LOCALS: usize = 64;
+const STRINGS: usize = 64;
+const FIXES: usize = 700;
+
+// Registers. R0 is always zero. R1 to R3 are for a moment's use. Values that an expression is
+// still working on are in FIRST to LAST. Arguments and results travel there too. Variables are
+// in the ones from VARS down to LAST + 1, and the rest of them are on the stack. A function puts
+// back the variable registers it used.
+const FIRST: u16 = 4;
+const LAST: u16 = 8;
+const VARS: u16 = 13;
+const SP: u16 = 14;
+const LINK: u16 = 15;
+const ARGS: u16 = 5; // how many arguments go in registers
+
+// Instructions: the word with its registers left out.
+const HL: u16 = 0x0001;
+const RT: u16 = 0x0003;
+const CP: u16 = 0x0004;
+const JX: u16 = 0x0006;
+const CX: u16 = 0x0007;
+const LW: u16 = 0x0010;
+const LN: u16 = 0x0020;
+const TF: u16 = 0x0030;
+const CR: u16 = 0x0050;
+const PU: u16 = 0x0060;
+const PO: u16 = 0x0070;
+const MV: u16 = 0x0100;
+const LT: u16 = 0x0200;
+const AN: u16 = 0x0400;
+const OR: u16 = 0x0500;
+const XR: u16 = 0x0600;
+const SH: u16 = 0x0700;
+const SR: u16 = 0x0800;
+const NT: u16 = 0x0900;
+const TX: u16 = 0x0A00;
+const BE: u16 = 0x0B00;
+const EQ: u16 = 0x0C00;
+const BN: u16 = 0x0D00;
+const BL: u16 = 0x0E00;
+const BA: u16 = 0x0F00;
+const LI: u16 = 0x1000;
+const AI: u16 = 0x3000;
+const LD: u16 = 0x4000;
+const ST: u16 = 0x5000;
+const AD: u16 = 0x6000;
+const SU: u16 = 0x7000;
+const MU: u16 = 0x8000;
+const DV: u16 = 0x9000;
+const MD: u16 = 0xA000;
+const JP: u16 = 0xD000;
+const IE: u16 = 0xF000;
+const NOT: u16 = 0x0080; // in IE: jump if it is not equal
+
+// The keywords, in the order of `keyword` in read.rs, and then the names the compiler knows.
+// They are the first names in the table, so a name's number says what it is.
+const WORDS: &str = "as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while \
+self Self u8 u16 usize bool char str machine main derive Clone Copy PartialEq len as_bytes \
+text text_len text_file load store copy halt call key static ";
+const KEYWORDS: u16 = 24;
+const N_SELF: u16 = 25;
+const N_SELF_TYPE: u16 = 26;
+const N_U8: u16 = 27;
+const N_U16: u16 = 28;
+const N_USIZE: u16 = 29;
+const N_BOOL: u16 = 30;
+const N_CHAR: u16 = 31;
+const N_STR: u16 = 32;
+const N_MACHINE: u16 = 33;
+const N_MAIN: u16 = 34;
+const N_DERIVE: u16 = 35;
+const N_CLONE: u16 = 36;
+const N_COPY_TRAIT: u16 = 37;
+const N_PARTIAL_EQ: u16 = 38;
+const N_LEN: u16 = 39;
+const N_AS_BYTES: u16 = 40;
+const N_TEXT: u16 = 41;
+const N_TEXT_LEN: u16 = 42;
+const N_TEXT_FILE: u16 = 43;
+const N_LOAD: u16 = 44;
+const N_STORE: u16 = 45;
+const N_COPY: u16 = 46;
+const N_HALT: u16 = 47;
+const N_CALL: u16 = 48;
+const N_KEY: u16 = 49;
+const N_STATIC: u16 = 50; // the last one
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tok {
+    End, Name, Num, Char, Byte, Str, Static,
+    As, Break, Const, Continue, Else, Enum, False, Fn, For, If, Impl, In, Let, Loop, Match, Mod, Mut, Pub,
+    Return, Struct, Trait, True, Use, While,
+    LParen, RParen, LBrace, RBrace, LBracket, RBracket, Comma, Semi, Colon, PathSep, Arrow, FatArrow,
+    Dot, DotDot, DotDotSame, Hash,
+    Plus, Minus, Star, Slash, Percent, And, Or, Xor, Shl, Shr, AndAnd, OrOr, Not,
+    Assign, PlusSet, MinusSet, StarSet, SlashSet, PercentSet, AndSet, OrSet, XorSet, ShlSet, ShrSet,
+    Same, NotSame, Less, LessSame, More, MoreSame,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    None, Character, Number, Expected, Item, Type, Expression, Unknown, Twice, Mismatch, NotMut, NotPlace,
+    NotConst, Arguments, Index, Zero, Break, TooDeep, TooManyVariables, TooMuchData, TooLong, TooMany,
+    NoMain, NotYet, Missing, NotCopy, NoType, Order,
+}
+
+// Types are numbers. These come first, and the others get a number as they turn up.
+const UNIT: u16 = 0;
+const U16: u16 = 1;
+const BOOL: u16 = 2;
+const CHAR: u16 = 3;
+const NEVER: u16 = 4; // what comes after it is not reached
+const USIZE: u16 = 5; // 16 bits here
+const NUM: u16 = 6; // a number written without a type
+const U8: u16 = 7;
+const STR: u16 = 8; // &str, the address of its length, which the characters come after
+const BYTES: u16 = 9; // &[u8], the same thing
+const SELF: u16 = 10; // Self, inside a trait
+const FIRST_TYPE: u16 = 11;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Word,
+    Named,  // used, but not seen yet
+    Array,  // of `inner`, `count` of them
+    Ref,    // to `inner`
+    RefMut,
+    Struct, // with `count` fields
+    Enum,   // with `count` variants
+    Open,   // a number type that is still to be settled. `count` is 1 once that matters.
+    Same,   // it was settled: the same as `inner`
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Global { Nothing, Const, Fn, Type, Trait }
+
+// What a name can be inside a type. `at` is a field's place, a variant's number, or a method's
+// number among the functions.
+#[derive(Clone, Copy, PartialEq)]
+enum Member { Field, Variant, Method }
+
+// Where a value is.
+#[derive(Clone, Copy)]
+enum Val {
+    Unit,
+    Const(u16),
+    Reg(u16),     // in a register that is only for this
+    Var(u16),     // in the register of a variable
+    Local(u16),   // memory at SP + n
+    Fixed(u16),   // memory of main's, n words in
+    At(u16, u16), // memory at register + n
+    Test(u16),    // a bool not worked out yet: true if this jump would be taken
+}
+
+// What reading an expression gives. For a bool, `yes` and `no` are jumps already written, to be
+// pointed at the code for true and for false. Each jump's second word holds the place of the
+// next in the list, and 0 ends it.
+#[derive(Clone, Copy)]
+struct Expr {
+    val: Val,
+    ty: u16,
+    can_set: bool,
+    fresh: bool, // in memory that nothing else uses
+    yes: u16,
+    no: u16,
+}
+
+// A point in the source and in the code, to go back to.
+#[derive(Clone, Copy)]
+struct Mark {
+    tok: Tok,
+    num: u16,
+    at: u16,
+    next: u16,
+    pc: u16,
+    top: u16,
+    frame: u16,
+    data: u16,
+    strings: u16,
+    fixes: u16,
+}
+
+// Which variants or fields have been seen: a bit for each. `all` is for a pattern that takes
+// anything.
+#[derive(Clone, Copy)]
+struct Seen {
+    bits: [u16; 8],
+    count: u16,
+    all: bool,
+}
+
+fn no_seen() -> Seen {
+    Seen { bits: [0; 8], count: 0, all: false }
+}
+
+impl Seen {
+    fn add(&mut self, n: u16) -> bool {
+        let bit = 1 << (n & 15);
+        let i = (n >> 4) as usize;
+        if self.bits[i] & bit != 0 {
+            return false;
+        }
+        self.bits[i] |= bit;
+        self.count += 1;
+        true
+    }
+}
+
+fn plain(val: Val, ty: u16) -> Expr {
+    Expr { val, ty, can_set: false, fresh: false, yes: 0, no: 0 }
+}
+
+// What a match is about. `r` has its value, or its first word if it doesn't fit a register.
+struct Subject {
+    e: Expr,
+    r: u16,
+    by_ref: bool,
+}
+
+struct Compiler {
+    // the source: the token being looked at, where it starts, and where the next one might
+    tok: Tok,
+    num: u16, // a number's value, or a name's number
+    at: u16,
+    next: u16,
+    end: u16,
+
+    // the code
+    pc: u16,
+    origin: u16,  // where it will be when it runs
+    top: u16,     // the last register in use for values
+    vars: u16,    // the lowest register in use for variables
+    landed: u16,  // the last place a jump was pointed at
+    renamed: u16, // the place after an instruction whose result can still go elsewhere
+
+    // the fn being written
+    frame: u16, // words of the stack in use, and the most there were
+    frame_most: u16,
+    vars_most: u16,
+    writes: u16,     // how often something was written to memory or a fn was called
+    var_writes: u16, // and to a variable in a register
+    locals: u16,
+    returns: u16, // jumps to its end
+    result: u16,
+    result_at: Val, // the address for a result that doesn't fit a register
+    in_main: bool,
+    calls: bool,
+    f: u16,
+    data: u16, // words of memory for main in use, and the most there were
+    data_most: u16,
+    strings: u16,
+    const_strings: u16,
+    fixes: u16,
+    this: u16,       // the type that Self is
+    no_struct: bool, // in `if a {`, the { is not the start of a struct
+
+    // the loop being written
+    in_loop: bool,
+    broke: bool,
+    breaks: u16,
+    continues: u16,
+
+    noted: bool, // it is the second time over the source
+    file: u16,
+    files: u16,
+    main: u16,
+    names: u16,
+    letters: u16,
+    types: u16,
+    members: u16,
+    payloads: u16,
+    fns: u16,
+    params: u16,
+    taken: u16,
+    derives: u16, // 1 for Copy, 2 for PartialEq
+
+    name_at: [u16; NAMES],
+    name_len: [u16; NAMES],
+    name_next: [u16; NAMES],
+    letter: [u16; LETTERS],
+    buckets: [u16; BUCKETS],
+    global: [Global; NAMES],
+    global_val: [u16; NAMES], // a const's value, or the number of the fn or type
+    global_ty: [u16; NAMES],
+    name_member: [u16; NAMES], // the last member of any type with this name
+
+    shape: [Shape; TYPES],
+    inner: [u16; TYPES],
+    count: [u16; TYPES],
+    size: [u16; TYPES],
+    one: [bool; TYPES],      // fits in a register
+    can_copy: [bool; TYPES],
+    can_compare: [bool; TYPES],
+    has_ref: [bool; TYPES],  // there is a reference in it
+
+    member: [Member; MEMBERS],
+    member_of: [u16; MEMBERS],
+    member_next: [u16; MEMBERS], // another with the same name
+    member_at: [u16; MEMBERS],
+    member_ty: [u16; MEMBERS],    // a field's type, or the first of a variant's payloads
+    member_count: [u16; MEMBERS], // how many payloads
+    member_order: [u16; MEMBERS],
+    payload_ty: [u16; PAYLOADS],
+
+    fn_first: [u16; FNS], // its parameters in param_ty
+    fn_params: [u16; FNS],
+    fn_result: [u16; FNS],
+    fn_place: [u16; FNS],
+    fn_ready: [bool; FNS], // has its place
+    fn_calls: [u16; FNS],  // calls written before that
+    fn_self: [bool; FNS],  // its first parameter is self
+    fn_name: [u16; FNS],
+    fn_taken: [u16; FNS],  // the names after & in it, in taken_name
+    param_ty: [u16; PARAMS],
+    taken_name: [u16; TAKEN],
+
+    local_name: [u16; LOCALS],
+    local_ty: [u16; LOCALS],
+    local_val: [Val; LOCALS],
+    local_mut: [bool; LOCALS],
+
+    string_at: [u16; STRINGS], // in the source, first the consts and then the fn's own
+    string_file: [u16; STRINGS],
+    string_use: [u16; STRINGS], // the word of code that wants its address
+    fix: [u16; FIXES], // words of code that are a place in main's memory
+}
+
+impl Compiler {
+    fn fail(&self, why: Why) -> ! {
+        self.fail_at(why, self.at)
+    }
+
+    fn fail_at(&self, why: Why, at: u16) -> ! {
+        store(REPORT, why as u16);
+        store(REPORT + 1, at);
+        store(REPORT + 2, self.file);
+        halt()
+    }
+}
+
+fn main() {
+    let mut c = Compiler {
+        tok: Tok::End, num: 0, at: 0, next: 0, end: 0,
+        pc: 0, origin: 0, top: FIRST - 1, vars: VARS + 1, landed: 0, renamed: 0,
+        frame: 0, frame_most: 0, vars_most: VARS + 1, writes: 0, var_writes: 0, locals: 0, returns: 0,
+        result: UNIT, result_at: Val::Unit, in_main: false, calls: false, f: 0, data: 0, data_most: 0,
+        strings: 0, const_strings: 0, fixes: 0, this: UNIT, no_struct: false,
+        in_loop: false, broke: false, breaks: 0, continues: 0,
+        noted: false, file: 0, files: 1, main: FNS as u16, names: 0, letters: 0, types: 0, members: 0, payloads: 0,
+        fns: 0, params: 0, taken: 0, derives: 0,
+        name_at: [0; NAMES], name_len: [0; NAMES], name_next: [0; NAMES], letter: [0; LETTERS],
+        buckets: [0; BUCKETS], global: [Global::Nothing; NAMES], global_val: [0; NAMES],
+        global_ty: [0; NAMES], name_member: [0; NAMES],
+        shape: [Shape::Word; TYPES], inner: [0; TYPES], count: [0; TYPES], size: [0; TYPES],
+        one: [false; TYPES], can_copy: [false; TYPES], can_compare: [false; TYPES], has_ref: [false; TYPES],
+        member: [Member::Field; MEMBERS], member_of: [0; MEMBERS], member_next: [0; MEMBERS],
+        member_at: [0; MEMBERS], member_ty: [0; MEMBERS], member_count: [0; MEMBERS],
+        member_order: [0; MEMBERS], payload_ty: [0; PAYLOADS],
+        fn_first: [0; FNS], fn_params: [0; FNS], fn_result: [0; FNS], fn_place: [0; FNS],
+        fn_ready: [false; FNS], fn_calls: [0; FNS], fn_self: [false; FNS], fn_name: [0; FNS],
+        fn_taken: [0; FNS], param_ty: [0; PARAMS], taken_name: [0; TAKEN],
+        local_name: [0; LOCALS], local_ty: [0; LOCALS], local_val: [Val::Unit; LOCALS],
+        local_mut: [false; LOCALS],
+        string_at: [0; STRINGS], string_file: [0; STRINGS], string_use: [0; STRINGS], fix: [0; FIXES],
+    };
+    c.add_words();
+    c.add_types();
+    c.compile();
+    halt();
+}

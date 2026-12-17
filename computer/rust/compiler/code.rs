@@ -1,0 +1,550 @@
+// Instructions, jumps, registers and places in memory.
+use super::*;
+
+pub fn not_jump(w: u16) -> u16 {
+    if w >= IE {
+        return w ^ NOT;
+    }
+    let regs = w & 0xFF;
+    match w & 0xFF00 {
+        BE => BN | regs,
+        BN => BE | regs,
+        BL => BA | regs,
+        _ => BL | regs,
+    }
+}
+
+// The place n words further on.
+pub fn offset(val: Val, n: u16) -> Val {
+    match val {
+        Val::Local(at) => Val::Local(at + n),
+        Val::Fixed(at) => Val::Fixed(at + n),
+        Val::At(r, at) => Val::At(r, at + n),
+        _ => val,
+    }
+}
+
+impl Compiler {
+    // ---- instructions ----
+
+    pub fn emit(&mut self, w: u16) {
+        if self.pc >= MOST {
+            self.fail(Why::TooLong);
+        }
+        store(OUT + self.pc, w);
+        self.pc += 1;
+    }
+
+    // Like LI: a register in the second digit, then a byte.
+    pub fn emit_a(&mut self, op: u16, a: u16, low: u16) {
+        self.emit(op | a << 8 | low & 0xFF);
+    }
+
+    // Like MV: two registers at the end.
+    pub fn emit_bc(&mut self, op: u16, b: u16, c: u16) {
+        self.emit(op | b << 4 | c);
+    }
+
+    // Like AD: a = b op c. Its result can still be sent to another register.
+    pub fn emit_abc(&mut self, op: u16, a: u16, b: u16, c: u16) {
+        self.emit(op | a << 8 | b << 4 | c);
+        self.renamed = self.pc;
+    }
+
+    pub fn number(&mut self, reg: u16, n: u16) {
+        if n < 256 {
+            self.emit_a(LI, reg, n);
+        } else {
+            self.emit(LW | reg);
+            self.emit(n);
+        }
+    }
+
+    pub fn add_number(&mut self, reg: u16, n: u16) {
+        if n == 0 {
+            return;
+        }
+        if n < 128 || n >= 65408 {
+            self.emit_a(AI, reg, n);
+        } else {
+            self.number(1, n);
+            self.emit_abc(AD, reg, reg, 1);
+        }
+    }
+
+    // Put a value that was worked out in `from`, which isn't needed after this, in another
+    // register. If the last instruction made it, that one can do so directly.
+    pub fn send(&mut self, to: u16, from: u16) {
+        if to == from {
+            return;
+        }
+        if from >= FIRST && from <= LAST && self.renamed == self.pc && self.landed != self.pc {
+            let w = load(OUT + self.pc - 1);
+            if w >> 8 & 15 == from {
+                store(OUT + self.pc - 1, w & 0xF0FF | to << 8);
+                return;
+            }
+        }
+        self.emit_bc(MV, to, from);
+    }
+
+    // ---- jumps ----
+
+    // A place that will be jumped to.
+    pub fn here(&mut self) -> u16 {
+        self.landed = self.pc;
+        self.pc
+    }
+
+    // Write a jump and add it to a list. Gives the new list.
+    pub fn jump(&mut self, w: u16, list: u16) -> u16 {
+        self.emit(w);
+        self.emit(list);
+        self.pc - 1
+    }
+
+    // Point every jump in the list at the next instruction.
+    pub fn land(&mut self, list: u16) {
+        let mut list = list;
+        if list == 0 {
+            return;
+        }
+        // a jump to the next instruction isn't needed
+        if list + 1 == self.pc && self.landed != self.pc && load(OUT + list - 1) == JX {
+            list = load(OUT + list);
+            self.pc -= 2;
+        }
+        self.point(list, self.pc);
+        self.landed = self.pc;
+    }
+
+    pub fn point(&mut self, list: u16, place: u16) {
+        let mut at = list;
+        while at != 0 {
+            let next = load(OUT + at);
+            store(OUT + at, self.origin + place);
+            at = next;
+        }
+    }
+
+    // Join two lists.
+    pub fn join(&mut self, a: u16, b: u16) -> u16 {
+        if a == 0 {
+            return b;
+        }
+        let mut at = a;
+        while load(OUT + at) != 0 {
+            at = load(OUT + at);
+        }
+        store(OUT + at, b);
+        a
+    }
+
+    pub fn jump_back(&mut self, place: u16) {
+        let distance = self.pc + 1 - place;
+        if distance <= 2048 {
+            self.emit(JP | 4096 - distance);
+        } else {
+            self.emit(JX);
+            self.emit(self.origin + place);
+        }
+    }
+
+    // Take back all code from the mark on, and go back to its place in the source.
+    pub fn go_back(&mut self, mark: &Mark) {
+        self.reread(mark);
+        self.pc = mark.pc;
+        self.top = mark.top;
+        self.frame = mark.frame;
+        self.data = mark.data;
+        self.strings = mark.strings;
+        self.fixes = mark.fixes;
+        self.renamed = 0;
+        self.landed = mark.pc;
+        self.returns = self.before(self.returns);
+        self.breaks = self.before(self.breaks);
+        self.continues = self.before(self.continues);
+        for f in 0..self.fns as usize {
+            if !self.fn_ready[f] {
+                self.fn_calls[f] = self.before(self.fn_calls[f]);
+            }
+        }
+    }
+
+    // What is left of a list of jumps without the code from `pc` on.
+    fn before(&self, list: u16) -> u16 {
+        let mut at = list;
+        while at >= self.pc && at != 0 {
+            at = load(OUT + at);
+        }
+        at
+    }
+
+    // ---- registers ----
+
+    pub fn new_reg(&mut self) -> u16 {
+        if self.top >= LAST {
+            self.fail(Why::TooDeep);
+        }
+        self.top += 1;
+        self.top
+    }
+
+    // The register of a place if it is one that can be changed, or a new one.
+    fn reg_of(&mut self, val: Val) -> u16 {
+        if let Val::At(r, _) = val {
+            if r >= FIRST && r <= LAST {
+                return r;
+            }
+        }
+        self.new_reg()
+    }
+
+    // ---- memory ----
+
+    // Read or write the word at a place. May use R1.
+    fn access(&mut self, op: u16, reg: u16, val: Val) {
+        match val {
+            Val::Local(n) => self.access_at(op, reg, SP, n),
+            Val::At(base, n) => self.access_at(op, reg, base, n),
+            Val::Fixed(n) => {
+                self.fixed_address(1, n);
+                self.emit_abc(op, reg, 1, 0);
+            }
+            _ => self.fail(Why::NotPlace),
+        }
+    }
+
+    fn access_at(&mut self, op: u16, reg: u16, base: u16, n: u16) {
+        if n < 16 {
+            self.emit_abc(op, reg, base, n);
+        } else {
+            self.number(1, n);
+            self.emit_abc(AD, 1, 1, base);
+            self.emit_abc(op, reg, 1, 0);
+        }
+        if op == ST {
+            self.renamed = 0;
+        }
+    }
+
+    pub fn fetch(&mut self, reg: u16, val: Val) {
+        match val {
+            Val::Var(r) => self.emit_bc(MV, reg, r),
+            Val::Reg(r) => self.emit_bc(MV, reg, r),
+            _ => self.access(LD, reg, val),
+        }
+    }
+
+    pub fn put(&mut self, reg: u16, val: Val) {
+        if let Val::Var(r) = val {
+            self.var_writes += 1;
+            self.send(r, reg);
+        } else {
+            self.writes += 1;
+            self.access(ST, reg, val);
+            self.renamed = 0;
+        }
+    }
+
+    // Main's memory comes after the code, so its address is filled in at the end.
+    fn fixed_address(&mut self, reg: u16, n: u16) {
+        if self.fixes as usize >= FIXES {
+            self.fail(Why::TooMany);
+        }
+        self.emit(LW | reg);
+        self.fix[self.fixes as usize] = self.pc;
+        self.fixes += 1;
+        self.emit(n);
+    }
+
+    // The address of a place, in this register.
+    pub fn address_in(&mut self, reg: u16, val: Val) {
+        let mut base = SP;
+        let mut n = 0;
+        match val {
+            Val::Local(at) => n = at,
+            Val::At(r, at) => {
+                base = r;
+                n = at;
+            }
+            Val::Fixed(at) => {
+                self.fixed_address(reg, at);
+                return;
+            }
+            _ => self.fail(Why::NotPlace),
+        }
+        if n < 128 || reg == base {
+            if reg != base {
+                self.emit_bc(MV, reg, base);
+            }
+            self.add_number(reg, n);
+        } else {
+            self.number(reg, n);
+            self.emit_abc(AD, reg, reg, base);
+        }
+    }
+
+    pub fn address(&mut self, val: Val) -> u16 {
+        let r = self.reg_of(val);
+        self.address_in(r, val);
+        r
+    }
+
+    // The same place, so that the first 16 words from it can be reached.
+    fn near(&mut self, reg: u16, val: Val, size: u16) -> Val {
+        let far = match val {
+            Val::Local(n) => n + size > 16,
+            Val::At(_, n) => n + size > 16,
+            _ => true,
+        };
+        if far {
+            self.address_in(reg, val);
+            return Val::At(reg, 0);
+        }
+        val
+    }
+
+    // Copy words. Uses R1 to R3.
+    pub fn copy_words(&mut self, to: Val, from: Val, size: u16) {
+        self.writes += 1;
+        if size <= 16 {
+            let from = self.near(2, from, size);
+            let to = self.near(3, to, size);
+            for i in 0..size {
+                self.access(LD, 1, offset(from, i));
+                self.access(ST, 1, offset(to, i));
+            }
+        } else {
+            self.address_in(1, from);
+            self.address_in(2, to);
+            self.number(3, size);
+            self.emit(CP);
+        }
+    }
+
+    // ---- places for variables ----
+
+    // Main runs only once, so its big things have a fixed place. The rest is on the stack.
+    pub fn new_place(&mut self, ty: u16) -> Val {
+        let size = self.size[ty as usize];
+        if self.in_main && size > 8 {
+            if size > 0xD000 - self.data {
+                self.fail(Why::TooMuchData);
+            }
+            self.data += size;
+            if self.data > self.data_most {
+                self.data_most = self.data;
+            }
+            return Val::Fixed(self.data - size);
+        }
+        self.new_local(size)
+    }
+
+    pub fn new_local(&mut self, size: u16) -> Val {
+        // the frame is made and dropped with AI, which can add up to 127
+        if size > 127 - self.frame {
+            self.fail(Why::TooManyVariables);
+        }
+        self.frame += size;
+        if self.frame > self.frame_most {
+            self.frame_most = self.frame;
+        }
+        Val::Local(self.frame - size)
+    }
+
+    // Where to keep a variable: in a register if there is one, and it fits, and nothing in this
+    // fn takes its address.
+    pub fn new_home(&mut self, name: u16, ty: u16) -> Val {
+        if !self.one[ty as usize] {
+            return self.new_place(ty);
+        }
+        if self.vars == LAST + 1 {
+            return self.new_local(1);
+        }
+        for i in self.fn_taken[self.f as usize]..self.fn_taken[self.f as usize + 1] {
+            if self.taken_name[i as usize] == name {
+                return self.new_local(1);
+            }
+        }
+        self.vars -= 1;
+        if self.vars < self.vars_most {
+            self.vars_most = self.vars;
+        }
+        Val::Var(self.vars)
+    }
+
+    pub fn declare(&mut self, name: u16, ty: u16, val: Val, can_set: bool) {
+        let n = self.locals as usize;
+        if n >= LOCALS {
+            self.fail(Why::TooManyVariables);
+        }
+        self.local_name[n] = name;
+        self.local_ty[n] = ty;
+        self.local_val[n] = val;
+        self.local_mut[n] = can_set;
+        self.locals += 1;
+    }
+
+    // ---- values ----
+
+    // Get a value into a register that is only for it. It is the next one, or the one it is in.
+    pub fn to_reg(&mut self, e: Expr) -> u16 {
+        match e.val {
+            Val::Reg(r) => r,
+            Val::Const(n) => {
+                let r = self.new_reg();
+                self.number(r, n);
+                r
+            }
+            Val::Test(w) => {
+                let r = self.new_reg();
+                self.test_to(r, w, e);
+                r
+            }
+            Val::Unit => self.fail(Why::Mismatch),
+            _ => {
+                let r = self.reg_of(e.val);
+                self.fetch(r, e.val);
+                r
+            }
+        }
+    }
+
+    // A register with the value, to read and not to change.
+    pub fn any_reg(&mut self, e: Expr) -> u16 {
+        match e.val {
+            Val::Var(r) => r,
+            Val::Const(0) => 0,
+            _ => self.to_reg(e),
+        }
+    }
+
+    // A bool from a jump that would be taken if it is true.
+    fn test_to(&mut self, r: u16, w: u16, e: Expr) {
+        if e.yes != 0 || e.no != 0 {
+            let yes = self.jump(w, e.yes);
+            self.land(e.no);
+            self.emit_a(LI, r, 0);
+            let end = self.jump(JX, 0);
+            self.land(yes);
+            self.emit_a(LI, r, 1);
+            self.land(end);
+            return;
+        }
+        let mut b = w >> 4 & 15;
+        let mut c = w & 15;
+        let mut not = w & 0xFF00 == BN || w & 0xFF00 == BA;
+        let mut op = if w & 0xFF00 == BL || w & 0xFF00 == BA { LT } else { EQ };
+        if w >= IE {
+            b = w >> 8 & 15;
+            // R2 may be what is tested
+            c = 1;
+            not = w & NOT != 0;
+            op = EQ;
+            self.number(1, w & 0x7F);
+        }
+        if b != r {
+            self.emit_bc(MV, 3, b);
+            b = 3;
+        }
+        self.emit_bc(op, b, c);
+        if not && b == r {
+            self.emit_a(LI, 1, 1);
+            self.emit_bc(XR, r, 1);
+        } else if not {
+            self.emit_a(LI, r, 1);
+            self.emit_bc(XR, r, b);
+        } else if b != r {
+            self.emit_bc(MV, r, b);
+        }
+    }
+
+    // Write a value to a place, or to the register of a variable.
+    pub fn set(&mut self, place: Val, e: Expr) {
+        let ty = self.real(e.ty);
+        if ty == NEVER || ty == UNIT {
+            self.drop_value(e);
+            return;
+        }
+        if !self.one[ty as usize] {
+            if !e.fresh && !self.can_copy[ty as usize] {
+                self.fail(Why::NotCopy);
+            }
+            self.copy_words(place, e.val, self.size[ty as usize]);
+            return;
+        }
+        let top = self.top;
+        if let Val::Var(r) = place {
+            match e.val {
+                Val::Const(n) => {
+                    self.var_writes += 1;
+                    self.number(r, n);
+                    return;
+                }
+                Val::Var(_) | Val::Local(_) | Val::Fixed(_) | Val::At(_, _) => {
+                    self.var_writes += 1;
+                    self.fetch(r, e.val);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let r = self.any_reg(e);
+        self.put(r, place);
+        self.top = top;
+    }
+
+    // The end of an expression whose value isn't used.
+    pub fn drop_value(&mut self, e: Expr) {
+        self.land(e.yes);
+        self.land(e.no);
+    }
+
+    // Make a bool a jump that isn't written yet.
+    pub fn test(&mut self, e: Expr) -> Expr {
+        self.check_value(e, BOOL);
+        match e.val {
+            Val::Test(_) | Val::Const(_) | Val::Unit => e,
+            _ => {
+                let r = self.any_reg(e);
+                if r >= FIRST && r <= LAST {
+                    self.top = r - 1;
+                }
+                plain(Val::Test(IE | r << 8 | NOT), BOOL)
+            }
+        }
+    }
+
+    // Write the jump for when it is false, and let true run on. Gives the jumps for false.
+    pub fn unless(&mut self, e: Expr) -> u16 {
+        let e = self.test(e);
+        let no = match e.val {
+            Val::Test(w) => self.jump(not_jump(w), e.no),
+            Val::Const(0) => self.jump(JX, e.no),
+            _ => e.no,
+        };
+        self.land(e.yes);
+        no
+    }
+
+    pub fn when(&mut self, e: Expr) -> u16 {
+        let e = self.test(e);
+        let yes = match e.val {
+            Val::Test(w) => self.jump(w, e.yes),
+            Val::Const(1) => self.jump(JX, e.yes),
+            _ => e.yes,
+        };
+        self.land(e.no);
+        yes
+    }
+
+    // Jump to a list if a register is not this number, or if it is.
+    pub fn jump_if(&mut self, reg: u16, n: u16, equal: bool, list: u16) -> u16 {
+        if n < 128 {
+            return self.jump(IE | reg << 8 | n | if equal { 0 } else { NOT }, list);
+        }
+        self.number(1, n);
+        self.jump(if equal { BE } else { BN } | reg << 4 | 1, list)
+    }
+}

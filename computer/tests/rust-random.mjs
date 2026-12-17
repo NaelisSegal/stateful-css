@@ -78,8 +78,8 @@ export function program(seed) {
       case 5: case 6: { const p = place(2); return p ? `${p} ${pick(['+', '-', '*', '&', '|', '^'])}= ${maybe(3) ? lit() : u16(e)};` : ''; }
       case 7: { const p = place(1); return p ? `${p} ${pick(['<<= ', '>>= '])}${rnd(16)};` : ''; }
       case 8: if (d > 0) return `if ${bool(2)} ${block(d - 1, loop)}${maybe(5) ? ` else ${block(d - 1, loop)}` : ''}`;
-      case 9: if (d > 0) { const m = maybe(3); scope.push({ name, ty: 'u16', mut: m }); const b = block(d - 1, true); scope = scope.filter(v => v.name !== name); return `for ${m ? 'mut ' : ''}${name} in ${maybe(5) ? rnd(3) : '(' + u16(1) + ' & 3)'}..${3 + rnd(4)} ${b}`; }
-      case 10: if (d > 0) return `{ let mut ${name} = 0; while ${name} < ${1 + rnd(6)} && ${bool(1)} { ${name} += 1; ${block(d - 1, true).slice(1)} }`;
+      case 9: if (d > 0) { const m = maybe(3); scope.push({ name, ty: 'u16', mut: m }); const b = block(d - 1, true); scope = scope.filter(v => v.name !== name); return `for ${m ? 'mut ' : ''}${name} in ${maybe(5) ? rnd(3) + 'u16' : '(' + u16(1) + ' & 3)'}..${3 + rnd(4)} ${b}`; }
+      case 10: if (d > 0) return `{ let mut ${name} = 0u16; while ${name} < ${1 + rnd(6)} && ${bool(1)} { ${name} += 1; ${block(d - 1, true).slice(1)} }`;
       case 11: if (loop && maybe(4)) return `if ${bool(1)} { ${pick(['break', 'continue'])}; }`; if (result && maybe(2)) return `if ${bool(1)} { return ${result === 'u16' ? u16(1) : bool(1)}; }`;
       default: return `store(${0xd000 + rnd(64)}${maybe(3) ? ` + (${u16(1)} & 63)` : ''}, ${u16(e)});`;
     }

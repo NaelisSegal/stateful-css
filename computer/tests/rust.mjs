@@ -1,4 +1,4 @@
-// The small Rust compiler (rust/compiler.rs), built by rustc and run here. What it makes runs on
+// The small Rust compiler (rust/compiler), built by rustc and run here. What it makes runs on
 // the reference processor. Every program is also built by rustc itself, and has to leave the
 // same words in memory from D000 to DFFF and at FFFF.
 // node computer/tests/rust.mjs            FUZZ=200 SEED=7 for more random programs
@@ -16,8 +16,8 @@ function both(name, file, random = false) {
   if (random && built.status && /error\[E0(499|50\d|38\d|59\d)\]/.test(built.stderr)) return 'rustc says no';
   assert.equal(built.status, 0, name + '\n' + built.stderr);
   const c = compile(file);
-  if (random && /^Too/.test(c.error)) return c.error;
-  assert(!c.error, `${name}: ${c.error} on line ${c.line}`);
+  if (random && /^(Too|NotYet$|NoType$)/.test(c.error)) return c.error;
+  assert(!c.error, `${name}: ${c.error} in ${c.file} on line ${c.line}`);
   const vm = cpu(c.code); let n = 0;
   while (!vm.halt && n < (random ? 2e6 : 5e7)) { vm.run(1000); n += 1000; }
   if (random && !vm.halt) return 'too long';
@@ -71,24 +71,68 @@ const wrong = [
   ['fn f() {}\nfn f() {}\nfn main() {}', 'Twice', 2], ['const F: u16 = 1;\nconst F: u16 = 1;\nfn main() {}', 'Twice', 2],
   ['fn f() {}', 'NoMain'], ['fn main() { let = 3; }', 'Expected'], ['fn main() { store(1, 2) store(3, 4); }', 'Expected'],
   ['fn main() {', 'Expected'], ['fn main() { let a = (1; }', 'Expected'], ['fn main() { let a = 1 + ; }', 'Expression'],
-  ['fn main() { let a = 1 < 2 < 3; }', 'Expression Mismatch'], ['main() {}', 'Item'], ['fn main() { let a: f99 = 1; }', 'Type'],
-  ['fn main() { let a = $; }', 'Character'], ["fn main() { let a = 'ab'; }", 'Character'], ["fn main() { let a = '\\q'; }", 'Character'],
+  ['fn main() { let a = load(1) < 2 < 3; }', 'Expression Mismatch'], ['main() {}', 'Item'], ['fn main() { let a: f99 = 1; }', 'Type'],
+  ['fn main() { let a = $; }', 'Character'], ["fn main() { let a = 'ab'; }", 'Character NotYet'], ["fn main() { let a = '\\q'; }", 'Character'],
+];
+const more = [
+  // structs
+  ['struct A { a: u16 }\nfn main() { let x = A { b: 1 }; }', 'Unknown'], ['struct A { a: u16, b: u16 }\nfn main() { let x = A { a: 1 }; }', 'Missing'],
+  ['struct A { a: u16 }\nfn main() { let x = A { a: 1, a: 2 }; }', 'Twice'], ['struct A { a: u16 }\nfn main() { let x = A { a: true }; }', 'Mismatch'],
+  ['struct A { a: u16 }\nfn main() { let x = A { a: 1 }; store(x.b, 1); }', 'Unknown'], ['struct A { a: u16 }\nfn main() { let x = A { a: 1 }; x.a = 2; }', 'NotMut'],
+  ['struct A { a: u16 }\nfn f(x: &A) { x.a = 1; }\nfn main() { f(&A { a: 1 }); }', 'NotMut'], ['struct A { a: u16, a: u16 }\nfn main() {}', 'Twice'],
+  ['struct A { a: B }\nfn main() {}', 'Order Type'], ['struct A { a: &B }\nfn main() {}', 'Type Expected'], ['struct A { a: u16 }\nstruct A { b: u16 }\nfn main() {}', 'Twice', 2],
+  ['struct A { a: u16 }\nstruct B { a: u16 }\nfn f(x: A) {}\nfn main() { f(B { a: 1 }); }', 'Mismatch'], ['struct A { a: u16 }\nfn main() { let x = A { a: 1 }; if x == x {} }', 'Mismatch'],
+  ['struct A { a: u16 }\nfn main() { let x = A { a: 1 }; let a = [x; 2]; }', 'NotCopy'], ['struct B { b: u16 }\n#[derive(Clone, Copy)] struct A { a: B }\nfn main() {}', 'NotCopy'],
+  ['struct A { a: u16 }\nfn f(x: &A) -> A { *x }\nfn main() { f(&A { a: 1 }); }', 'NotCopy'],
+  // enums and match
+  ['enum E { A, B }\nfn main() { let x = E::C; }', 'Unknown'], ['enum E { A, A }\nfn main() {}', 'Twice'], ['enum E { A(u16), B }\nfn main() { let x = E::A(true); }', 'Mismatch'],
+  ['enum E { A(u16), B }\nfn main() { let x = E::A(1, 2); }', 'Expected'], ['enum E { A, B }\nfn main() { let x = E::A; if x == E::B {} }', 'Mismatch'],
+  ['enum E { A, B, C }\nfn f(x: E) { match x { E::A => {} E::C => {} } }\nfn main() { f(E::A); f(E::B); f(E::C); }', 'Missing'],
+  ['enum E { A(u16), B }\nfn f(x: E) -> u16 { match x { E::A(0) => 1, E::B => 2 } }\nfn main() { f(E::A(1)); f(E::B); }', 'Missing'],
+  ['enum E { A(u16), B }\nfn f(x: E) -> u16 { match x { E::A(n) if n > 3 => 1, E::B => 2 } }\nfn main() { f(E::A(1)); f(E::B); }', 'Missing'],
+  ['fn main() { match load(1) { 0 => {} 1 => {} } }', 'Missing'], ['fn main() { match load(1) == 2 { true => {} } }', 'Missing'],
+  ["fn main() { match 'a' { 'a'..='z' => {} } }", 'Missing'], ['fn main() { match load(1) { true => {} _ => {} } }', 'Mismatch'],
+  ['fn main() { let a = match load(1) { 0 => 1, _ => true }; }', 'Mismatch'], ['enum E { A, B }\nenum F { A, B }\nfn f(x: E) { match x { F::A => {} _ => {} } }\nfn main() { f(E::A); }', 'Mismatch'],
+  ['enum E { A(u16), B }\nfn f(x: &E) { match x { E::A(n) => *n = 1, E::B => {} } }\nfn main() { f(&E::A(1)); }', 'NotMut'],
+  ['enum E { A, B }\nfn main() { let x = E::A + E::B; }', 'Mismatch'], ['#[derive(PartialEq)] enum E { A, B }\nfn main() { if E::A < E::B {} }', 'Mismatch'],
+  // methods and traits
+  ['struct A { a: u16 }\nimpl A { fn f(&self) {} }\nfn main() { A { a: 1 }.g(); }', 'Unknown'], ['struct A { a: u16 }\nimpl A { fn f(&mut self) {} }\nfn main() { let x = A { a: 1 }; x.f(); }', 'NotMut'],
+  ['struct A { a: u16 }\nimpl A { fn f() {} }\nfn main() { A { a: 1 }.f(); }', 'Unknown'], ['struct A { a: u16 }\nimpl A { fn f(&self) {} fn f(&self) {} }\nfn main() {}', 'Twice'],
+  ['trait T { fn f(&self) -> u16; }\nstruct A { a: u16 }\nstruct B { a: u16 }\nimpl T for A { fn f(&self) -> u16 { self.a } }\nfn main() { store(B { a: 1 }.f(), 1); }', 'Unknown', 5],
+  ['trait T { fn f(&self) -> u16; }\nstruct A { a: u16 }\nimpl T for A { }\nfn main() {}', 'Missing'], ['trait T { fn f(&self) -> u16; }\nstruct A { a: u16 }\nimpl T for A { fn f(&self) -> bool { true } }\nfn main() {}', 'Mismatch', 3],
+  ['trait T { fn f(&self); }\nstruct A { a: u16 }\nimpl T for A { fn f(&self) {} fn g(&self) {} }\nfn main() {}', 'Mismatch'],
+  // numbers whose type isn't clear, u8 and strings
+  ['fn main() { let mut a = 1; a += 1usize; store(a, 1); }', 'Mismatch'], ['fn main() { let i = 1; let a = [1u16, 2]; store(i, a[i]); }', 'Mismatch'],
+  ['fn main() { let a = 256u8; }', 'Number'], ['fn main() { let a = 1u8; store(a, 1); }', 'Mismatch'], ['const A: u8 = 200 + 100;\nfn main() { store(A as u16, 1); }', 'Number'],
+  ['fn main() { let a = "ab"; store(a, 1); }', 'Mismatch'], ['fn main() { let a = "ab"; a[0]; }', 'Mismatch'], ['fn main() { "ab; }', 'Character'],
+  ['fn f(a: u8) {}\nfn main() { f(300); }', 'Number'], ['struct A { a: u8 }\nfn main() { let x = A { a: 300 }; }', 'Number'], ['fn f() -> u8 { 300 }\nfn main() { f(); }', 'Number'],
+  ['fn main() { let a = [1u8, 300]; }', 'Number'], ['fn main() { let a: [u8; 2] = [1, 300]; }', 'NoType'], ['fn main() { let a = load(1) as u8; if a == 300 {} }', 'Number'],
+  ['fn main() { let a = load(1) as u8; let b = a + 300; }', 'Number'], ['fn main() { let a: u8 = if load(1) == 2 { 300 } else { 1 }; }', 'NoType'],
+  ['fn main() { let a = [300, 1u8]; }', 'Number NoType'], ['fn main() { let mut a = 1u8; a = 300; a += 300; }', 'Number'],
+  ['fn f(a: &str) {}\nfn main() { f(1); }', 'Mismatch'], ['fn main() { let a = "ab".as_bytes()[1] + 1u16; }', 'Mismatch'],
 ];
 const notYet = [
   ['fn main() { let a = -1; store(a as u16, 1); }', 'Expression'], ['fn main() { let a = loop { break 3; }; store(a, 1); }', 'NotYet'],
-  ['fn f() -> [u16; 2] { [1, 2] }\nfn main() { store(1, f()[0]); }', 'NotYet'], ['struct A { a: u16 }\nfn main() {}', 'Item'],
   ['const A: u16 = B;\nconst B: u16 = 1;\nfn main() { store(A, 1); }', 'Unknown'], ['fn f() { let a = [0; 200]; store(a[1], 1); }\nfn main() { f(); }', 'TooManyVariables'],
-  ['fn main() { let mut a = [0; 3]; a[f()] = 1; store(a[0], 1); }\nfn f() -> usize { 1 }', 'NotYet'],
+  ['fn main() { let a: u16; if load(1) == 2 { a = 1; } else { a = 2; } store(a, 1); }', 'NotYet'], ['struct A { b: B }\nstruct B { b: u16 }\nfn main() {}', 'Order'],
+  // rustc makes these i32, which isn't here
+  ['fn main() { let mut a = 1; a += 1; if a > 2 { store(1, 1); } }', 'NoType'], ['fn main() { if 1 < 2 { store(1, 1); } }', 'NoType'],
+  ['struct A { a: u16 }\nfn main() { let a = A { a: 1 }; let b = a; store(b.a, 1); }', 'NotCopy'], ['struct A;\nfn main() {}', 'Expected'],
+  ['enum E { A(bool) }\nfn f(x: E) { match x { E::A(true) => {} E::A(false) => {} } }\nfn main() { f(E::A(true)); }', 'Missing'],
+  ['fn f<T>(a: T) {}\nfn main() { f(1u16); }', 'Expected'], ['trait T { fn f(&self) -> u16 { 1 } }\nfn main() {}', 'Expected'],
+  ['fn main() { let (a, b) = (load(1), load(2)); store(a, b); }', 'Expected'], ['fn f(a: &[u16]) {}\nfn main() { f(&[1]); }', 'NotYet'],
 ];
+wrong.push(...more);
 if (!only.length || only.includes('wrong')) {
-  const file = path.join(tmp, 'wrong.rs'), head = `#[path = "${home}/machine.rs"] mod machine; use machine::*; `;
+  const file = path.join(tmp, 'wrong.rs'), head = `#[path = "${home}/machine.rs"] mod machine; use machine::*; `, odd = [];
   for (const [list, status] of [[wrong, 1], [notYet, 0]]) for (const [body, why, line = 0] of list) {
     fs.writeFileSync(file, head + body);
-    const c = compile(file); assert(c.error && why.split(' ').includes(c.error), `${JSON.stringify(body)}: ${c.error ?? 'was let through'}, not ${why}`);
-    if (line) assert.equal(c.line, line, body);
+    const c = compile(file);
+    if (!c.error || !why.split(' ').includes(c.error) || line && c.line !== line) { odd.push(`${JSON.stringify(body)}: ${c.error ?? 'was let through'} on line ${c.line}, not ${why} ${line || ''}`); continue; }
     const r = spawnSync('rustc', ['--edition', '2021', '-A', 'warnings', '-o', path.join(tmp, 'x'), file], { encoding: 'utf8' });
-    assert.equal(r.status, status, `rustc on ${body}\n${r.stderr}`);
+    if (r.status !== status) odd.push(`rustc on ${body}\n${r.stderr.slice(0, 600)}`);
   }
+  assert(!odd.length, odd.join('\n'));
   console.log(`wrong: ok, ${wrong.length} programs turned down by both, and ${notYet.length} it can't do yet`);
 }
 

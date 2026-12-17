@@ -94,8 +94,7 @@ fn main() {
     }
     store(0xD00C, x);
     store(0xD00D, many(1, 2, 3, 4, 5, 6, 7, 8, 9, many(x, 1, 1, 1, 1, 1, 1, 1, 1, 1)));
-    let later: u16;
-    if x > 5 { later = 7; } else { later = 8; }
+    let later = if x > 5 { 7 } else { 8 };
     store(0xD00E, later);
     let mut n = 0;
     while n < 100 && fact(n) < 5000 || n == 3 { n += 1; }

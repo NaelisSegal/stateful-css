@@ -1,30 +1,43 @@
 // What a program can ask of the computer, for when it is built by rustc and runs on a Mac or PC.
 // On the computer itself each of these is one instruction, and the compiler knows them by name.
 //
-//   MACHINE_TEXT   the file that text() reads
+//   MACHINE_TEXT   the files that text() reads, with : between them
 //   MACHINE_OUT    where halt() writes all of memory, two bytes to a word
 #![allow(dead_code)]
 use std::cell::RefCell;
 
 struct Machine {
     memory: Vec<u16>,
-    text: Vec<u8>,
+    files: Vec<Vec<u8>>,
+    file: usize,
 }
 
 thread_local! {
     static MACHINE: RefCell<Machine> = RefCell::new(Machine {
         memory: vec![0; 65536],
-        text: std::env::var("MACHINE_TEXT").map(|f| std::fs::read(f).unwrap()).unwrap_or_default(),
+        files: std::env::var("MACHINE_TEXT").map(|f| f.split(':').map(|f| std::fs::read(f).unwrap()).collect()).unwrap_or_default(),
+        file: 0,
     });
 }
 
 /// The byte of the text at this place, or 0 past the end.
 pub fn text(at: u16) -> u16 {
-    MACHINE.with(|m| m.borrow().text.get(at as usize).copied().unwrap_or(0) as u16)
+    MACHINE.with(|m| {
+        let m = m.borrow();
+        m.files.get(m.file).and_then(|f| f.get(at as usize)).copied().unwrap_or(0) as u16
+    })
 }
 
 pub fn text_len() -> u16 {
-    MACHINE.with(|m| u16::try_from(m.borrow().text.len()).expect("the text is too long"))
+    MACHINE.with(|m| {
+        let m = m.borrow();
+        u16::try_from(m.files.get(m.file).map_or(0, |f| f.len())).expect("the text is too long")
+    })
+}
+
+/// Choose the file that text() and text_len() are about.
+pub fn text_file(n: u16) {
+    MACHINE.with(|m| m.borrow_mut().file = n as usize);
 }
 
 pub fn load(at: u16) -> u16 {
@@ -37,6 +50,11 @@ pub fn store(at: u16, word: u16) {
         println!("{}", word);
     }
     MACHINE.with(|m| m.borrow_mut().memory[at as usize] = word);
+}
+
+/// Copy words of memory. The two places can overlap.
+pub fn copy(from: u16, to: u16, count: u16) {
+    MACHINE.with(|m| m.borrow_mut().memory.copy_within(from as usize..from as usize + count as usize, to as usize));
 }
 
 /// A program here has to end with this one, or memory isn't written out.
