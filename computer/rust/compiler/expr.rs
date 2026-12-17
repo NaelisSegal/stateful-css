@@ -595,6 +595,7 @@ impl Compiler {
         let size = self.size[inner as usize];
         let mut to = plain(from, inner);
         to.can_set = e.can_set && !bytes;
+        to.owner = e.owner;
         if let Val::Const(n) = i.val {
             if !bytes {
                 if n >= count {
@@ -754,6 +755,9 @@ impl Compiler {
             let ty = self.real(self.local_ty[i]);
             let mut e = plain(self.local_val[i], ty);
             e.can_set = self.local_mut[i];
+            if !e.can_set {
+                e.owner = Owner::Steady;
+            }
             return e;
         }
         if name == N_SELF_TYPE {
@@ -798,7 +802,7 @@ impl Compiler {
     }
 
     fn temporary(&self, place: Val, ty: u16) -> Expr {
-        Expr { val: place, ty, can_set: true, fresh: true, yes: 0, no: 0 }
+        Expr { val: place, ty, can_set: true, owner: Owner::Fresh, yes: 0, no: 0 }
     }
 
     // Read an expression and put its value in a place.
@@ -995,7 +999,7 @@ impl Compiler {
             let e = self.inside();
             self.check_value(e, self.param_ty[(self.fn_first[i] + n) as usize]);
             let more = self.take(Tok::Comma);
-            let r = self.argument(e, more && self.tok != Tok::RParen);
+            let r = self.argument(e);
             if many {
                 self.put(r, offset(slots, n));
                 self.top = FIRST - 1;
@@ -1032,8 +1036,13 @@ impl Compiler {
         self.calls = true;
         self.writes += 1;
         if self.fn_ready[i] {
-            self.emit(CX);
-            self.emit(self.origin + self.fn_place[i]);
+            let distance = self.pc + 1 - self.fn_place[i];
+            if distance <= 2048 {
+                self.emit(CL | 4096 - distance);
+            } else {
+                self.emit(CX);
+                self.emit(self.origin + self.fn_place[i]);
+            }
         } else {
             self.fn_calls[i] = self.jump(CX, self.fn_calls[i]);
         }
@@ -1075,7 +1084,7 @@ impl Compiler {
     // The first argument, whose value may be in a register further up.
     fn first_argument(&mut self, e: Expr) {
         if !self.one[self.real(e.ty) as usize] {
-            let place = self.owned(e, true);
+            let place = self.owned(e);
             self.new_reg();
             self.address_in(FIRST, place);
             return;
@@ -1094,24 +1103,30 @@ impl Compiler {
         }
     }
 
-    // A value that is passed by its address. The fn makes its own copy first thing, so it only
-    // has to stay the same until then.
-    fn owned(&mut self, e: Expr, more: bool) -> Val {
-        if e.fresh {
+    // A value that is passed by its address. It has to stay the same while the fn runs, as the fn
+    // uses it where it is.
+    fn owned(&mut self, e: Expr) -> Val {
+        if e.owner == Owner::Fresh {
             return e.val;
         }
         if !self.can_copy[e.ty as usize] {
             self.fail(Why::NotCopy);
         }
-        if !more || !e.can_set {
+        if e.owner == Owner::Steady {
             return e.val;
         }
         let place = self.new_place(e.ty);
         self.copy_words(place, e.val, self.size[e.ty as usize]);
+        // the register with its old address is free again
+        if let Val::At(r, _) = e.val {
+            if r >= FIRST && r <= LAST {
+                self.top = r - 1;
+            }
+        }
         place
     }
 
-    fn argument(&mut self, e: Expr, more: bool) -> u16 {
+    fn argument(&mut self, e: Expr) -> u16 {
         let ty = self.real(e.ty);
         if ty == UNIT {
             self.fail(Why::NotYet);
@@ -1123,7 +1138,7 @@ impl Compiler {
             }
             return self.to_reg(e);
         }
-        let place = self.owned(e, more);
+        let place = self.owned(e);
         self.address(place)
     }
 
@@ -1161,7 +1176,7 @@ impl Compiler {
             to = self.new_reg();
             self.fetch(to, place);
         }
-        if !e.fresh && !self.can_copy[ty as usize] {
+        if e.owner != Owner::Fresh && !self.can_copy[ty as usize] {
             self.fail(Why::NotCopy);
         }
         self.copy_words(Val::At(to, 0), e.val, self.size[ty as usize]);

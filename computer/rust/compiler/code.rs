@@ -164,6 +164,9 @@ impl Compiler {
         self.returns = self.before(self.returns);
         self.breaks = self.before(self.breaks);
         self.continues = self.before(self.continues);
+        for n in 0..17 {
+            self.copies[n] = self.before(self.copies[n]);
+        }
         for f in 0..self.fns as usize {
             if !self.fn_ready[f] {
                 self.fn_calls[f] = self.before(self.fn_calls[f]);
@@ -308,7 +311,12 @@ impl Compiler {
     // Copy words. Uses R1 to R3.
     pub fn copy_words(&mut self, to: Val, from: Val, size: u16) {
         self.writes += 1;
-        if size <= 16 {
+        if size > 3 && size <= 16 {
+            self.address_in(2, from);
+            self.address_in(3, to);
+            self.copies[size as usize] = self.jump(CX, self.copies[size as usize]);
+            self.calls = true;
+        } else if size <= 3 {
             let from = self.near(2, from, size);
             let to = self.near(3, to, size);
             for i in 0..size {
@@ -316,11 +324,36 @@ impl Compiler {
                 self.access(ST, 1, offset(to, i));
             }
         } else {
-            self.address_in(1, from);
-            self.address_in(2, to);
-            self.number(3, size);
-            self.emit(CP);
+            self.move_words(to, from, size);
         }
+    }
+
+    // Copy words to a place that may overlap the first one.
+    pub fn move_words(&mut self, to: Val, from: Val, size: u16) {
+        self.address_in(1, from);
+        self.address_in(2, to);
+        self.number(3, size);
+        self.emit(CP);
+        self.writes += 1;
+    }
+
+    // Copying up to 16 words from R2 to R3, with a place to come in for each number of them. CP
+    // would take up a whole step of the computer.
+    pub fn write_copier(&mut self) {
+        let mut most = 16;
+        while most > 3 && self.copies[most] == 0 {
+            most -= 1;
+        }
+        if most == 3 {
+            return;
+        }
+        while most > 0 {
+            self.point(self.copies[most], self.pc);
+            most -= 1;
+            self.emit_abc(LD, 1, 2, most as u16);
+            self.emit_abc(ST, 1, 3, most as u16);
+        }
+        self.emit(RT);
     }
 
     // ---- places for variables ----
@@ -468,7 +501,7 @@ impl Compiler {
             return;
         }
         if !self.one[ty as usize] {
-            if !e.fresh && !self.can_copy[ty as usize] {
+            if e.owner != Owner::Fresh && !self.can_copy[ty as usize] {
                 self.fail(Why::NotCopy);
             }
             self.copy_words(place, e.val, self.size[ty as usize]);

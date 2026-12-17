@@ -36,6 +36,7 @@ impl Compiler {
             self.open_file(file);
             f = self.write_items(f);
         }
+        self.write_copier();
         store(OUT + 1, self.origin + self.fn_place[self.main as usize]);
         for i in 0..self.fixes {
             let at = OUT + self.fix[i as usize];
@@ -482,11 +483,23 @@ impl Compiler {
             let ty = self.param_ty[(self.fn_first[i] + n) as usize];
             let from = FIRST + n;
             let mut place = Val::Unit;
+            let mut pointer = Val::Unit;
             if self.one[ty as usize] {
                 // the last arguments came in the registers that are for variables
                 place = if all > ARGS { self.new_local(1) } else { self.new_home(name, ty) };
                 self.put_argument(from, place);
             } else {
+                // it can stay where it is, if there is a register for its address
+                if !can_set && all <= ARGS {
+                    pointer = self.new_home(0, U16);
+                    self.put_argument(from, pointer);
+                }
+                if let Val::Var(r) = pointer {
+                    self.declare(name, ty, Val::At(r, 0), false);
+                    n += 1;
+                    self.take(Tok::Comma);
+                    continue;
+                }
                 place = self.new_place(ty);
                 self.copy_words(place, Val::At(from, 0), self.size[ty as usize]);
             }

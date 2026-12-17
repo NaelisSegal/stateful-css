@@ -60,13 +60,16 @@ impl Compiler {
         self.frame = before.frame;
         self.data = before.data;
         let mut value = plain(self.new_place(ty), ty);
-        if !e.fresh || !same_place(e.val, value.val) {
+        if e.owner != Owner::Fresh || !same_place(e.val, value.val) {
             if self.has_ref[ty as usize] {
                 self.fail(Why::NotYet);
             }
-            self.set(value.val, e);
+            if e.owner != Owner::Fresh && !self.can_copy[ty as usize] {
+                self.fail(Why::NotCopy);
+            }
+            self.move_words(value.val, e.val, self.size[ty as usize]);
         }
-        value.fresh = true;
+        value.owner = Owner::Fresh;
         value.can_set = true;
         value
     }
@@ -84,7 +87,7 @@ impl Compiler {
         self.frame = before.frame;
         self.data = before.data;
         let mut value = plain(self.new_place(ty), ty);
-        value.fresh = true;
+        value.owner = Owner::Fresh;
         value.can_set = true;
         value
     }
@@ -166,7 +169,7 @@ impl Compiler {
         }
         if !self.one[ty as usize] {
             let mut place = e.val;
-            if !e.fresh {
+            if e.owner != Owner::Fresh {
                 place = self.new_place(ty);
                 self.set(place, e);
             }
@@ -226,7 +229,7 @@ impl Compiler {
         if op == Tok::End {
             return place;
         }
-        if !place.can_set || place.fresh {
+        if !place.can_set || place.owner == Owner::Fresh {
             self.fail(Why::NotMut);
         }
         self.advance();
@@ -241,7 +244,7 @@ impl Compiler {
             e = self.expr();
             if self.one[e.ty as usize] {
                 e = self.hold(e);
-            } else if e.ty != NEVER && !e.fresh {
+            } else if e.ty != NEVER && e.owner != Owner::Fresh {
                 self.fail(Why::NotYet);
             }
             top = self.top;
@@ -567,7 +570,7 @@ impl Compiler {
                 let mut e = s.e;
                 e.val = offset(s.e.val, at);
                 e.ty = part;
-                e.fresh = false;
+                e.owner = Owner::Shared;
                 if self.is_any() {
                     self.advance();
                 } else if self.tok == Tok::Name && self.global[self.num as usize] == Global::Nothing && self.num > N_STATIC || self.tok == Tok::Mut {
@@ -618,7 +621,7 @@ impl Compiler {
         }
         let ty = self.real(e.ty);
         let home = self.new_home(name, ty);
-        e.fresh = false;
+        e.owner = Owner::Shared;
         if let Val::Var(v) = home {
             // the register is still wanted if this doesn't match after all
             if let Val::Reg(r) = e.val {

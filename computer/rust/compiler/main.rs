@@ -90,6 +90,7 @@ const MU: u16 = 0x8000;
 const DV: u16 = 0x9000;
 const MD: u16 = 0xA000;
 const JP: u16 = 0xD000;
+const CL: u16 = 0xE000;
 const IE: u16 = 0xF000;
 const NOT: u16 = 0x0080; // in IE: jump if it is not equal
 
@@ -193,6 +194,14 @@ enum Val {
     Test(u16),    // a bool not worked out yet: true if this jump would be taken
 }
 
+// Whose memory a value is in. It matters when the value is used where it is, without a copy.
+#[derive(Clone, Copy, PartialEq)]
+enum Owner {
+    Shared, // something else may change it
+    Steady, // a variable that never changes
+    Fresh,  // nothing else uses it
+}
+
 // What reading an expression gives. For a bool, `yes` and `no` are jumps already written, to be
 // pointed at the code for true and for false. Each jump's second word holds the place of the
 // next in the list, and 0 ends it.
@@ -201,7 +210,7 @@ struct Expr {
     val: Val,
     ty: u16,
     can_set: bool,
-    fresh: bool, // in memory that nothing else uses
+    owner: Owner,
     yes: u16,
     no: u16,
 }
@@ -248,7 +257,7 @@ impl Seen {
 }
 
 fn plain(val: Val, ty: u16) -> Expr {
-    Expr { val, ty, can_set: false, fresh: false, yes: 0, no: 0 }
+    Expr { val, ty, can_set: false, owner: Owner::Shared, yes: 0, no: 0 }
 }
 
 // What a match is about. `r` has its value, or its first word if it doesn't fit a register.
@@ -364,6 +373,7 @@ struct Compiler {
     string_file: [u16; STRINGS],
     string_use: [u16; STRINGS], // the word of code that wants its address
     fix: [u16; FIXES], // words of code that are a place in main's memory
+    copies: [u16; 17], // calls to copy this many words
 }
 
 impl Compiler {
@@ -402,7 +412,7 @@ fn main() {
         fn_taken: [0; FNS], param_ty: [0; PARAMS], taken_name: [0; TAKEN],
         local_name: [0; LOCALS], local_ty: [0; LOCALS], local_val: [Val::Unit; LOCALS],
         local_mut: [false; LOCALS],
-        string_at: [0; STRINGS], string_file: [0; STRINGS], string_use: [0; STRINGS], fix: [0; FIXES],
+        string_at: [0; STRINGS], string_file: [0; STRINGS], string_use: [0; STRINGS], fix: [0; FIXES], copies: [0; 17],
     };
     c.add_words();
     c.add_types();
