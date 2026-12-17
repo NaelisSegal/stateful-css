@@ -2,6 +2,7 @@
 // On the computer itself each of these is one instruction, and the compiler knows them by name.
 //
 //   MACHINE_TEXT   the files that text() reads, with : between them
+//   MACHINE_KEYS   the keys that are pressed
 //   MACHINE_OUT    where halt() writes all of memory, two bytes to a word
 #![allow(dead_code)]
 use std::cell::RefCell;
@@ -10,6 +11,7 @@ struct Machine {
     memory: Vec<u16>,
     files: Vec<Vec<u8>>,
     file: usize,
+    keys: Vec<u8>,
 }
 
 thread_local! {
@@ -17,6 +19,7 @@ thread_local! {
         memory: vec![0; 65536],
         files: std::env::var("MACHINE_TEXT").map(|f| f.split(':').map(|f| std::fs::read(f).unwrap()).collect()).unwrap_or_default(),
         file: 0,
+        keys: std::env::var("MACHINE_KEYS").map(|k| k.bytes().rev().collect()).unwrap_or_default(),
     });
 }
 
@@ -24,6 +27,9 @@ thread_local! {
 pub fn text(at: u16) -> u16 {
     MACHINE.with(|m| {
         let m = m.borrow();
+        if m.file > 15 {
+            return m.memory[(m.file + 1 + at as usize) & 0xFFFF];
+        }
         m.files.get(m.file).and_then(|f| f.get(at as usize)).copied().unwrap_or(0) as u16
     })
 }
@@ -31,13 +37,31 @@ pub fn text(at: u16) -> u16 {
 pub fn text_len() -> u16 {
     MACHINE.with(|m| {
         let m = m.borrow();
+        if m.file > 15 {
+            return m.memory[m.file];
+        }
         u16::try_from(m.files.get(m.file).map_or(0, |f| f.len())).expect("the text is too long")
     })
 }
 
-/// Choose the file that text() and text_len() are about.
+/// Choose the file that text() and text_len() are about. From 16 on it is the address of a text
+/// in memory: its length and then a word for each character, with zeros after the last.
 pub fn text_file(n: u16) {
     MACHINE.with(|m| m.borrow_mut().file = n as usize);
+}
+
+/// Wait for a key. Here they come from MACHINE_KEYS, and the program ends when there are no more.
+pub fn key() -> u16 {
+    let next = MACHINE.with(|m| m.borrow_mut().keys.pop());
+    match next {
+        Some(c) => c as u16,
+        None => halt(),
+    }
+}
+
+/// Run a program that is in memory at this place. There is no such thing here.
+pub fn call(_at: u16) -> u16 {
+    unimplemented!()
 }
 
 pub fn load(at: u16) -> u16 {

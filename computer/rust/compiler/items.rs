@@ -3,7 +3,44 @@
 use super::*;
 
 impl Compiler {
-    // The words before the first fn. They start main, and are where a panic and halt() go.
+    // The words before the first fn start main, and are where a panic and halt() go. Alone, that
+    // is the end. A program at another place was called, so it goes back, with 1 in R4 if it
+    // panicked. Gives the word that wants the address of main.
+    fn way_in(&mut self) -> u16 {
+        if ORIGIN == 0 {
+            self.emit(CX);
+            self.emit(0);
+            self.emit(HL);
+            self.emit(0);
+            return 1;
+        }
+        self.emit(JP | 13);
+        self.emit(0); // the stack pointer goes here
+        self.emit(JP | 22);
+        self.emit_a(LI, FIRST, 1);
+        self.number(1, ORIGIN + 1);
+        self.emit_abc(LD, SP, 1, 0);
+        for r in LAST + 1..VARS + 1 {
+            self.emit(PO | r);
+        }
+        self.emit(PO | LINK);
+        self.emit(RT);
+        let mut r = VARS;
+        self.emit(PU | LINK);
+        while r > LAST {
+            self.emit(PU | r);
+            r -= 1;
+        }
+        self.number(1, ORIGIN + 1);
+        self.emit_abc(ST, SP, 1, 0);
+        self.emit(CX);
+        self.emit(0);
+        let main = self.pc - 1;
+        self.number(FIRST, 0);
+        self.jump_back(4);
+        main
+    }
+
     pub fn halt_at(&self) -> u16 {
         2
     }
@@ -27,20 +64,17 @@ impl Compiler {
         }
         self.fn_taken[self.fns as usize] = self.taken;
         self.const_strings = self.strings;
-        self.emit(CX);
-        self.emit(0);
-        self.emit(HL);
-        self.emit(0);
+        let main = self.way_in();
         let mut f = 0;
         for file in 0..self.files {
             self.open_file(file);
             f = self.write_items(f);
         }
         self.write_copier();
-        store(OUT + 1, self.origin + self.fn_place[self.main as usize]);
+        store(OUT + main, ORIGIN + self.fn_place[self.main as usize]);
         for i in 0..self.fixes {
             let at = OUT + self.fix[i as usize];
-            store(at, load(at) + self.origin + self.pc);
+            store(at, load(at) + ORIGIN + self.pc);
         }
         store(REPORT, 0);
         store(REPORT + 3, self.pc);
@@ -542,10 +576,10 @@ impl Compiler {
     fn write_strings(&mut self) {
         let mark = self.mark();
         for i in self.const_strings as usize..self.strings as usize {
-            store(OUT + self.string_use[i], self.origin + self.pc);
+            store(OUT + self.string_use[i], ORIGIN + self.pc);
             let start = self.pc;
             self.emit(0);
-            text_file(self.string_file[i]);
+            self.choose(self.string_file[i]);
             self.next = self.string_at[i];
             let mut c = self.string_char();
             while c != 65535 {
@@ -554,7 +588,7 @@ impl Compiler {
             }
             store(OUT + start, self.pc - start - 1);
         }
-        text_file(self.file);
+        self.choose(self.file);
         self.reread(&mark);
     }
 }

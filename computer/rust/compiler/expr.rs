@@ -334,7 +334,7 @@ impl Compiler {
             if let Val::Const(_) = right.val {
             } else {
                 self.emit_a(IE, b, 0);
-                self.emit(self.origin + self.panic_at());
+                self.emit(ORIGIN + self.panic_at());
             }
         }
         if shift && ty == U8 && b != 1 {
@@ -634,7 +634,7 @@ impl Compiler {
         }
         if bytes || r != 0 {
             self.emit_bc(BA, r, 1);
-            self.emit(self.origin + self.panic_at());
+            self.emit(ORIGIN + self.panic_at());
         }
         self.top = base;
         let dst = self.new_reg();
@@ -1062,7 +1062,7 @@ impl Compiler {
                 self.emit(CL | 4096 - distance);
             } else {
                 self.emit(CX);
-                self.emit(self.origin + self.fn_place[i]);
+                self.emit(ORIGIN + self.fn_place[i]);
             }
         } else {
             self.fn_calls[i] = self.jump(CX, self.fn_calls[i]);
@@ -1276,7 +1276,7 @@ impl Compiler {
             }
             N_HALT => {
                 self.emit(JX);
-                self.emit(self.origin + self.halt_at());
+                self.emit(ORIGIN + self.halt_at());
                 self.end_call(Val::Unit, NEVER)
             }
             N_CALL => {
@@ -1292,7 +1292,12 @@ impl Compiler {
                 let r = self.new_reg();
                 self.end_call(Val::Reg(r), U16)
             }
-            _ => self.fail(Why::NotYet),
+            _ => {
+                let r = self.new_reg();
+                self.emit(KY | r);
+                self.writes += 1;
+                self.end_call(Val::Reg(r), U16)
+            }
         }
     }
 

@@ -127,7 +127,7 @@ impl Compiler {
         let mut at = list;
         while at != 0 {
             let next = load(OUT + at);
-            store(OUT + at, self.origin + place);
+            store(OUT + at, ORIGIN + place);
             at = next;
         }
     }
@@ -151,7 +151,7 @@ impl Compiler {
             self.emit(JP | 4096 - distance);
         } else {
             self.emit(JX);
-            self.emit(self.origin + place);
+            self.emit(ORIGIN + place);
         }
     }
 

@@ -59,10 +59,15 @@ fn keyword(n: u16) -> Tok {
 impl Compiler {
     pub fn open_file(&mut self, file: u16) {
         self.file = file;
-        text_file(file);
+        self.choose(file);
         self.end = text_len();
         self.next = 0;
         self.advance();
+    }
+
+    // Only the first file can be one in memory.
+    pub fn choose(&self, file: u16) {
+        text_file(if file == 0 { self.source } else { file });
     }
 
     // Read the next token. Most of the time goes here, so it doesn't use other functions much.

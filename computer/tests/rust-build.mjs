@@ -12,20 +12,33 @@ export const rustc = (from, to, quick = false) => spawnSync('rustc', ['--edition
 export const words = f => { const b = fs.readFileSync(f); return Uint16Array.from({ length: b.length / 2 }, (_, i) => b.readUInt16LE(2 * i)); };
 const reasons = fs.readFileSync(path.join(home, 'compiler/main.rs'), 'utf8').match(/enum Why \{([^}]*)\}/)[1].split(',').map(s => s.trim()).filter(Boolean);
 
-const compiler = path.join(tmp, 'compiler');
-{ const r = rustc(path.join(home, 'compiler/main.rs'), compiler); assert.equal(r.status, 0, r.stderr); }
+// place.rs says where things are in memory. `place` can put other numbers in it.
+const numbers = t => Object.fromEntries([...t.matchAll(/const (\w+): u16 = (\w+)/g)].map(m => [m[1], +m[2]]));
+export const alone = numbers(fs.readFileSync(path.join(home, 'compiler/place.rs'), 'utf8'));
+export const placeText = place => fs.readFileSync(path.join(home, 'compiler/place.rs'), 'utf8')
+  .replace(/const (\w+): u16 = (\w+)/g, (all, n, x) => `const ${n}: u16 = ${place[n] ?? x}`);
+let built = 0;
+export function build(place = {}) {
+  const dir = path.join(tmp, 'build' + built++), exe = path.join(dir, 'exe');
+  fs.cpSync(path.join(home, 'compiler'), path.join(dir, 'compiler'), { recursive: true });
+  fs.copyFileSync(path.join(home, 'machine.rs'), path.join(dir, 'machine.rs'));
+  fs.writeFileSync(path.join(dir, 'compiler/place.rs'), placeText(place));
+  const r = rustc(path.join(dir, 'compiler/main.rs'), exe); assert.equal(r.status, 0, r.stderr);
+  return { exe, place: { ...alone, ...place } };
+}
+const usual = build();
 
 // The files of a program, in the order the compiler wants them: the modules as they are named.
 export const sources = file => [file, ...[...fs.readFileSync(file, 'utf8').matchAll(/^mod (\w+);/gm)].map(m => m[1])
   .filter(m => m !== 'machine').map(m => path.join(path.dirname(file), m + '.rs'))];
-// What the compiler leaves in memory: 95F0 is the report, 9600 on the code.
-export function result(m, files) {
-  const [why, at, file, length, data] = m.slice(0x95f0, 0x95f5);
+// What the compiler leaves in memory: a report, and the code.
+export function result(m, files, place = alone) {
+  const [why, at, file, length, data] = m.slice(place.REPORT, place.REPORT + 5);
   if (why) return { error: reasons[why], at, file: path.basename(files[file]), line: fs.readFileSync(files[file], 'latin1').slice(0, at).split('\n').length };
-  return { code: m.slice(0x9600, 0x9600 + length), data };
+  return { code: m.slice(place.OUT, place.OUT + length), data };
 }
-export function compile(file) {
-  const out = path.join(tmp, 'out'), files = sources(file);
-  execFileSync(compiler, { env: { MACHINE_TEXT: files.join(':'), MACHINE_OUT: out } });
-  return result(words(out), files);
+export function compile(file, by = usual, files = sources(file)) {
+  const out = path.join(tmp, 'out');
+  execFileSync(by.exe, { env: { MACHINE_TEXT: files.join(':'), MACHINE_OUT: out } });
+  return result(words(out), files, by.place);
 }
