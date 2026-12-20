@@ -114,8 +114,8 @@ impl Compiler {
             }
             self.top = before.top;
         }
-        self.locals = locals;
-        self.vars = vars;
+        self.leave(locals, vars);
+        self.forget(before.pc);
         self.no_struct = no_struct;
         if self.one[value.ty as usize] && !self.has_ref[value.ty as usize] || value.ty == UNIT || value.ty == NEVER {
             self.frame = before.frame;
@@ -125,6 +125,12 @@ impl Compiler {
             value.ty = NEVER;
         }
         value
+    }
+
+    // The variables of a block are gone.
+    fn leave(&mut self, locals: u16, vars: u16) {
+        self.locals = locals;
+        self.vars = vars;
     }
 
     // Returns true if what comes after it is not reached.
@@ -169,7 +175,9 @@ impl Compiler {
             return false;
         }
         if !can_set {
-            if let Val::Const(_) = e.val {
+            // a number, or a variable that doesn't change either: it is one more name for it
+            let same = if let Val::Const(_) = e.val { true } else { e.owner == Owner::Steady && e.in_var() };
+            if same {
                 self.declare(name, ty, e.val, false);
                 return false;
             }
@@ -322,8 +330,7 @@ impl Compiler {
         let no = self.condition();
         self.top = before.top;
         let e = self.block();
-        self.locals = locals;
-        self.vars = vars;
+        self.leave(locals, vars);
         let yes = self.settle_value(e, &before);
         self.frame = before.frame;
         self.data = before.data;
@@ -412,8 +419,8 @@ impl Compiler {
             self.no_struct = no_struct;
             let e = self.settle_value(e, &start);
             ty = self.both(ty, e.ty);
-            self.locals = locals;
-            self.vars = vars;
+            self.leave(locals, vars);
+            self.forget(start.pc);
             self.frame = start.frame;
             self.data = start.data;
             if !self.take(Tok::Comma) && !braces && self.tok != Tok::RBrace {
@@ -665,8 +672,7 @@ impl Compiler {
         let no = self.condition();
         self.top = before.top;
         self.body(start, no, Val::Unit, plain(Val::Unit, UNIT));
-        self.locals = locals;
-        self.vars = vars;
+        self.leave(locals, vars);
         self.frame = before.frame;
         self.data = before.data;
         plain(Val::Unit, UNIT)
@@ -725,9 +731,15 @@ impl Compiler {
             self.set(own, plain(count, ty));
         }
         self.declare(name, ty, own, can_set);
+        if !can_set {
+            // in the body it is below the limit
+            if let Val::Const(n) = to.val {
+                self.note_below(steady_key(Expr { val: own, ty, can_set: false, owner: Owner::Steady, yes: 0, no: 0 }), n);
+            }
+        }
         self.body(start, no, count, to);
-        self.locals = locals;
-        self.vars = vars;
+        self.forget(before.pc);
+        self.leave(locals, vars);
         self.frame = before.frame;
         self.data = before.data;
         plain(Val::Unit, UNIT)

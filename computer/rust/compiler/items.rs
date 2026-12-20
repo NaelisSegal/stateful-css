@@ -753,6 +753,7 @@ impl Compiler {
         self.frame_most = 0;
         self.calls = false;
         self.this_used = false;
+        self.checked = 0;
         self.locals = 0;
         self.in_loop = false;
         self.no_struct = false;

@@ -24,6 +24,21 @@ pub fn offset(val: Val, n: u16) -> Val {
     }
 }
 
+// A number for a variable that never changes, to remember things about it by. 0 if it isn't one.
+pub fn steady_key(e: Expr) -> u16 {
+    if e.owner != Owner::Steady {
+        return 0;
+    }
+    match e.val {
+        Val::Var(r) => r,
+        Val::Local(n) => 16 + n,
+        Val::Fixed(n) => 144 + n,
+        // through the address of something that was passed in and can't change
+        Val::At(r, n) => if r > LAST && n < 256 { 0xE000 + (r << 8) + n } else { 0 },
+        _ => 0,
+    }
+}
+
 pub fn same_place(a: Val, b: Val) -> bool {
     match a {
         Val::Local(x) => if let Val::Local(y) = b { x == y } else { false },
@@ -109,6 +124,38 @@ impl Compiler {
         self.pc
     }
 
+    // Is this variable known to be below a limit? It is after it was checked as an index, for as
+    // long as every way to the code being written goes past that check, and the variable is there.
+    pub fn is_below(&self, key: u16, limit: u16) -> bool {
+        for k in 0..self.checked as usize {
+            if self.checked_at[k] == key && self.checked_below[k] <= limit {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn note_below(&mut self, key: u16, limit: u16) {
+        if key == 0 {
+            return;
+        }
+        let k = self.checked as usize;
+        if k == CHECKED {
+            return;
+        }
+        self.checked += 1;
+        self.checked_at[k] = key;
+        self.checked_below[k] = limit;
+        self.checked_pc[k] = self.pc;
+    }
+
+    // Forget the checks from this place in the code on.
+    pub fn forget(&mut self, pc: u16) {
+        while self.checked != 0 && self.checked_pc[self.checked as usize - 1] >= pc {
+            self.checked -= 1;
+        }
+    }
+
     // Write a jump and add it to a list. Gives the new list.
     pub fn jump(&mut self, w: u16, list: u16) -> u16 {
         self.emit(w);
@@ -127,8 +174,13 @@ impl Compiler {
             list = load(OUT + list);
             self.pc -= 2;
         }
+        self.oldest = self.pc;
         self.point(list, self.pc);
         self.landed = self.pc;
+        // a jump that was written before a check goes around it
+        if self.checked != 0 {
+            self.forget(self.oldest);
+        }
     }
 
     pub fn point(&mut self, list: u16, place: u16) {
@@ -136,6 +188,7 @@ impl Compiler {
         while at != 0 {
             let next = load(OUT + at);
             store(OUT + at, ORIGIN + place);
+            self.oldest = at;
             at = next;
         }
     }
@@ -174,6 +227,7 @@ impl Compiler {
         self.fixes = mark.fixes;
         self.renamed = 0;
         self.landed = mark.pc;
+        self.forget(mark.pc);
         self.filled_to = 0;
         self.returns = self.before(self.returns);
         self.breaks = self.before(self.breaks);

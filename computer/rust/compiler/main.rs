@@ -33,12 +33,13 @@ const BUCKETS: usize = 256; // find_name counts on this
 const TYPES: usize = 90;
 const MEMBERS: usize = 520;
 const PAYLOADS: usize = 40;
-const FNS: usize = 240;
+const FNS: usize = 250;
 const PARAMS: usize = 540;
 const TAKEN: usize = 80;
 const LOCALS: usize = 64;
 const STRINGS: usize = 64;
 const FIXES: usize = 270;
+const CHECKED: usize = 6;
 const PUB: u16 = 0x1000; // with a name or member: it is pub. Four bits before it say in which file
 const MACHINE: u16 = 0x8000; // the bit of the machine in `sees`
 const LINE: u16 = 48; // the length of the lines in the library, and where in them the name is
@@ -294,6 +295,8 @@ struct Compiler {
     top_most: u16,
     vars: u16,    // the lowest register in use for variables
     landed: u16,  // the last place a jump was pointed at
+    oldest: u16,  // the first jump of the list that was pointed last
+    checked: u16, // how many variables are known to be below a limit
     renamed: u16, // the place after an instruction whose result can still go elsewhere
 
     // the fn being written
@@ -400,6 +403,9 @@ struct Compiler {
     fix: [u16; FIXES], // words of code that are a place in main's memory
     copies: [u16; 17], // calls to copy this many words
     local_val: [Val; LOCALS],
+    checked_at: [u16; CHECKED],
+    checked_below: [u16; CHECKED],
+    checked_pc: [u16; CHECKED], // where the check is
 
     // the last array that was filled with one number: where its code starts and ends, and so on
     filled_from: u16,
@@ -426,7 +432,7 @@ impl Compiler {
 fn main() {
     let mut c = Compiler {
         tok: Tok::End, num: 0, at: 0, next: 0, end: 0,
-        pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, renamed: 0,
+        pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, oldest: 0, checked: 0, renamed: 0,
         frame: 0, frame_most: 0, vars_most: VARS + 1, writes: 0, var_writes: 0, locals: 0, returns: 0,
         result: UNIT, result_at: Val::Unit, in_main: false, calls: false, this_used: false, this_place: false, f: 0, data: 0, data_most: 0,
         strings: 0, const_strings: 0, fixes: 0, this: UNIT, no_struct: false,
@@ -447,7 +453,7 @@ fn main() {
         fn_taken: [0; FNS], param_ty: [0; PARAMS], taken_name: [0; TAKEN],
         local_name: [0; LOCALS], local_ty: [0; LOCALS], local_mut: [false; LOCALS],
         string_at: [0; STRINGS], string_file: [0; STRINGS], string_use: [0; STRINGS], fix: [0; FIXES], copies: [0; 17],
-        local_val: [Val::Unit; LOCALS],
+        local_val: [Val::Unit; LOCALS], checked_at: [0; CHECKED], checked_below: [0; CHECKED], checked_pc: [0; CHECKED],
         filled_from: 0, filled_to: 0, filled_fixes: 0, filled_at: Val::Unit, filled_words: 0, filled_with: 0,
     };
     c.add_words();

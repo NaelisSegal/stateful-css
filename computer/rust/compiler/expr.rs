@@ -604,6 +604,9 @@ impl Compiler {
         let inner = if bytes { U8 } else { self.inner[e.ty as usize] };
         self.used(inner);
         let count = self.count[e.ty as usize];
+        // an index that was checked against this length before needs no second look
+        let key = if bytes { 0 } else { steady_key(i) };
+        let known = key != 0 && self.is_below(key, count);
         let size = self.size[inner as usize];
         let mut to = plain(from, inner);
         to.can_set = e.can_set && !bytes;
@@ -627,12 +630,13 @@ impl Compiler {
             if let Val::At(p, _) = from {
                 self.fetch(1, Val::At(p, 0));
             }
-        } else {
+        } else if !known {
             self.number(1, count);
         }
-        if bytes || r != 0 {
+        if bytes || r != 0 && !known {
             self.emit_bc(BA, r, 1);
             self.emit(ORIGIN + self.panic_at());
+            self.note_below(key, count);
         }
         self.top = base;
         let dst = self.new_reg();
@@ -1573,7 +1577,7 @@ impl Compiler {
 
 impl Expr {
     // Is it in the register of a variable, which something else may change?
-    fn in_var(&self) -> bool {
+    pub fn in_var(&self) -> bool {
         if let Val::Var(_) = self.val {
             return true;
         }
