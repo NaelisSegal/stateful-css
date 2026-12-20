@@ -58,12 +58,28 @@ fn keyword(n: u16) -> Tok {
 
 impl Compiler {
     pub fn open_file(&mut self, file: u16) {
+        self.go_to(file, 0);
+    }
+
+    // Read a file from this place on.
+    pub fn go_to(&mut self, file: u16, at: u16) {
+        self.in_file(file);
+        self.next = at;
+        self.want_at = NONE;
+        self.advance();
+    }
+
+    // And back to where the mark is, in the file that was read before.
+    pub fn come_back(&mut self, mark: &Mark, file: u16) {
+        self.in_file(file);
+        self.reread(mark);
+    }
+
+    fn in_file(&mut self, file: u16) {
         self.file = file;
         self.look_around();
         self.choose(file);
         self.end = text_len();
-        self.next = 0;
-        self.advance();
     }
 
     // Only the first file can be one in memory.
@@ -167,7 +183,8 @@ impl Compiler {
         let mut n = self.buckets[(key & 0xFF) as usize];
         let words = ((key >> 11) + 1) / 2;
         while n != 0 {
-            if self.name_key[n as usize] == key {
+            let link = self.name_link[n as usize];
+            if link & 0xFC00 == key & 0xFC00 {
                 let mut at = self.name_at[n as usize];
                 let end = at + words;
                 let mut new = self.letter;
@@ -179,7 +196,7 @@ impl Compiler {
                     return n;
                 }
             }
-            n = self.name_next[n as usize];
+            n = link & 0x3FF;
         }
         let at = self.letter;
         self.letter += words;
@@ -237,8 +254,7 @@ impl Compiler {
         }
         let bucket = (key & 0xFF) as usize;
         self.name_at[n] = at;
-        self.name_key[n] = key;
-        self.name_next[n] = self.buckets[bucket];
+        self.name_link[n] = key & 0xFC00 | self.buckets[bucket];
         self.buckets[bucket] = n as u16;
         n as u16
     }
@@ -273,7 +289,7 @@ impl Compiler {
                     self.advance();
                     self.take(Tok::Mut);
                     at = self.at;
-                    if self.tok == Tok::Name {
+                    if self.tok == Tok::Name && !self.noted {
                         if self.taken as usize >= TAKEN {
                             self.fail(Why::TooMany);
                         }

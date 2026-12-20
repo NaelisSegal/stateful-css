@@ -63,22 +63,22 @@ impl Compiler {
     }
 
     // The type with this name, which may not have been seen yet.
-    fn named_type(&mut self, name: u16) -> u16 {
+    pub fn named_type(&mut self, name: u16) -> u16 {
         let i = name as usize;
-        match self.global[i] {
-            Global::Type => {
+        match self.global_ty[i] & KIND {
+            IS_TYPE => {
                 if self.shape[self.global_val[i] as usize] != Shape::Named {
                     self.check_seen(self.global_ty[i]);
                 }
                 self.global_val[i]
             }
-            Global::Nothing => {
+            NOTHING => {
                 if self.noted {
                     self.fail(Why::Type);
                 }
                 let t = self.add_type(Shape::Named, self.file, 0, 0);
                 self.count[t as usize] = self.at;
-                self.global[i] = Global::Type;
+                self.global_ty[i] = IS_TYPE;
                 self.global_val[i] = t;
                 t
             }
@@ -98,22 +98,235 @@ impl Compiler {
             }
         }
         let t = self.named_type(name);
-        if self.shape[t as usize] != Shape::Named {
+        let i = t as usize;
+        if self.shape[i] != Shape::Named {
             self.fail(Why::Twice);
         }
-        self.global_ty[name as usize] = self.home();
-        self.compares = self.derives & 2 != 0;
+        self.global_ty[name as usize] = IS_TYPE | self.home();
         // Clone by itself, and not for all of it, isn't here. Copy can't be without it.
         if self.derives & 5 != 0 && self.derives & 5 != 5 {
             self.fail(Why::NotYet);
         }
         self.advance();
-        self.shape[t as usize] = shape;
-        self.count[t as usize] = 0;
-        self.can_copy[t as usize] = self.derives & 1 != 0;
-        self.can_compare[t as usize] = self.derives & 2 != 0;
+        self.inner[i] = 0;
+        self.count[i] = 0;
+        if self.tok == Tok::Less {
+            // It has type parameters. Keep where it is and what it derives, for when it is used
+            // with types for them.
+            self.shape[i] = Shape::Template;
+            self.inner[i] = self.file;
+            self.count[i] = self.at;
+            self.size[i] = self.derives | if shape == Shape::Enum { IS_ENUM } else { 0 };
+            self.derives = 0;
+            self.skip_past_braces();
+            return NONE;
+        }
+        self.shape[i] = shape;
+        self.derived(t, self.derives);
         self.derives = 0;
         t
+    }
+
+    fn derived(&mut self, t: u16, derives: u16) {
+        self.compares = derives & 2 != 0;
+        self.can_copy[t as usize] = derives & 1 != 0;
+        self.can_compare[t as usize] = derives & 2 != 0;
+    }
+
+    // Is it a struct or enum that was made from one with type parameters?
+    pub fn is_made(&self, ty: u16) -> bool {
+        let shape = self.shape[ty as usize];
+        (shape == Shape::Struct || shape == Shape::Enum) && self.inner[ty as usize] != 0
+    }
+
+    // `Name<A, B>`: the type made from a struct or enum with type parameters. The same types
+    // give the same type. Without the <, it is the one that is expected here.
+    pub fn made_type(&mut self, tmpl: u16, hint: u16) -> u16 {
+        let old = hint != NONE && self.is_made(hint) && self.inner[hint as usize] == tmpl;
+        if !self.take(Tok::Less) {
+            if old {
+                return hint;
+            }
+            if self.binding {
+                return NEVER;
+            }
+            self.fail(Why::NoType);
+        }
+        let n = self.type_list(if old { self.bound[hint as usize] } else { NONE });
+        self.made_from(tmpl, n)
+    }
+
+    // Types up to a >. They wait in `given_ty`, and this says how many there are. What each is
+    // expected to be can be in `bind`, from `hints` on.
+    pub fn type_list(&mut self, hints: u16) -> u16 {
+        let mut n = 0;
+        loop {
+            if hints != NONE {
+                self.hint = self.bind[(hints + n) as usize];
+            }
+            let ty = self.read_type();
+            if self.given as usize >= GIVEN {
+                self.fail(Why::TooMany);
+            }
+            self.given_ty[self.given as usize] = self.real(ty);
+            self.given += 1;
+            n += 1;
+            if !self.take(Tok::Comma) {
+                break;
+            }
+        }
+        self.close_angle();
+        n
+    }
+
+    pub fn add_bind(&mut self, ty: u16) {
+        if self.binds as usize >= BINDS {
+            self.fail(Why::TooMany);
+        }
+        self.bind[self.binds as usize] = ty;
+        self.binds += 1;
+    }
+
+    // The type made from this one with the last `n` types in `given_ty`. NEVER if one of them
+    // is not known.
+    pub fn made_from(&mut self, tmpl: u16, n: u16) -> u16 {
+        self.given -= n;
+        let from = self.given;
+        for k in 0..n {
+            if self.given_ty[(from + k) as usize] == NEVER {
+                return NEVER;
+            }
+        }
+        let mut t = FIRST_TYPE;
+        while t < self.types {
+            let i = t as usize;
+            if self.inner[i] == tmpl && self.is_made(t) {
+                let mut same = true;
+                for k in 0..n {
+                    if self.bind[(self.bound[i] + k) as usize] != self.given_ty[(from + k) as usize] {
+                        same = false;
+                    }
+                }
+                if same {
+                    return t;
+                }
+            }
+            t += 1;
+        }
+        // Read it where it is in the source, with its parameters standing for these types.
+        let derives = self.size[tmpl as usize];
+        let is_enum = derives & IS_ENUM != 0;
+        let t = self.add_type(if is_enum { Shape::Enum } else { Shape::Struct }, tmpl, 0, 0);
+        let first = self.binds;
+        self.bound[t as usize] = first;
+        for k in 0..n {
+            self.add_bind(self.given_ty[(from + k) as usize]);
+        }
+        let mark = self.mark();
+        let file = self.file;
+        let base = self.tp_base;
+        let end = self.tp_end;
+        let tps = self.tps;
+        let pub_now = self.is_pub;
+        self.tp_base = tps;
+        self.go_to(self.inner[tmpl as usize], self.count[tmpl as usize]);
+        if self.type_params(first, n) != n {
+            self.come_back(&mark, file);
+            self.fail(Why::Arguments);
+        }
+        self.derived(t, derives);
+        if is_enum {
+            self.enum_body(t);
+        } else {
+            self.struct_body(t);
+        }
+        self.is_pub = pub_now;
+        self.tps = tps;
+        self.tp_base = base;
+        self.tp_end = end;
+        self.come_back(&mark, file);
+        self.keep = self.types;
+        t
+    }
+
+    // `<A, B>` after a name. The first `n` stand for the types from `first` on in `bind`, and
+    // what the others stand for is still to be found. Says how many there are.
+    pub fn type_params(&mut self, first: u16, n: u16) -> u16 {
+        self.expect(Tok::Less);
+        let mut k = 0;
+        loop {
+            let name = self.expect_name();
+            let i = self.tps as usize;
+            if i >= TPS {
+                self.fail(Why::TooMany);
+            }
+            self.tp_name[i] = name;
+            self.tp_ty[i] = if k < n { self.bind[(first + k) as usize] } else { NONE };
+            self.tps += 1;
+            k += 1;
+            if self.take(Tok::Colon) {
+                self.skip_bound();
+            }
+            if !self.take(Tok::Comma) {
+                break;
+            }
+        }
+        self.close_angle();
+        self.tp_end = self.tps;
+        k
+    }
+
+    // Skip what a type parameter has to be able to do, up to the , or > after it. It is not
+    // checked: a fn is compiled again for each type, and that shows what the type can't do.
+    fn skip_bound(&mut self) {
+        let mut depth = 0u16;
+        loop {
+            match self.tok {
+                Tok::Less | Tok::LParen => depth += 1,
+                Tok::RParen => depth -= 1,
+                Tok::Comma => if depth == 0 {
+                    return;
+                },
+                Tok::More => {
+                    if depth == 0 {
+                        return;
+                    }
+                    depth -= 1;
+                }
+                Tok::Shr => {
+                    if depth == 1 {
+                        self.tok = Tok::More;
+                        return;
+                    }
+                    depth -= 2;
+                }
+                Tok::LBrace | Tok::Semi | Tok::End => self.fail(Why::Expected),
+                _ => {}
+            }
+            self.advance();
+        }
+    }
+
+    // Skip <...>, if that is what comes next.
+    pub fn skip_angles(&mut self) {
+        if self.take(Tok::Less) {
+            loop {
+                self.skip_bound();
+                if !self.take(Tok::Comma) {
+                    break;
+                }
+            }
+            self.close_angle();
+        }
+    }
+
+    // The > that ends a list of types. In Vec<Vec<u16>> the last two are one token.
+    pub fn close_angle(&mut self) {
+        if self.tok == Tok::Shr {
+            self.tok = Tok::More;
+        } else {
+            self.expect(Tok::More);
+        }
     }
 
     // Every type that was used has to be somewhere.
@@ -126,7 +339,14 @@ impl Compiler {
         }
     }
 
+    // `hint` is what the type is expected to be, if anything is. A type parameter that stands
+    // for nothing yet takes its meaning from it.
     pub fn read_type(&mut self) -> u16 {
+        let mut hint = self.hint;
+        self.hint = NONE;
+        if hint != NONE {
+            hint = self.real(hint);
+        }
         let name = self.num;
         if self.take(Tok::Name) {
             return match name {
@@ -145,7 +365,7 @@ impl Compiler {
                     if name <= N_LAST {
                         self.fail(Why::Type);
                     }
-                    self.named_type(name)
+                    self.other_type(name, hint)
                 }
             };
         }
@@ -165,10 +385,19 @@ impl Compiler {
                 }
                 self.reread(&mark);
             }
+            if hint != NONE && self.is_ref(hint) {
+                self.hint = self.inner[hint as usize];
+            }
             let inner = self.read_type();
+            if inner == NEVER && self.binding {
+                return NEVER;
+            }
             return self.make_type(shape, inner, 0);
         }
         if self.take(Tok::LBracket) {
+            if hint != NONE && self.is_array(hint) {
+                self.hint = self.inner[hint as usize];
+            }
             let inner = self.read_type();
             if self.tok == Tok::RBracket {
                 self.fail(Why::NotYet);
@@ -176,6 +405,9 @@ impl Compiler {
             self.expect(Tok::Semi);
             let count = self.const_word();
             self.expect(Tok::RBracket);
+            if inner == NEVER && self.binding {
+                return NEVER;
+            }
             return self.make_type(Shape::Array, inner, count);
         }
         if self.take(Tok::LParen) {
@@ -186,6 +418,32 @@ impl Compiler {
             return NEVER;
         }
         self.fail(Why::Type)
+    }
+
+    // A name that is a type parameter, or a struct or enum.
+    fn other_type(&mut self, name: u16, hint: u16) -> u16 {
+        let mut k = self.tp_end as usize;
+        while k > self.tp_base as usize {
+            k -= 1;
+            if self.tp_name[k] == name {
+                if self.tp_ty[k] == NONE {
+                    // A number without a type says too little about what it stands for.
+                    if hint == NONE || hint == NUM || hint == NEVER || self.shape[hint as usize] == Shape::Open {
+                        if self.binding {
+                            return NEVER;
+                        }
+                        self.fail(Why::NoType);
+                    }
+                    self.tp_ty[k] = hint;
+                }
+                return self.tp_ty[k];
+            }
+        }
+        let t = self.named_type(name);
+        if self.shape[t as usize] == Shape::Template {
+            return self.made_type(t, hint);
+        }
+        t
     }
 
     pub fn is_array(&self, ty: u16) -> bool {
@@ -334,13 +592,24 @@ impl Compiler {
 
     pub fn find_member(&self, ty: u16, name: u16, kind: Member) -> u16 {
         let mut m = self.name_member[name as usize];
+        let of = ty | (kind as u16) << 8;
         while m != 0 {
-            if self.member_of[m as usize] == ty && self.member[m as usize] == kind {
+            if self.member_of[m as usize] == of {
                 return m;
             }
             m = self.member_next[m as usize];
         }
         0
+    }
+
+    // A fn of a type, or of the one with type parameters that it was made from.
+    pub fn find_method(&mut self, ty: u16, name: u16) -> u16 {
+        let mut m = self.find_member(ty, name, Member::Method);
+        if m == 0 && self.is_made(ty) {
+            m = self.find_member(self.inner[ty as usize], name, Member::Method);
+        }
+        self.check_member(m);
+        self.member_at[m as usize]
     }
 
     pub fn add_member(&mut self, ty: u16, name: u16, kind: Member, at: u16) -> u16 {
@@ -352,8 +621,7 @@ impl Compiler {
         if m >= MEMBERS {
             self.fail(Why::TooMany);
         }
-        self.member[m] = kind;
-        self.member_of[m] = ty;
+        self.member_of[m] = ty | (kind as u16) << 8;
         self.member_next[m] = self.name_member[name as usize];
         self.member_at[m] = at;
         self.name_member[name as usize] = m as u16;
@@ -366,17 +634,25 @@ impl Compiler {
         if self.shape[p] == Shape::Named {
             self.fail(Why::Order);
         }
-        if self.size[p] == 0 && self.shape[p] != Shape::Array {
+        if self.size[p] == 0 && self.shape[p] != Shape::Array && part != UNIT {
             self.fail(Why::NotYet);
         }
         if self.has_ref[p] {
             self.has_ref[t as usize] = true;
         }
+        // a made type is Copy, or can be compared, if what it was made with can
+        let made = self.is_made(t);
         if self.can_copy[t as usize] && (!self.can_copy[p] || self.shape[p] == Shape::RefMut) {
-            self.fail(Why::NotCopy);
+            if !made {
+                self.fail(Why::NotCopy);
+            }
+            self.can_copy[t as usize] = false;
         }
         if self.compares && !self.can_compare[p] {
-            self.fail(Why::NotYet);
+            if !made {
+                self.fail(Why::NotYet);
+            }
+            self.can_compare[t as usize] = false;
         }
     }
 
@@ -392,6 +668,12 @@ impl Compiler {
 
     pub fn struct_item(&mut self) {
         let t = self.new_type(Shape::Struct);
+        if t != NONE {
+            self.struct_body(t);
+        }
+    }
+
+    fn struct_body(&mut self, t: u16) {
         self.can_compare[t as usize] = false;
         self.one[t as usize] = false;
         self.expect(Tok::LBrace);
@@ -417,7 +699,7 @@ impl Compiler {
                 break;
             }
         }
-        if order == 0 || order > 128 {
+        if order == 0 || order > 160 {
             self.fail(Why::NotYet);
         }
         self.count[t as usize] = order;
@@ -427,6 +709,12 @@ impl Compiler {
     // The first word says which variant it is. If no variant holds anything, that is all.
     pub fn enum_item(&mut self) {
         let t = self.new_type(Shape::Enum);
+        if t != NONE {
+            self.enum_body(t);
+        }
+    }
+
+    fn enum_body(&mut self, t: u16) {
         self.expect(Tok::LBrace);
         let mut n = 0;
         let mut most = 0;
@@ -466,7 +754,7 @@ impl Compiler {
                 break;
             }
         }
-        if n == 0 || n > 128 {
+        if n == 0 || n > 160 {
             self.fail(Why::NotYet);
         }
         let i = t as usize;

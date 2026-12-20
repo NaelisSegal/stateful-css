@@ -163,6 +163,28 @@ impl Compiler {
         self.pc - 1
     }
 
+    // A jump to a place further on, added to a list that holds nothing else. It is one word,
+    // and until the place is known, the distance to the jump before it in the list is where the
+    // distance to jump will be. If the place turns out too far for that, the whole fn is written
+    // again with long jumps.
+    pub fn jump_on(&mut self, list: u16) -> u16 {
+        let back = self.pc - list;
+        if self.long || list != 0 && back > 4095 {
+            return self.jump(JX, list);
+        }
+        self.emit(JP | if list == 0 { 0 } else { back });
+        self.pc - 1
+    }
+
+    // The jump before this one in its list.
+    fn next_in(&self, at: u16) -> u16 {
+        let w = load(OUT + at);
+        if w < JP {
+            return w;
+        }
+        if w == JP { 0 } else { at - (w & 0xFFF) }
+    }
+
     // Point every jump in the list at the next instruction.
     pub fn land(&mut self, list: u16) {
         let mut list = list;
@@ -170,9 +192,14 @@ impl Compiler {
             return;
         }
         // a jump to the next instruction isn't needed
-        if list + 1 == self.pc && self.landed != self.pc && load(OUT + list - 1) == JX {
-            list = load(OUT + list);
-            self.pc -= 2;
+        if list + 1 == self.pc && self.landed != self.pc {
+            if load(OUT + list) >= JP {
+                list = self.next_in(list);
+                self.pc -= 1;
+            } else if load(OUT + list - 1) == JX {
+                list = load(OUT + list);
+                self.pc -= 2;
+            }
         }
         self.oldest = self.pc;
         self.point(list, self.pc);
@@ -186,8 +213,16 @@ impl Compiler {
     pub fn point(&mut self, list: u16, place: u16) {
         let mut at = list;
         while at != 0 {
-            let next = load(OUT + at);
-            store(OUT + at, ORIGIN + place);
+            let next = self.next_in(at);
+            if load(OUT + at) >= JP {
+                let distance = place - at - 1;
+                if distance > 2047 && distance < 0xF800 {
+                    self.far = true;
+                }
+                store(OUT + at, JP | distance & 0xFFF);
+            } else {
+                store(OUT + at, ORIGIN + place);
+            }
             self.oldest = at;
             at = next;
         }
@@ -236,8 +271,8 @@ impl Compiler {
             self.copies[n] = self.before(self.copies[n]);
         }
         for f in 0..self.fns as usize {
-            if self.fn_place[f] == 0 {
-                self.fn_calls[f] = self.before(self.fn_calls[f]);
+            if self.fn_at[f] < PLACED {
+                self.fn_at[f] = self.before(self.fn_at[f]);
             }
         }
     }
@@ -246,7 +281,7 @@ impl Compiler {
     fn before(&self, list: u16) -> u16 {
         let mut at = list;
         while at >= self.pc && at != 0 {
-            at = load(OUT + at);
+            at = self.next_in(at);
         }
         at
     }
@@ -475,7 +510,7 @@ impl Compiler {
         if self.vars == if spare { LAST } else { self.last + 1 } {
             return self.new_local(1);
         }
-        for i in self.fn_taken[self.f as usize]..self.fn_taken[self.f as usize + 1] {
+        for i in self.taken_from..self.taken_to {
             if self.taken_name[i as usize] == name {
                 return self.new_local(1);
             }
@@ -497,7 +532,7 @@ impl Compiler {
             self.fail(Why::TooManyVariables);
         }
         // a constant in a pattern is something to compare with
-        if self.what_is(name) == Global::Const {
+        if self.what_is(name) == IS_CONST {
             self.fail(Why::Twice);
         }
         self.local_name[n] = name;
@@ -547,7 +582,7 @@ impl Compiler {
             let yes = self.jump(w, e.yes);
             self.land(e.no);
             self.emit_a(LI, r, 0);
-            let end = self.jump(JX, 0);
+            let end = self.jump_on(0);
             self.land(yes);
             self.emit_a(LI, r, 1);
             self.land(end);

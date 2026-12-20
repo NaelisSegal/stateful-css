@@ -122,7 +122,7 @@ const notYet = [
   ['fn main() { let mut a = 1; a += 1; if a > 2 { store(1, 1); } }', 'NoType'], ['fn main() { if 1 < 2 { store(1, 1); } }', 'NoType'],
   ['struct A { a: u16 }\nfn main() { let a = A { a: 1 }; let b = a; store(b.a, 1); }', 'NotCopy'], ['struct A;\nfn main() {}', 'Expected'],
   ['enum E { A(bool) }\nfn f(x: E) { match x { E::A(true) => {} E::A(false) => {} } }\nfn main() { f(E::A(true)); }', 'Missing'],
-  ['fn f<T>(a: T) {}\nfn main() { f(1u16); }', 'Expected'], ['trait T { fn f(&self) -> u16 { 1 } }\nfn main() {}', 'Expected'],
+  ['trait T { fn f(&self) -> u16 { 1 } }\nfn main() {}', 'Expected'],
   ['fn main() { let (a, b) = (load(1), load(2)); store(a, b); }', 'Expected'], ['fn f(a: &[u16]) {}\nfn main() { f(&[1]); }', 'NotYet'],
 ];
 wrong.push(...more);

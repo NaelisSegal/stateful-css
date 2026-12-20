@@ -65,6 +65,7 @@ impl Compiler {
         }
         self.check_types();
         self.noted = true;
+        store(0xFF0A, self.names); store(0xFF0B, self.letter); // DEBUG
         if self.main as usize >= FNS {
             self.fail(Why::NoMain);
         }
@@ -76,19 +77,30 @@ impl Compiler {
             self.open_file(file);
             f = self.write_items(f);
         }
+        // the ones that were made for the types they are used with, which can make more
+        f = 0;
+        while f < self.fns {
+            if self.fn_taken[f as usize] >= MADE {
+                self.write_made(f);
+            }
+            f += 1;
+        }
         self.write_copier();
-        store(OUT + main, ORIGIN + self.fn_place[self.main as usize]);
+        store(OUT + main, ORIGIN + self.fn_at[self.main as usize] - PLACED);
         for i in 0..self.fixes {
             let at = OUT + self.fix[i as usize];
             store(at, load(at) + ORIGIN + self.pc);
         }
+        store(0xFF00, self.names); store(0xFF01, self.letter); store(0xFF02, self.types); store(0xFF03, self.members); // DEBUG
+        store(0xFF04, self.payloads); store(0xFF05, self.fns); store(0xFF06, self.params); store(0xFF07, self.taken); // DEBUG
+        store(0xFF08, self.fixes); store(0xFF09, self.binds); // DEBUG
         store(REPORT, 0);
         store(REPORT + 3, self.pc);
         store(REPORT + 4, self.data_most);
         // after the code, where each fn is
         if self.pc < MOST - FNS as u16 {
             for f in 0..self.fns {
-                store(OUT + self.pc + f, ORIGIN + self.fn_place[f as usize]);
+                store(OUT + self.pc + f, ORIGIN + self.fn_at[f as usize] - PLACED);
             }
         }
     }
@@ -96,9 +108,9 @@ impl Compiler {
     // What `use os::*` brings in was compiled before. A text file has a line for each constant and
     // function: what it is, and its number or address. All lines are as long, and have the name
     // at the same place, so it only takes a moment to look for one.
-    fn look_up(&mut self, name: u16) -> Global {
+    fn look_up(&mut self, name: u16) -> u16 {
         let n = name as usize;
-        let len = self.name_key[n] >> 11;
+        let len = self.name_link[n] >> 11;
         let two = self.letters[self.name_at[n] as usize];
         text_file(LIBRARY);
         let end = text_len();
@@ -106,12 +118,12 @@ impl Compiler {
         while at < end {
             if text(at) == two & 0xFF && (len == 1 || text(at + 1) == two >> 8) && self.is_there(n, len, at) {
                 self.read_line(n, at - NAME_AT);
-                return self.global[n];
+                return self.global_ty[n] & KIND;
             }
             at += LINE;
         }
         self.choose(self.file);
-        Global::Nothing
+        NOTHING
     }
 
     fn is_there(&self, n: usize, len: u16, at: u16) -> bool {
@@ -139,18 +151,21 @@ impl Compiler {
         if self.take(Tok::Const) {
             self.expect_name();
             self.expect(Tok::Colon);
-            self.global_ty[n] = self.read_type();
+            self.global_ty[n] = self.read_type() | IS_CONST;
             self.expect(Tok::Assign);
             self.global_val[n] = self.num;
-            self.global[n] = Global::Const;
         } else {
             self.expect(Tok::Fn);
             self.note_fn(UNIT);
             self.expect(Tok::Assign);
             let f = self.fns - 1;
-            self.fn_place[f as usize] = self.num - ORIGIN;
+            // a place this far from the program can't be kept
+            if self.num - ORIGIN >= PLACED {
+                self.fail(Why::NotYet);
+            }
+            self.fn_at[f as usize] = PLACED | self.num - ORIGIN;
             self.global_val[n] = f;
-            self.global[n] = Global::Fn;
+            self.global_ty[n] = IS_FN;
         }
         self.this = this;
         self.file = file;
@@ -160,9 +175,9 @@ impl Compiler {
     }
 
     // What a name is, outside types.
-    pub fn what_is(&mut self, name: u16) -> Global {
-        let kind = self.global[name as usize];
-        if LIBRARY != 0 && kind == Global::Nothing && self.library && name > N_LAST {
+    pub fn what_is(&mut self, name: u16) -> u16 {
+        let kind = self.global_ty[name as usize] & KIND;
+        if LIBRARY != 0 && kind == NOTHING && self.library && name > N_LAST {
             return self.look_up(name);
         }
         kind
@@ -213,15 +228,14 @@ impl Compiler {
                 Tok::Fn => {
                     let name = self.num;
                     self.note_fn(UNIT);
-                    if self.global[name as usize] != Global::Nothing {
+                    if self.global_ty[name as usize] & KIND != NOTHING {
                         self.fail(Why::Twice);
                     }
-                    self.global[name as usize] = Global::Fn;
                     self.global_val[name as usize] = self.fns - 1;
-                    self.global_ty[name as usize] = self.home();
+                    self.global_ty[name as usize] = IS_FN | self.home();
                     if name == N_MAIN {
                         let f = self.fns as usize - 1;
-                        if self.file != 0 || self.fn_params[f] != 0 || self.fn_result[f] != UNIT {
+                        if self.file != 0 || self.fn_params[f] != 0 || self.fn_result[f] != UNIT || self.fn_at[f] != 0 {
                             self.fail(Why::NotYet);
                         }
                         self.main = f as u16;
@@ -290,7 +304,7 @@ impl Compiler {
             self.machine = true;
             return;
         }
-        if self.global[name as usize] == Global::Type || self.find_module(name) != 0 {
+        if self.global_ty[name as usize] & KIND == IS_TYPE || self.find_module(name) != 0 {
             self.fail(Why::Twice);
         }
         self.modules[self.files as usize] = name;
@@ -390,6 +404,20 @@ impl Compiler {
         }
     }
 
+    // Go on to the next {.
+    pub fn until_brace(&mut self) {
+        self.until_brace_or(Tok::LBrace);
+    }
+
+    pub fn until_brace_or(&mut self, tok: Tok) {
+        while self.tok != Tok::LBrace && self.tok != tok {
+            if self.tok == Tok::End {
+                self.fail(Why::Expected);
+            }
+            self.advance();
+        }
+    }
+
     fn skip_braces(&mut self) {
         if self.tok != Tok::LBrace {
             self.fail(Why::Expected);
@@ -400,7 +428,7 @@ impl Compiler {
     fn note_const(&mut self) {
         let name = self.num as usize;
         self.expect_name();
-        if self.global[name] != Global::Nothing {
+        if self.global_ty[name] & KIND != NOTHING {
             self.fail(Why::Twice);
         }
         self.expect(Tok::Colon);
@@ -421,8 +449,7 @@ impl Compiler {
             self.global_val[name] = self.const_value(e);
         }
         self.expect(Tok::Semi);
-        self.global[name] = Global::Const;
-        self.global_ty[name] = ty | self.home();
+        self.global_ty[name] = IS_CONST | ty | self.home();
     }
 
     // A number known now, for the length of an array.
@@ -442,14 +469,14 @@ impl Compiler {
     // `trait A { fn f(&self) -> T; }`
     fn trait_item(&mut self) {
         let name = self.expect_name();
-        if self.global[name as usize] != Global::Nothing || name <= N_LAST {
+        if self.global_ty[name as usize] & KIND != NOTHING || name <= N_LAST {
             self.fail(Why::Twice);
         }
         if self.files > 1 {
             self.fail(Why::NotYet);
         }
         self.traits = true;
-        self.global[name as usize] = Global::Trait;
+        self.global_ty[name as usize] = IS_TRAIT;
         self.global_val[name as usize] = self.fns;
         self.this = SELF;
         self.expect(Tok::LBrace);
@@ -458,23 +485,38 @@ impl Compiler {
             self.note_fn(UNIT);
             self.expect(Tok::Semi);
         }
-        self.global_ty[name as usize] = self.fns;
+        self.global_ty[name as usize] = IS_TRAIT | self.fns;
         self.this = UNIT;
     }
 
-    // `impl A {`, or `impl Trait for A {`
+    // `impl A {`, or `impl Trait for A {`. With `impl<T> A<T> {`, its functions belong to every
+    // type that is made from A, and each is made when it is used.
     fn impl_item(&mut self) {
+        if self.tok == Tok::Less {
+            self.impl_at = self.at;
+            self.skip_angles();
+        }
         let name = self.num;
         let mut from = 0;
         let mut to = 0;
-        if self.tok == Tok::Name && self.global[name as usize] == Global::Trait {
+        if self.tok == Tok::Name && self.global_ty[name as usize] & KIND == IS_TRAIT {
             self.advance();
             self.expect(Tok::For);
             from = self.global_val[name as usize];
-            to = self.global_ty[name as usize];
+            to = self.global_ty[name as usize] - IS_TRAIT;
         }
         let is_trait = to != 0;
-        let ty = self.read_type();
+        let mut ty = 0;
+        if self.impl_at != 0 {
+            let name = self.expect_name();
+            ty = self.named_type(name);
+            if self.shape[ty as usize] != Shape::Template {
+                self.fail(Why::NotYet);
+            }
+            self.skip_angles();
+        } else {
+            ty = self.read_type();
+        }
         if !is_trait && self.shape[ty as usize] == Shape::Word || ty == UNIT || self.is_ref(ty) {
             self.fail(Why::NotYet);
         }
@@ -492,7 +534,7 @@ impl Compiler {
             self.note_fn(ty);
             let m = self.add_member(ty, name, Member::Method, self.fns - 1);
             self.member_info[m as usize] = self.home();
-            if is_trait && !self.in_trait(self.fns - 1, from, to, ty) {
+            if is_trait && self.impl_at == 0 && !self.in_trait(self.fns - 1, from, to, ty) {
                 self.fail_at(Why::Mismatch, at);
             }
             self.skip_braces();
@@ -501,6 +543,7 @@ impl Compiler {
             self.fail(Why::Missing);
         }
         self.this = UNIT;
+        self.impl_at = 0;
     }
 
     // Is this fn of an impl like the one with its name in the trait?
@@ -537,19 +580,36 @@ impl Compiler {
     }
 
     // A fn's name, parameters and result. `of` is the type of its impl.
-    fn note_fn(&mut self, of: u16) {
+    pub fn note_fn(&mut self, of: u16) {
         let f = self.fns as usize;
         if f + 1 >= FNS {
             self.fail(Why::TooMany);
         }
         self.fns += 1;
+        let at = self.at;
         let name = self.expect_name();
         if name < N_MAIN && of == UNIT {
             self.fail(Why::Expected);
         }
         self.fn_name[f] = name;
-        self.fn_first[f] = self.params;
         self.fn_taken[f] = self.taken;
+        if !self.making && (self.tok == Tok::Less || self.impl_at != 0) {
+            // It has type parameters, or its impl has. Only where it is gets noted: it is made
+            // when it is called, for the types it is called with.
+            self.fn_at[f] = TEMPLATE;
+            self.fn_first[f] = self.impl_at;
+            self.fn_result[f] = at;
+            self.fn_name[f] = name | self.file << 12;
+            self.skip_angles();
+            self.expect(Tok::LParen);
+            self.take(Tok::And);
+            self.take(Tok::Mut);
+            self.fn_self[f] = self.is(N_SELF);
+            self.until_brace();
+            return;
+        }
+        self.skip_angles();
+        self.fn_first[f] = self.params;
         self.expect(Tok::LParen);
         if self.this != UNIT {
             self.self_param(f);
@@ -609,7 +669,7 @@ impl Compiler {
         }
     }
 
-    fn add_param(&mut self, ty: u16) {
+    pub fn add_param(&mut self, ty: u16) {
         if self.params as usize >= PARAMS {
             self.fail(Why::TooMany);
         }
@@ -649,7 +709,7 @@ impl Compiler {
                     f += 1;
                 }
                 Tok::Trait => {
-                    f = self.global_ty[self.num as usize];
+                    f = self.global_ty[self.num as usize] - IS_TRAIT;
                     self.skip_past_braces();
                 }
                 Tok::Struct | Tok::Enum => self.skip_past_braces(),
@@ -661,10 +721,15 @@ impl Compiler {
                 Tok::Hash => self.skip_to(Tok::RBracket),
                 Tok::Use | Tok::Mod => self.skip_to(Tok::Semi),
                 Tok::Impl => {
-                    if self.global[self.num as usize] == Global::Trait {
-                        self.skip_to(Tok::For);
+                    if self.tok == Tok::Less {
+                        // these are made when they are used
+                        self.until_brace();
+                    } else {
+                        if self.global_ty[self.num as usize] & KIND == IS_TRAIT {
+                            self.skip_to(Tok::For);
+                        }
+                        self.this = self.read_type();
                     }
-                    self.this = self.read_type();
                     self.expect(Tok::LBrace);
                     while !self.take(Tok::RBrace) {
                         self.take(Tok::Pub);
@@ -681,13 +746,53 @@ impl Compiler {
     }
 
     // There are no braces inside these.
-    fn skip_past_braces(&mut self) {
+    pub fn skip_past_braces(&mut self) {
         self.skip_to(Tok::RBrace);
+    }
+
+    // A fn that was made from one with type parameters: go to where that is, and say what its
+    // type parameters stand for.
+    fn write_made(&mut self, g: u16) {
+        let i = g as usize;
+        let f = (self.fn_taken[i] - MADE) as usize;
+        let more = (self.fn_first[i] + self.fn_params[i]) as usize;
+        let file = self.fn_name[f] >> 12;
+        let mut first = self.param_ty[more + 1];
+        self.this = self.param_ty[more];
+        self.tps = 0;
+        self.tp_base = 0;
+        if self.fn_first[f] != 0 {
+            self.go_to(file, self.fn_first[f]);
+            first += self.type_params(first, TPS as u16);
+        }
+        self.impl_tps = self.tps;
+        self.made_first = first;
+        self.go_to(file, self.fn_result[f]);
+        self.write_fn(g);
+        self.this = UNIT;
+        self.tps = 0;
+        self.tp_end = 0;
+        self.impl_tps = 0;
     }
 
     fn write_fn(&mut self, f: u16) {
         let i = f as usize;
+        if self.fn_at[i] == TEMPLATE {
+            self.until_brace();
+            self.skip_body();
+            return;
+        }
         let types = self.types;
+        let mut from = i;
+        if self.fn_taken[i] >= MADE {
+            from = (self.fn_taken[i] - MADE) as usize;
+        }
+        self.taken_from = self.fn_taken[from];
+        // the one after the last fn of the source can be a made one
+        self.taken_to = self.fn_taken[from + 1];
+        if self.taken_to >= MADE {
+            self.taken_to = self.taken;
+        }
         self.f = f;
         self.in_main = f == self.main;
         self.result = self.fn_result[i];
@@ -696,20 +801,27 @@ impl Compiler {
         self.vars = VARS + 1;
         let start = self.here();
         let mark = self.mark();
+        self.long = false;
+        self.far = false;
         self.body_of(i);
+        if self.far {
+            self.long = true;
+            self.drop_types(types);
+            self.go_back(&mark);
+            self.body_of(i);
+        }
         // If it calls nothing, and has few variables, do it again with its variables in the
         // registers for values that it has no use for. Then it has none to save.
         let vars = VARS + 1 - self.vars_most;
         let light = !self.calls && !self.this_used && vars != 0 && vars <= LAST - self.top_most && self.arguments(i) < ARGS - 1;
         if light {
-            self.check_open(types);
-            self.types = types;
+            self.drop_types(types);
             self.returns = 0;
             self.last = self.top_most;
             self.vars = LAST + 1;
             self.go_back(&mark);
             self.body_of(i);
-            if self.calls {
+            if self.calls || self.far && !self.long {
                 self.fail(Why::TooDeep);
             }
         }
@@ -736,10 +848,16 @@ impl Compiler {
             }
             self.jump_back(start);
         }
-        self.fn_place[i] = place;
-        self.point(self.fn_calls[i], place);
+        self.point(self.fn_at[i], place);
+        self.fn_at[i] = PLACED | place;
+        self.drop_types(types);
+    }
+
+    // The types that a fn made for itself are not needed after it, but for the ones that
+    // something else was made from.
+    fn drop_types(&mut self, types: u16) {
         self.check_open(types);
-        self.types = types;
+        self.types = if self.keep > types { self.keep } else { types };
     }
 
     // The parameters and the body.
@@ -758,11 +876,17 @@ impl Compiler {
         self.in_loop = false;
         self.no_struct = false;
         self.expect_name();
+        self.tps = self.impl_tps;
+        self.tp_end = self.tps;
+        if self.tok == Tok::Less {
+            self.type_params(self.made_first, TPS as u16);
+        }
         self.expect(Tok::LParen);
         self.params_in(i);
         if self.take(Tok::Arrow) {
             self.read_type();
         }
+        self.wants(self.result);
         let e = self.block();
         self.give(e);
         self.land(self.returns);
@@ -773,11 +897,20 @@ impl Compiler {
             return;
         }
         self.add_number(SP, self.frame_most);
-        if !light {
-            for r in self.vars_most..VARS + 1 {
-                self.emit(PO | r);
-            }
+        // Many end alike. Go to the end of one before, if it puts back the same registers and
+        // is near.
+        let first = if light { VARS + 1 } else { self.vars_most };
+        let kind = if self.this_used { 2 } else { 0 } + if self.calls { 1 } else { 0 };
+        let to = self.tail[kind] + first - VARS - 1;
+        if self.tail[kind] != 0 && first >= self.tail_from[kind] && self.pc + 1 - to <= 2048 && (kind != 0 || first <= VARS) {
+            self.jump_back(to);
+            return;
         }
+        for r in first..VARS + 1 {
+            self.emit(PO | r);
+        }
+        self.tail[kind] = self.pc;
+        self.tail_from[kind] = first;
         if self.this_used {
             self.emit(PO | THIS);
         }

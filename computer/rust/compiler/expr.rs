@@ -556,7 +556,7 @@ impl Compiler {
             } else if self.tok == Tok::Dot {
                 self.advance();
                 let name = self.expect_name();
-                if self.tok == Tok::LParen {
+                if self.tok == Tok::LParen || self.tok == Tok::PathSep {
                     e = self.method(e, name, base);
                 } else {
                     e = self.follow_all(e);
@@ -687,7 +687,7 @@ impl Compiler {
             _ => self.advance(),
         }
         match tok {
-            Tok::Name => self.name(n),
+            Tok::Name => self.name(n, at),
             Tok::Num => {
                 // a type can come straight after the number
                 let mut ty = NUM;
@@ -728,14 +728,14 @@ impl Compiler {
                     self.fail(Why::NotYet);
                 }
                 self.broke = true;
-                self.breaks = self.jump(JX, self.breaks);
+                self.breaks = self.jump_on(self.breaks);
                 plain(Val::Unit, NEVER)
             }
             Tok::Continue => {
                 if !self.in_loop {
                     self.fail(Why::Break);
                 }
-                self.continues = self.jump(JX, self.continues);
+                self.continues = self.jump_on(self.continues);
                 plain(Val::Unit, NEVER)
             }
             _ => self.fail_at(Why::Expression, at),
@@ -769,7 +769,14 @@ impl Compiler {
         LOCALS as u16
     }
 
-    fn name(&mut self, name: u16) -> Expr {
+    // The expression that comes next is wanted as this type. That says what a type parameter
+    // stands for, where nothing else does.
+    pub fn wants(&mut self, ty: u16) {
+        self.want = ty;
+        self.want_at = self.at;
+    }
+
+    fn name(&mut self, name: u16, at: u16) -> Expr {
         if name == N_ANY {
             self.fail(Why::Expression);
         }
@@ -783,6 +790,9 @@ impl Compiler {
             }
             return e;
         }
+        if at != self.want_at {
+            self.want = NONE;
+        }
         if name == N_SELF_TYPE {
             if self.this == UNIT {
                 self.fail(Why::Unknown);
@@ -791,39 +801,59 @@ impl Compiler {
         }
         let kind = self.what_is(name);
         let val = self.global_val[name as usize];
-        if kind != Global::Nothing {
+        if kind != NOTHING {
             self.check_seen(self.global_ty[name as usize]);
         }
         match kind {
-            Global::Const => {
+            IS_CONST => {
                 let ty = self.global_ty[name as usize] & 0xFF;
                 if ty == STR {
                     return self.string(self.string_at[val as usize], self.string_file[val as usize]);
                 }
                 plain(Val::Const(val), ty)
             }
-            Global::Fn => self.call(val, plain(Val::Unit, UNIT), self.top),
-            Global::Type => self.in_type(val),
+            IS_FN => self.call(val, plain(Val::Unit, UNIT), self.top),
+            IS_TYPE => self.in_type(val),
             _ => self.machine_call(name),
         }
     }
 
     // After the name of a type: a struct's value, a variant, or a function that belongs to it.
     fn in_type(&mut self, ty: u16) -> Expr {
+        let mut ty = ty;
+        if self.shape[ty as usize] == Shape::Template {
+            // Which of the types made from it: the one that is wanted here, if `::<` doesn't
+            // say. For a fn it can stay open, as the arguments may say.
+            let want = self.want;
+            if want != NONE && self.inner[want as usize] == ty && self.is_made(want) {
+                ty = want;
+            }
+        }
         if self.tok == Tok::LBrace && self.shape[ty as usize] == Shape::Struct && !self.no_struct {
             return self.struct_value(ty);
         }
         if !self.take(Tok::PathSep) {
             self.fail(Why::Expression);
         }
+        if self.take(Tok::Less) {
+            if self.shape[ty as usize] != Shape::Template {
+                ty = self.inner[ty as usize];
+                if ty < FIRST_TYPE {
+                    self.fail(Why::Expected);
+                }
+            }
+            let n = self.type_list(NONE);
+            ty = self.made_from(ty, n);
+            self.expect(Tok::PathSep);
+        }
         let name = self.expect_name();
         let m = self.find_member(ty, name, Member::Variant);
         if m != 0 {
             return self.variant(ty, m as usize);
         }
-        let m = self.find_member(ty, name, Member::Method);
-        self.check_member(m);
-        self.call(self.member_at[m as usize], plain(Val::Unit, UNIT), self.top)
+        let f = self.find_method(ty, name);
+        self.of_type = ty;
+        self.call(f, plain(Val::Unit, UNIT), self.top)
     }
 
     fn temporary(&self, place: Val, ty: u16) -> Expr {
@@ -842,6 +872,7 @@ impl Compiler {
                 self.fail(Why::NotYet);
             }
         } else {
+            self.wants(ty);
             let e = self.inside();
             self.check_value(e, ty);
             self.set(place, e);
@@ -928,12 +959,12 @@ impl Compiler {
             e.can_set = e.can_set && e.in_var();
             return e;
         }
-        let m = self.find_member(ty, name, Member::Method);
-        self.check_member(m);
-        let f = self.member_at[m as usize];
+        let f = self.find_method(ty, name);
         if !self.fn_self[f as usize] {
             self.fail(Why::Unknown);
         }
+        self.of_type = ty;
+        self.want = NONE;
         self.call(f, e, base)
     }
 
@@ -1068,10 +1099,21 @@ impl Compiler {
 
     // Registers in use are kept in the frame while the fn runs, as its arguments take their
     // place. `first` is the value before a dot, if there is one.
+    //
+    // A fn with type parameters is made for the types it is called with. What they are shows as
+    // the arguments are read, so until then it isn't known what it gives.
     pub fn call(&mut self, f: u16, first: Expr, base: u16) -> Expr {
-        let i = f as usize;
+        let mut i = f as usize;
         if f == self.main {
             self.fail(Why::NotYet);
+        }
+        let made = self.fn_at[i] == TEMPLATE;
+        let own = self.tps;
+        let result = self.want;
+        let mut this_ty = self.of_type;
+        self.of_type = NONE;
+        if made {
+            this_ty = self.template(i, this_ty);
         }
         let frame = self.frame;
         for r in FIRST..base + 1 {
@@ -1079,11 +1121,12 @@ impl Compiler {
             self.put(r, place);
         }
         let params = self.fn_params[i];
-        let ty = self.fn_result[i];
+        let mut ty = self.fn_result[i];
         let mut wide = Val::Unit;
-        let all = self.arguments(i);
-        if !self.one[ty as usize] && ty != UNIT && ty != NEVER {
-            wide = self.new_place(ty);
+        let mut all = 0;
+        if !made {
+            all = self.arguments(i);
+            wide = self.result_place(ty);
         }
         // more than the registers for them hold: they wait in the frame
         let many = all > ARGS;
@@ -1101,10 +1144,18 @@ impl Compiler {
         }
         self.top = FIRST - 1;
         while self.tok != Tok::RParen || open {
-            if n >= params && !open {
-                self.fail(Why::Arguments);
+            let mut want = 0;
+            if made {
+                want = self.param_type(i, n, own, this_ty, NONE);
+                if want == NONE {
+                    self.fail(Why::Arguments);
+                }
+            } else {
+                if n >= params && !open {
+                    self.fail(Why::Arguments);
+                }
+                want = self.param_ty[(self.fn_first[i] + n) as usize];
             }
-            let want = self.param_ty[(self.fn_first[i] + n) as usize];
             if n == 0 && self.fn_self[i] {
                 // self, which the value before the dot is for
                 self.this_place = false;
@@ -1123,7 +1174,22 @@ impl Compiler {
                 if open {
                     self.fail(Why::Unknown);
                 }
+                if want != NEVER {
+                    self.wants(want);
+                }
                 let e = self.inside();
+                if want == NEVER {
+                    // the argument says what a type parameter stands for
+                    want = self.param_type(i, n, own, this_ty, e.ty);
+                    if want == NEVER {
+                        // or, for a number without a type, what the call should give
+                        self.result_type(i, own, this_ty, result);
+                        want = self.param_type(i, n, own, this_ty, NONE);
+                        if want == NEVER {
+                            self.fail(Why::NoType);
+                        }
+                    }
+                }
                 self.check_value(e, want);
                 let r = self.argument(e);
                 if many {
@@ -1138,7 +1204,19 @@ impl Compiler {
             }
         }
         self.expect(Tok::RParen);
-        if n != params {
+        if made {
+            if self.param_type(i, n, own, this_ty, NONE) != NONE {
+                self.fail(Why::Arguments);
+            }
+            i = self.made_fn(i, own, this_ty, result) as usize;
+            self.tps = own;
+            ty = self.fn_result[i];
+            all = self.arguments(i);
+            if all > ARGS {
+                self.fail(Why::TooMany);
+            }
+            wide = self.result_place(ty);
+        } else if n != params {
             self.fail(Why::Arguments);
         }
         if k != all {
@@ -1177,16 +1255,17 @@ impl Compiler {
             }
             self.this_in(this, place, pushed);
         }
-        if self.fn_place[i] != 0 {
-            let distance = self.pc + 1 - self.fn_place[i];
+        let place = self.fn_at[i];
+        if place >= PLACED {
+            let distance = self.pc + 1 - (place - PLACED);
             if distance <= 2048 {
                 self.emit(CL | 4096 - distance);
             } else {
                 self.emit(CX);
-                self.emit(ORIGIN + self.fn_place[i]);
+                self.emit(ORIGIN + place - PLACED);
             }
         } else {
-            self.fn_calls[i] = self.jump(CX, self.fn_calls[i]);
+            self.fn_at[i] = self.jump(CX, place);
         }
         if pushed {
             self.emit(PO | THIS);
@@ -1224,6 +1303,186 @@ impl Compiler {
             }
         }
         e
+    }
+
+    // Where a fn puts what it gives, if that doesn't fit a register.
+    fn result_place(&mut self, ty: u16) -> Val {
+        if !self.one[ty as usize] && ty != UNIT && ty != NEVER {
+            return self.new_place(ty);
+        }
+        Val::Unit
+    }
+
+    // ---- functions with type parameters ----
+
+    // Go and read where a fn with type parameters is, from `at` on. There its type parameters
+    // have a meaning: they are the ones from `base` on.
+    fn enter(&mut self, f: usize, at: u16, base: u16, this: u16) {
+        self.back = self.mark();
+        self.back_file = self.file;
+        self.back_this = self.this;
+        self.back_base = self.tp_base;
+        self.back_end = self.tp_end;
+        self.this = this;
+        self.tp_base = base;
+        self.tp_end = self.tps;
+        self.binding = true;
+        self.go_to(self.fn_name[f] >> 12, at);
+    }
+
+    fn exit(&mut self) {
+        let mark = self.back;
+        self.this = self.back_this;
+        self.tp_base = self.back_base;
+        self.tp_end = self.back_end;
+        self.binding = false;
+        self.come_back(&mark, self.back_file);
+    }
+
+    // Start on a call of one. Its type parameters stand for nothing yet, but for the ones that
+    // `::<` gives, and the ones of its impl that show from `of`, the type it is called on. Gives
+    // the type of the impl, or NEVER if that is not known yet.
+    fn template(&mut self, f: usize, of: u16) -> u16 {
+        let first = self.binds;
+        let base = self.tps;
+        let mut n = 0;
+        if self.take(Tok::PathSep) {
+            self.expect(Tok::Less);
+            n = self.type_list(NONE);
+            for k in 0..n {
+                self.add_bind(self.given_ty[(self.given - n + k) as usize]);
+            }
+            self.given -= n;
+        }
+        let mut this = if of == NONE { UNIT } else { of };
+        if self.fn_first[f] != 0 {
+            self.enter(f, self.fn_first[f], base, UNIT);
+            self.type_params(0, 0);
+            this = self.impl_self(of);
+            self.exit();
+        }
+        self.enter(f, self.fn_result[f], base, UNIT);
+        self.advance();
+        if self.tok == Tok::Less {
+            self.type_params(first, n);
+        } else if n != 0 {
+            self.fail(Why::Arguments);
+        }
+        self.exit();
+        self.binds = first;
+        this
+    }
+
+    // After the type parameters of an impl: the type it is for, as far as `hint` shows what
+    // they stand for.
+    fn impl_self(&mut self, hint: u16) -> u16 {
+        if self.tok == Tok::Name && self.global_ty[self.num as usize] & KIND == IS_TRAIT {
+            self.advance();
+            self.expect(Tok::For);
+        }
+        self.hint = hint;
+        self.read_type()
+    }
+
+    // The type of parameter `n` of a fn with type parameters, read where the fn is. A type
+    // parameter that stands for nothing yet takes its meaning from `hint`, the type of the value
+    // that is given. NEVER if it is still not known, and NONE if there is no such parameter.
+    fn param_type(&mut self, f: usize, n: u16, base: u16, this: u16, hint: u16) -> u16 {
+        self.enter(f, self.fn_result[f], base, this);
+        self.advance();
+        self.skip_angles();
+        self.advance();
+        let mut ty = NONE;
+        let mut k = 0;
+        while self.tok != Tok::RParen && k <= n {
+            let by_ref = self.take(Tok::And);
+            let change = self.take(Tok::Mut);
+            if self.take_name(N_SELF) {
+                ty = this;
+                if by_ref && ty != NEVER {
+                    ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, ty, 0);
+                }
+            } else {
+                self.advance();
+                self.expect(Tok::Colon);
+                if k == n {
+                    self.hint = hint;
+                }
+                ty = self.read_type();
+            }
+            self.take(Tok::Comma);
+            k += 1;
+        }
+        self.exit();
+        if k <= n { NONE } else { ty }
+    }
+
+    // Read what a fn with type parameters gives. A type parameter that stands for nothing yet
+    // takes its meaning from `want`, the type that the call should give.
+    fn result_type(&mut self, f: usize, base: u16, this: u16, want: u16) {
+        self.enter(f, self.fn_result[f], base, this);
+        self.until_brace_or(Tok::Arrow);
+        if self.take(Tok::Arrow) {
+            self.hint = want;
+            self.read_type();
+        }
+        self.exit();
+    }
+
+    // The arguments were read. Find the fn that was made for these types, or make it: note it
+    // again, where it is, with its type parameters standing for them.
+    fn made_fn(&mut self, f: usize, base: u16, this: u16, want: u16) -> u16 {
+        let mut this = this;
+        if this == NEVER {
+            self.enter(f, self.fn_first[f], base, UNIT);
+            self.skip_angles();
+            this = self.impl_self(NONE);
+            self.exit();
+        }
+        let count = self.tps - base;
+        self.result_type(f, base, this, want);
+        let mut known = this != NEVER;
+        for k in 0..count {
+            if self.tp_ty[(base + k) as usize] == NONE {
+                known = false;
+            }
+        }
+        let mut g = 0;
+        while g < self.fns && known {
+            let j = g as usize;
+            if self.fn_taken[j] == MADE | f as u16 {
+                let more = (self.fn_first[j] + self.fn_params[j]) as usize;
+                let mut same = self.param_ty[more] == this;
+                for k in 0..count {
+                    if self.bind[(self.param_ty[more + 1] + k) as usize] != self.tp_ty[(base + k) as usize] {
+                        same = false;
+                    }
+                }
+                if same {
+                    break;
+                }
+            }
+            g += 1;
+        }
+        if !known {
+            self.fail(Why::NoType);
+        }
+        if g == self.fns {
+            self.enter(f, self.fn_result[f], base, this);
+            self.binding = false;
+            self.making = true;
+            self.note_fn(this);
+            self.making = false;
+            self.fn_taken[g as usize] = MADE | f as u16;
+            self.add_param(this);
+            self.add_param(self.binds);
+            for k in 0..count {
+                self.add_bind(self.tp_ty[(base + k) as usize]);
+            }
+            self.keep = self.types;
+            self.exit();
+        }
+        g
     }
 
     // A value that is passed by its address. It has to stay the same while the fn runs, as the fn
@@ -1270,10 +1529,11 @@ impl Compiler {
         if ends(self.tok) {
             self.check(UNIT, self.result);
         } else {
+            self.wants(self.result);
             let e = self.expr();
             self.give(e);
         }
-        self.returns = self.jump(JX, self.returns);
+        self.returns = self.jump_on(self.returns);
         self.top = top;
         plain(Val::Unit, NEVER)
     }

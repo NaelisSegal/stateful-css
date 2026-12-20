@@ -23,10 +23,11 @@ fn set_operator(tok: Tok) -> Tok {
 impl Compiler {
     pub fn flow(&mut self) -> Expr {
         let tok = self.tok;
+        let want = self.wanted();
         self.advance();
         match tok {
-            Tok::If => self.if_expr(),
-            Tok::Match => self.match_expr(),
+            Tok::If => self.if_expr(want),
+            Tok::Match => self.match_expr(want),
             Tok::While => self.while_expr(),
             Tok::Loop => self.loop_expr(),
             _ => self.for_expr(),
@@ -86,7 +87,13 @@ impl Compiler {
 
     // ---- blocks and statements ----
 
+    // What is wanted of the expression that starts here, if anything is.
+    fn wanted(&self) -> u16 {
+        if self.at == self.want_at { self.want } else { NONE }
+    }
+
     pub fn block(&mut self) -> Expr {
+        let want = self.wanted();
         self.expect(Tok::LBrace);
         let before = self.mark();
         let no_struct = self.no_struct;
@@ -101,6 +108,7 @@ impl Compiler {
                     ended = true;
                 }
             } else if !self.take(Tok::Semi) {
+                self.wants(want);
                 let e = self.statement();
                 if e.ty == NEVER {
                     ended = true;
@@ -149,6 +157,9 @@ impl Compiler {
         self.expect(Tok::Assign);
         let frame = self.frame;
         let data = self.data;
+        if typed {
+            self.wants(ty);
+        }
         let e = self.expr();
         self.expect(Tok::Semi);
         if typed {
@@ -235,6 +246,9 @@ impl Compiler {
         self.advance();
         let right = self.mark();
         let mut top = self.top;
+        if op == Tok::Assign {
+            self.wants(place.ty);
+        }
         let mut e = self.expr();
         if self.pc != start.pc && right.pc != start.pc && self.writes + self.var_writes != writes {
             // Rust works out the value first and the place after it. Here the place took some
@@ -323,12 +337,13 @@ impl Compiler {
         self.advance();
     }
 
-    fn if_expr(&mut self) -> Expr {
+    fn if_expr(&mut self, want: u16) -> Expr {
         let before = self.mark();
         let locals = self.locals;
         let vars = self.vars;
         let no = self.condition();
         self.top = before.top;
+        self.wants(want);
         let e = self.block();
         self.leave(locals, vars);
         let yes = self.settle_value(e, &before);
@@ -342,11 +357,12 @@ impl Compiler {
         }
         let mut end = 0;
         if yes.ty != NEVER {
-            end = self.jump(JX, 0);
+            end = self.jump_on(0);
         }
         self.land(no);
         self.top = before.top;
-        let e = if self.take(Tok::If) { self.if_expr() } else { self.block() };
+        self.wants(want);
+        let e = if self.take(Tok::If) { self.if_expr(want) } else { self.block() };
         let other = self.settle_value(e, &before);
         self.land(end);
         let ty = self.both(yes.ty, other.ty);
@@ -387,7 +403,7 @@ impl Compiler {
         Subject { e, r, by_ref }
     }
 
-    fn match_expr(&mut self) -> Expr {
+    fn match_expr(&mut self, want: u16) -> Expr {
         let before = self.mark();
         let s = self.subject();
         let top = self.top;
@@ -415,6 +431,7 @@ impl Compiler {
             let no_struct = self.no_struct;
             self.no_struct = false;
             let braces = self.tok == Tok::LBrace;
+            self.wants(want);
             let e = if braces { self.block() } else { self.assign_or_expr() };
             self.no_struct = no_struct;
             let e = self.settle_value(e, &start);
@@ -427,7 +444,7 @@ impl Compiler {
                 self.fail(Why::Expected);
             }
             if e.ty != NEVER && self.tok != Tok::RBrace {
-                end = self.jump(JX, end);
+                end = self.jump_on(end);
             }
             self.land(no);
             self.top = top;
@@ -458,7 +475,7 @@ impl Compiler {
         let is_enum = self.shape[ty as usize] == Shape::Enum;
         if self.tok == Tok::Mut || self.tok == Tok::Name && self.num > N_SELF_TYPE {
             let kind = self.what_is(self.num);
-            if self.tok == Tok::Mut || kind != Global::Const && kind != Global::Type {
+            if self.tok == Tok::Mut || kind != IS_CONST && kind != IS_TYPE {
                 seen.all = true;
                 let can_set = self.take(Tok::Mut);
                 let name = self.expect_name();
@@ -471,6 +488,7 @@ impl Compiler {
             let mut low = 0;
             let mut high = 0;
             if is_enum {
+                self.hint = ty;
                 let of = self.read_type();
                 if self.real(of) != ty {
                     self.fail(Why::Mismatch);
@@ -573,7 +591,7 @@ impl Compiler {
                 e.owner = Owner::Shared;
                 if self.is_any() {
                     self.advance();
-                } else if self.tok == Tok::Name && self.num >= N_MACHINE && self.what_is(self.num) == Global::Nothing || self.tok == Tok::Mut {
+                } else if self.tok == Tok::Name && self.num >= N_MACHINE && self.what_is(self.num) == NOTHING || self.tok == Tok::Mut {
                     let can_set = self.take(Tok::Mut);
                     let name = self.expect_name();
                     self.bind(name, &Subject { e, r: 0, by_ref: s.by_ref }, can_set);

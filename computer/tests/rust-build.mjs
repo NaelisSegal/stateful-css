@@ -35,7 +35,7 @@ export const sources = file => [file, ...[...fs.readFileSync(file, 'utf8').match
 export function result(m, files, place = alone) {
   const [why, at, file, length, data] = m.slice(place.REPORT, place.REPORT + 5);
   if (why) return { error: reasons[why], at, file: path.basename(files[file]), line: fs.readFileSync(files[file], 'latin1').slice(0, at).split('\n').length };
-  return { code: m.slice(place.OUT, place.OUT + length), data, fns: m.slice(place.OUT + length, place.OUT + length + 300) };
+  return { code: m.slice(place.OUT, place.OUT + length), data, fns: m.slice(place.OUT + length, place.OUT + length + 300), used: m.slice(0xFF00, 0xFF0C) };
 }
 export function compile(file, by = usual, files = sources(file)) {
   const out = path.join(tmp, 'out');

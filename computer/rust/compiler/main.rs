@@ -27,19 +27,27 @@ mod items;
 use machine::*;
 use place::*;
 
-const NAMES: usize = 790;
-const LETTERS: usize = 2720; // two to a word
+const NAMES: usize = 850;
+const LETTERS: usize = 2800; // two to a word
 const BUCKETS: usize = 256; // find_name counts on this
 const TYPES: usize = 90;
-const MEMBERS: usize = 520;
+const MEMBERS: usize = 575;
 const PAYLOADS: usize = 40;
-const FNS: usize = 250;
-const PARAMS: usize = 540;
-const TAKEN: usize = 80;
+const FNS: usize = 280;
+const PARAMS: usize = 630;
+const TAKEN: usize = 60;
 const LOCALS: usize = 64;
 const STRINGS: usize = 64;
-const FIXES: usize = 270;
+const FIXES: usize = 200;
 const CHECKED: usize = 6;
+const TPS: usize = 12; // type parameters that mean something at one time
+const BINDS: usize = 120; // the types that all made types and functions were made with
+const GIVEN: usize = 16; // types between < and > that are being read
+const NONE: u16 = 0xFFFF; // no type
+const IS_ENUM: u16 = 8; // with what a struct or enum with type parameters derives: it is an enum
+const TEMPLATE: u16 = 0xFFFF; // the place of a fn with type parameters, which has no code of its own
+const PLACED: u16 = 0x8000; // in fn_at: the rest is where the fn is, and not the calls that wait for that
+const MADE: u16 = 0x8000; // in fn_taken: the fn was made from the one whose number is the rest
 const PUB: u16 = 0x1000; // with a name or member: it is pub. Four bits before it say in which file
 const MACHINE: u16 = 0x8000; // the bit of the machine in `sees`
 const LINE: u16 = 48; // the length of the lines in the library, and where in them the name is
@@ -156,7 +164,7 @@ enum Tok {
 enum Why {
     None, Character, Number, Expected, Item, Type, Expression, Unknown, Twice, Mismatch, NotMut, NotPlace,
     NotConst, Arguments, Index, Zero, Break, TooDeep, TooManyVariables, TooMuchData, TooLong, TooMany,
-    NoMain, NotYet, Missing, NotCopy, NoType, Order,
+    NoMain, NotYet, Missing, NotCopy, NoType, Order, Moved, Borrowed,
 }
 
 // Types are numbers. These come first, and the others get a number as they turn up.
@@ -180,14 +188,20 @@ enum Shape {
     Array,  // of `inner`, `count` of them
     Ref,    // to `inner`
     RefMut,
-    Struct, // with `count` fields
+    Struct, // with `count` fields. `inner` is what it was made from, if it was
     Enum,   // with `count` variants
+    Template, // a struct or enum with type parameters: `inner` is its file and `count` its place
     Open,   // a number type that is still to be settled. `count` is 1 once that matters.
     Same,   // it was settled: the same as `inner`
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Global { Nothing, Const, Fn, Type, Trait }
+// What a name is, outside types. It is kept above the name's type and file, in global_ty.
+const NOTHING: u16 = 0;
+const IS_CONST: u16 = 0x2000;
+const IS_FN: u16 = 0x4000;
+const IS_TYPE: u16 = 0x6000;
+const IS_TRAIT: u16 = 0x8000;
+const KIND: u16 = 0xE000;
 
 // What a name can be inside a type. `at` is a field's place, a variant's number, or a method's
 // number among the functions.
@@ -247,13 +261,13 @@ struct Mark {
 // anything.
 #[derive(Clone, Copy)]
 struct Seen {
-    bits: [u16; 8],
+    bits: [u16; 10],
     count: u16,
     all: bool,
 }
 
 fn no_seen() -> Seen {
-    Seen { bits: [0; 8], count: 0, all: false }
+    Seen { bits: [0; 10], count: 0, all: false }
 }
 
 impl Seen {
@@ -281,31 +295,40 @@ struct Subject {
 }
 
 struct Compiler {
-    // the source: the token being looked at, where it starts, and where the next one might
+    // The sixteen that are used most come first: reaching those takes one word of code, and the
+    // others three.
     tok: Tok,
     num: u16, // a number's value, or a name's number
     at: u16,
     next: u16,
+    pc: u16,
+    top: u16,     // the last register in use for values, the last one there is, and the most used
+    frame: u16, // words of the stack in use, and the most there were
+    file: u16,
+    this: u16,       // the type that Self is
+    vars: u16,    // the lowest register in use for variables
+    locals: u16,
+    fns: u16,
+    data: u16, // words of memory for main in use, and the most there were
+    no_struct: bool, // in `if a {`, the { is not the start of a struct
+    tps: u16,        // type parameters, and which of them have a meaning where the source is read now
+    var_writes: u16, // and to a variable in a register
+
+    // the source: the token being looked at, where it starts, and where the next one might
     end: u16,
 
     // the code
-    pc: u16,
-    top: u16,     // the last register in use for values, the last one there is, and the most used
     last: u16,
     top_most: u16,
-    vars: u16,    // the lowest register in use for variables
     landed: u16,  // the last place a jump was pointed at
     oldest: u16,  // the first jump of the list that was pointed last
     checked: u16, // how many variables are known to be below a limit
     renamed: u16, // the place after an instruction whose result can still go elsewhere
 
     // the fn being written
-    frame: u16, // words of the stack in use, and the most there were
     frame_most: u16,
     vars_most: u16,
     writes: u16,     // how often something was written to memory or a fn was called
-    var_writes: u16, // and to a variable in a register
-    locals: u16,
     returns: u16, // jumps to its end
     result: u16,
     result_at: Val, // the address for a result that doesn't fit a register
@@ -314,13 +337,35 @@ struct Compiler {
     this_used: bool, // a fn without self put something in THIS
     this_place: bool, // the value before a dot is a place, and its address is wanted
     f: u16,
-    data: u16, // words of memory for main in use, and the most there were
     data_most: u16,
     strings: u16,
     const_strings: u16,
     fixes: u16,
-    this: u16,       // the type that Self is
-    no_struct: bool, // in `if a {`, the { is not the start of a struct
+    hint: u16,       // what the type that is read next should be, or NONE. Type parameters get their meaning from it
+    want: u16,       // what the expression that starts at `want_at` should be, or NONE
+    want_at: u16,
+    of_type: u16,    // the type whose fn is called, or NONE
+    binding: bool,   // finding out what type parameters stand for: a type that is not known yet is NEVER
+    making: bool,    // a fn is noted again, for the types it is used with
+    impl_at: u16,    // where the type parameters of the impl are, or 0
+    tp_base: u16,
+    tp_end: u16,
+    back: Mark,      // where to go on after reading a fn with type parameters
+    back_file: u16,
+    back_this: u16,
+    back_base: u16,
+    back_end: u16,
+    far: bool,       // a short jump in this fn was pointed too far
+    long: bool,      // so it is written again, with long ones
+    tail: [u16; 4],  // where a fn ended that puts back the registers that this one has to
+    tail_from: [u16; 4],
+    taken_from: u16, // the names after & in the fn being written, in taken_name
+    taken_to: u16,
+    binds: u16,
+    given: u16,
+    made_first: u16, // for the fn being written: where in `bind` its own types are
+    impl_tps: u16,   // and how many type parameters its impl has
+    keep: u16,       // the types up to here are used by something that stays
 
     // the loop being written
     in_loop: bool,
@@ -341,7 +386,6 @@ struct Compiler {
     traits: bool,
     compares: bool, // the type has derive(PartialEq)
     is_static: bool, // false after a reference type without 'static
-    file: u16,
     files: u16,
     source: u16, // the text file that is the first, or its address
     main: u16,
@@ -350,17 +394,14 @@ struct Compiler {
     types: u16,
     members: u16,
     payloads: u16,
-    fns: u16,
     params: u16,
     taken: u16,
     derives: u16, // 1 for Copy, 2 for PartialEq
 
     name_at: [u16; NAMES],
-    name_key: [u16; NAMES], // its length and hash
-    name_next: [u16; NAMES],
+    name_link: [u16; NAMES], // the next name with the same hash, and above that its length and a bit of the hash
     letters: [u16; LETTERS],
     buckets: [u16; BUCKETS],
-    global: [Global; NAMES],
     global_val: [u16; NAMES], // a const's value, or the number of the fn or type
     global_ty: [u16; NAMES],
     name_member: [u16; NAMES], // the last member of any type with this name
@@ -373,23 +414,28 @@ struct Compiler {
     can_copy: [bool; TYPES],
     can_compare: [bool; TYPES],
     has_ref: [bool; TYPES],  // there is a reference in it
+    bound: [u16; TYPES],     // for a made type: where in `bind` its types are
+    bind: [u16; BINDS],
+    tp_name: [u16; TPS],
+    tp_ty: [u16; TPS], // NONE until it is known
+    given_ty: [u16; GIVEN],
 
-    member: [Member; MEMBERS],
-    member_of: [u16; MEMBERS],
+    member_of: [u16; MEMBERS],   // the type it belongs to, and above that which kind it is
     member_next: [u16; MEMBERS], // another with the same name
     member_at: [u16; MEMBERS],
     member_ty: [u16; MEMBERS],    // a field's type, or the first of a variant's payloads
     member_info: [u16; MEMBERS], // how many payloads. Of a field its order, and where it can be seen
     payload_ty: [u16; PAYLOADS],
 
-    fn_first: [u16; FNS], // its parameters in param_ty
+    // A fn with type parameters has no types here. It keeps where its impl's type parameters are
+    // in fn_first, where its name is in the source in fn_result, and its file above its name.
+    fn_first: [u16; FNS], // its parameters in param_ty. A made fn has two more: Self, and its types in `bind`
     fn_params: [u16; FNS],
     fn_result: [u16; FNS],
-    fn_place: [u16; FNS], // 0 until it is known
-    fn_calls: [u16; FNS],  // calls written before that
+    fn_at: [u16; FNS],     // the calls that were written before its place was known, or PLACED and its place
     fn_self: [bool; FNS],  // its first parameter is self
     fn_name: [u16; FNS],
-    fn_taken: [u16; FNS],  // the names after & in it, in taken_name
+    fn_taken: [u16; FNS],  // the names after & in it, in taken_name. For a made fn, MADE and what it was made from
     param_ty: [u16; PARAMS],
     taken_name: [u16; TAKEN],
 
@@ -435,21 +481,25 @@ fn main() {
         pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, oldest: 0, checked: 0, renamed: 0,
         frame: 0, frame_most: 0, vars_most: VARS + 1, writes: 0, var_writes: 0, locals: 0, returns: 0,
         result: UNIT, result_at: Val::Unit, in_main: false, calls: false, this_used: false, this_place: false, f: 0, data: 0, data_most: 0,
-        strings: 0, const_strings: 0, fixes: 0, this: UNIT, no_struct: false,
+        strings: 0, const_strings: 0, fixes: 0, this: UNIT, hint: NONE, want: NONE, want_at: NONE, of_type: NONE, binding: false, making: false,
+        impl_at: 0, tps: 0, tp_base: 0, tp_end: 0,
+        back: Mark { tok: Tok::End, num: 0, at: 0, next: 0, pc: 0, top: 0, frame: 0, data: 0, strings: 0, fixes: 0 },
+        back_file: 0, back_this: 0, back_base: 0, back_end: 0, far: false, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_struct: false,
         in_loop: false, broke: false, breaks: 0, continues: 0,
         noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],
         sees: 0, is_pub: false, traits: false, compares: false, is_static: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u16, names: 0, letter: 0, types: 0, members: 0, payloads: 0,
         fns: 0, params: 0, taken: 0, derives: 0,
-        name_at: [0; NAMES], name_key: [0; NAMES], name_next: [0; NAMES], letters: [0; LETTERS],
-        buckets: [0; BUCKETS], global: [Global::Nothing; NAMES], global_val: [0; NAMES],
+        name_at: [0; NAMES], name_link: [0; NAMES], letters: [0; LETTERS],
+        buckets: [0; BUCKETS], global_val: [0; NAMES],
         global_ty: [0; NAMES], name_member: [0; NAMES],
         shape: [Shape::Word; TYPES], inner: [0; TYPES], count: [0; TYPES], size: [0; TYPES],
         one: [false; TYPES], can_copy: [false; TYPES], can_compare: [false; TYPES], has_ref: [false; TYPES],
-        member: [Member::Field; MEMBERS], member_of: [0; MEMBERS], member_next: [0; MEMBERS],
+        bound: [0; TYPES], bind: [0; BINDS], tp_name: [0; TPS], tp_ty: [0; TPS], given_ty: [0; GIVEN],
+        member_of: [0; MEMBERS], member_next: [0; MEMBERS],
         member_at: [0; MEMBERS], member_ty: [0; MEMBERS],
         member_info: [0; MEMBERS], payload_ty: [0; PAYLOADS],
-        fn_first: [0; FNS], fn_params: [0; FNS], fn_result: [0; FNS], fn_place: [0; FNS],
-        fn_calls: [0; FNS], fn_self: [false; FNS], fn_name: [0; FNS],
+        fn_first: [0; FNS], fn_params: [0; FNS], fn_result: [0; FNS], fn_at: [0; FNS],
+        fn_self: [false; FNS], fn_name: [0; FNS],
         fn_taken: [0; FNS], param_ty: [0; PARAMS], taken_name: [0; TAKEN],
         local_name: [0; LOCALS], local_ty: [0; LOCALS], local_mut: [false; LOCALS],
         string_at: [0; STRINGS], string_file: [0; STRINGS], string_use: [0; STRINGS], fix: [0; FIXES], copies: [0; 17],
