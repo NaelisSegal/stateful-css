@@ -945,9 +945,11 @@ impl Compiler {
         to
     }
 
-    // The value before the dot, as the method wants it.
+    // The value before the dot, as the method wants it. If it wants a reference to a place whose
+    // address can be worked out later, it gets the place, and `this_place` says so.
     fn receiver(&mut self, e: Expr, want: u16) -> Expr {
         let ty = self.real(e.ty);
+        self.this_place = false;
         if !self.is_ref(want) {
             let e = self.follow_all(e);
             return e;
@@ -964,7 +966,100 @@ impl Compiler {
         if change && !e.can_set {
             self.fail(Why::NotMut);
         }
+        if self.waits(e.val) {
+            self.this_place = true;
+            e.ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, e.ty, 0);
+            return e;
+        }
         self.reference(e, change)
+    }
+
+    // Is this a place that stays where it is while other things are worked out? One that is
+    // reached through a variable does, if nothing can change the variable.
+    fn waits(&self, val: Val) -> bool {
+        match val {
+            Val::Local(_) | Val::Fixed(_) => true,
+            Val::At(r, _) => {
+                if self.is_temp(r) {
+                    return false;
+                }
+                let mut i = self.locals as usize;
+                while i > 0 {
+                    i -= 1;
+                    if let Val::Var(v) = self.local_val[i] {
+                        if v == r {
+                            return !self.local_mut[i];
+                        }
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    // What goes in THIS for a call: `e` as it is, or kept in the frame until the arguments are
+    // in their registers. Nothing if it is this fn's own self.
+    fn this_value(&mut self, e: Expr) -> Expr {
+        let mut e = e;
+        if !self.one[self.real(e.ty) as usize] {
+            // passed by its address
+            e.val = self.owned(e);
+            self.this_place = true;
+        }
+        if self.fn_self[self.f as usize] {
+            let own = match e.val {
+                Val::Var(THIS) => !self.this_place,
+                Val::At(THIS, 0) => self.this_place,
+                _ => false,
+            };
+            if own {
+                return plain(Val::Unit, UNIT);
+            }
+        }
+        if self.this_place {
+            if !self.waits(e.val) {
+                let r = self.address(e.val);
+                e.val = self.new_local(1);
+                self.put(r, e.val);
+                self.this_place = false;
+            }
+            return e;
+        }
+        match e.val {
+            Val::Const(_) => {}
+            Val::Var(_) => if e.can_set {
+                e = self.hold(e);
+            },
+            _ => {}
+        }
+        match e.val {
+            Val::Const(_) | Val::Var(_) => {}
+            _ => {
+                let r = self.to_reg(e);
+                e.val = self.new_local(1);
+                self.put(r, e.val);
+            }
+        }
+        e
+    }
+
+    // Fill THIS before a call. With `pushed`, the stack is one deeper than the frame says.
+    fn this_in(&mut self, e: Expr, place: bool, pushed: bool) {
+        let mut val = e.val;
+        if pushed {
+            if let Val::Local(n) = val {
+                val = Val::Local(n + 1);
+            }
+        }
+        if place {
+            self.address_in(THIS, val);
+            return;
+        }
+        match val {
+            Val::Const(n) => self.number(THIS, n),
+            _ => self.fetch(THIS, val),
+        }
     }
 
     // Registers in use are kept in the frame while the fn runs, as its arguments take their
@@ -982,10 +1077,9 @@ impl Compiler {
         let params = self.fn_params[i];
         let ty = self.fn_result[i];
         let mut wide = Val::Unit;
-        let mut all = params;
+        let all = self.arguments(i);
         if !self.one[ty as usize] && ty != UNIT && ty != NEVER {
             wide = self.new_place(ty);
-            all += 1;
         }
         // more than the registers for them hold: they wait in the frame
         let many = all > ARGS;
@@ -994,35 +1088,48 @@ impl Compiler {
             slots = self.new_local(all);
         }
         let mut n = 0;
-        if first.ty != UNIT {
-            let want = self.param_ty[self.fn_first[i] as usize];
-            let e = self.receiver(first, want);
-            self.check_value(e, want);
-            self.top = FIRST - 1;
-            self.first_argument(e);
-            n = 1;
-            if many {
-                self.put(FIRST, slots);
-                self.top = FIRST - 1;
-            }
-        } else {
-            self.top = FIRST - 1;
+        let mut k = 0; // the arguments that are in registers
+        let mut this = plain(Val::Unit, UNIT);
+        let mut place = false;
+        let mut open = first.ty != UNIT;
+        if !open {
+            self.expect(Tok::LParen);
         }
-        self.expect(Tok::LParen);
-        while self.tok != Tok::RParen {
-            if n >= params {
+        self.top = FIRST - 1;
+        while self.tok != Tok::RParen || open {
+            if n >= params && !open {
                 self.fail(Why::Arguments);
             }
-            let e = self.inside();
-            self.check_value(e, self.param_ty[(self.fn_first[i] + n) as usize]);
-            let more = self.take(Tok::Comma);
-            let r = self.argument(e);
-            if many {
-                self.put(r, offset(slots, n));
+            let want = self.param_ty[(self.fn_first[i] + n) as usize];
+            if n == 0 && self.fn_self[i] {
+                // self, which the value before the dot is for
+                self.this_place = false;
+                let e = if open { self.receiver(first, want) } else { self.inside() };
+                self.check_value(e, want);
+                this = self.this_value(e);
+                place = self.this_place;
                 self.top = FIRST - 1;
+                n = 1;
+                if open {
+                    self.expect(Tok::LParen);
+                    open = false;
+                    continue;
+                }
+            } else {
+                if open {
+                    self.fail(Why::Unknown);
+                }
+                let e = self.inside();
+                self.check_value(e, want);
+                let r = self.argument(e);
+                if many {
+                    self.put(r, offset(slots, k));
+                    self.top = FIRST - 1;
+                }
+                n += 1;
+                k += 1;
             }
-            n += 1;
-            if !more {
+            if !self.take(Tok::Comma) {
                 break;
             }
         }
@@ -1030,11 +1137,11 @@ impl Compiler {
         if n != params {
             self.fail(Why::Arguments);
         }
-        if all != params {
+        if k != all {
             let r = self.new_reg();
             self.address_in(r, wide);
             if many {
-                self.put(r, offset(slots, n));
+                self.put(r, offset(slots, k));
             }
         }
         let kept = self.frame;
@@ -1055,6 +1162,17 @@ impl Compiler {
             self.calls = true;
         }
         self.writes += 1;
+        let mut pushed = false;
+        if this.ty != UNIT {
+            // this fn's own self is there, or a variable
+            pushed = self.fn_self[self.f as usize] || self.vars == LAST && self.last == LAST;
+            if pushed {
+                self.emit(PU | THIS);
+            } else {
+                self.this_used = true;
+            }
+            self.this_in(this, place, pushed);
+        }
         if self.fn_place[i] != 0 {
             let distance = self.pc + 1 - self.fn_place[i];
             if distance <= 2048 {
@@ -1065,6 +1183,9 @@ impl Compiler {
             }
         } else {
             self.fn_calls[i] = self.jump(CX, self.fn_calls[i]);
+        }
+        if pushed {
+            self.emit(PO | THIS);
         }
         if many {
             let mut at = kept;
@@ -1077,7 +1198,7 @@ impl Compiler {
         }
         self.top = base;
         let mut e = plain(Val::Unit, ty);
-        if all != params {
+        if k != all {
             e = self.temporary(wide, ty);
         } else if ty != UNIT && ty != NEVER {
             let r = self.new_reg();
@@ -1099,28 +1220,6 @@ impl Compiler {
             }
         }
         e
-    }
-
-    // The first argument, whose value may be in a register further up.
-    fn first_argument(&mut self, e: Expr) {
-        if !self.one[self.real(e.ty) as usize] {
-            let place = self.owned(e);
-            self.top = FIRST;
-            self.address_in(FIRST, place);
-            return;
-        }
-        match e.val {
-            Val::Const(_) | Val::Test(_) => {
-                self.to_reg(e);
-            }
-            _ => {
-                self.new_reg();
-                if let Val::Reg(FIRST) = e.val {
-                    return;
-                }
-                self.fetch(FIRST, e.val);
-            }
-        }
     }
 
     // A value that is passed by its address. It has to stay the same while the fn runs, as the fn

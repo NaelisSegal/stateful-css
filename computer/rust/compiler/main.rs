@@ -47,10 +47,12 @@ const NAME_AT: u16 = 6;
 // Registers. R0 is always zero. R1 to R3 are for a moment's use. Values that an expression is
 // still working on are in FIRST to LAST. Arguments and results travel there too. Variables are
 // in the ones from VARS down to LAST + 1, and the rest of them are on the stack. A function puts
-// back the variable registers it used.
+// back the variable registers it used. `self` comes in THIS and not with the other arguments, so
+// that a method which calls another one of its own has nothing to move.
 const FIRST: u16 = 4;
 const LAST: u16 = 8;
-const VARS: u16 = 13;
+const VARS: u16 = 12;
+const THIS: u16 = 13; // self, in a fn that has one. A fn leaves it as it was.
 const SP: u16 = 14;
 const LINK: u16 = 15;
 const ARGS: u16 = 5; // how many arguments go in registers
@@ -306,6 +308,8 @@ struct Compiler {
     result_at: Val, // the address for a result that doesn't fit a register
     in_main: bool,
     calls: bool,
+    this_used: bool, // a fn without self put something in THIS
+    this_place: bool, // the value before a dot is a place, and its address is wanted
     f: u16,
     data: u16, // words of memory for main in use, and the most there were
     data_most: u16,
@@ -424,7 +428,7 @@ fn main() {
         tok: Tok::End, num: 0, at: 0, next: 0, end: 0,
         pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, renamed: 0,
         frame: 0, frame_most: 0, vars_most: VARS + 1, writes: 0, var_writes: 0, locals: 0, returns: 0,
-        result: UNIT, result_at: Val::Unit, in_main: false, calls: false, f: 0, data: 0, data_most: 0,
+        result: UNIT, result_at: Val::Unit, in_main: false, calls: false, this_used: false, this_place: false, f: 0, data: 0, data_most: 0,
         strings: 0, const_strings: 0, fixes: 0, this: UNIT, no_struct: false,
         in_loop: false, broke: false, breaks: 0, continues: 0,
         noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],

@@ -26,12 +26,12 @@ impl Compiler {
         self.emit_a(LI, FIRST, 1);
         self.number(1, ORIGIN + 1);
         self.emit_abc(LD, SP, 1, 0);
-        for r in LAST + 1..VARS + 1 {
+        for r in LAST + 1..THIS + 1 {
             self.emit(PO | r);
         }
         self.emit(PO | LINK);
         self.emit(RT);
-        let mut r = VARS;
+        let mut r = THIS;
         self.emit(PU | LINK);
         while r > LAST {
             self.emit(PU | r);
@@ -603,8 +603,8 @@ impl Compiler {
         }
         self.fn_result[f] = ty;
         // the last register for arguments is the last one for values and variables
-        let wide = if self.one[ty as usize] { 0 } else { 1 };
-        if self.fn_params[f] + wide > VARS - FIRST + 1 {
+        // a fn without self can have an argument in THIS too
+        if self.arguments(f) > THIS - FIRST + if self.fn_self[f] { 0 } else { 1 } {
             self.fail(Why::TooMany);
         }
     }
@@ -700,7 +700,7 @@ impl Compiler {
         // If it calls nothing, and has few variables, do it again with its variables in the
         // registers for values that it has no use for. Then it has none to save.
         let vars = VARS + 1 - self.vars_most;
-        let light = !self.calls && vars != 0 && vars <= LAST - self.top_most && self.arguments(i) < ARGS - 1;
+        let light = !self.calls && !self.this_used && vars != 0 && vars <= LAST - self.top_most && self.arguments(i) < ARGS - 1;
         if light {
             self.check_open(types);
             self.types = types;
@@ -722,6 +722,9 @@ impl Compiler {
             place = self.here();
             if self.calls {
                 self.emit(PU | LINK);
+            }
+            if self.this_used {
+                self.emit(PU | THIS);
             }
             let mut r = if light { 0 } else { VARS };
             while r >= self.vars_most {
@@ -749,6 +752,7 @@ impl Compiler {
         self.frame = 0;
         self.frame_most = 0;
         self.calls = false;
+        self.this_used = false;
         self.locals = 0;
         self.in_loop = false;
         self.no_struct = false;
@@ -773,24 +777,28 @@ impl Compiler {
                 self.emit(PO | r);
             }
         }
+        if self.this_used {
+            self.emit(PO | THIS);
+        }
         if self.calls {
             self.emit(PO | LINK);
         }
         self.emit(RT);
     }
 
-    // How many arguments it gets, with the address for its result.
-    fn arguments(&self, i: usize) -> u16 {
+    // How many arguments it gets in registers: self is not one of them, and the address for its
+    // result is.
+    pub fn arguments(&self, i: usize) -> u16 {
         let result = self.fn_result[i];
         let wide = !self.one[result as usize] && result != UNIT && result != NEVER;
-        self.fn_params[i] + if wide { 1 } else { 0 }
+        self.fn_params[i] + if wide { 1 } else { 0 } - if self.fn_self[i] { 1 } else { 0 }
     }
 
     // Take the arguments out of the registers they came in.
     fn params_in(&mut self, i: usize) {
         let all = self.arguments(i);
-        let wide = all != self.fn_params[i];
         let mut n = 0;
+        let mut from = FIRST;
         while !self.take(Tok::RParen) {
             let by_ref = self.take(Tok::And);
             let can_set = self.take(Tok::Mut);
@@ -799,9 +807,27 @@ impl Compiler {
                 self.read_type();
             }
             let ty = self.param_ty[(self.fn_first[i] + n) as usize];
-            let from = FIRST + n;
             let mut place = Val::Unit;
             let mut pointer = Val::Unit;
+            n += 1;
+            if name == N_SELF {
+                // it is in THIS, and stays there unless the fn may change it
+                place = if self.one[ty as usize] { Val::Var(THIS) } else { Val::At(THIS, 0) };
+                if can_set && !by_ref {
+                    if self.one[ty as usize] {
+                        place = self.new_home(name, ty);
+                        self.put_argument(THIS, place);
+                    } else {
+                        place = self.new_place(ty);
+                        self.copy_words(place, Val::At(THIS, 0), self.size[ty as usize]);
+                    }
+                }
+                self.declare(name, ty, place, can_set && !by_ref);
+                self.take(Tok::Comma);
+                continue;
+            }
+            from += 1;
+            let from = from - 1;
             if self.one[ty as usize] {
                 // the last arguments came in the registers that are for variables
                 place = if all > ARGS { self.new_local(1) } else { self.new_home(name, ty) };
@@ -814,7 +840,6 @@ impl Compiler {
                 }
                 if let Val::Var(r) = pointer {
                     self.declare(name, ty, Val::At(r, 0), false);
-                    n += 1;
                     self.take(Tok::Comma);
                     continue;
                 }
@@ -822,12 +847,11 @@ impl Compiler {
                 self.copy_words(place, Val::At(from, 0), self.size[ty as usize]);
             }
             self.declare(name, ty, place, can_set && !by_ref);
-            n += 1;
             self.take(Tok::Comma);
         }
-        if wide {
+        if from - FIRST != all {
             self.result_at = if all > ARGS { self.new_local(1) } else { self.new_home(0, U16) };
-            self.put_argument(FIRST + n, self.result_at);
+            self.put_argument(from, self.result_at);
         }
     }
 

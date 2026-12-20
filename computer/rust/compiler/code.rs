@@ -416,7 +416,9 @@ impl Compiler {
         if !self.one[ty as usize] {
             return self.new_place(ty);
         }
-        if self.vars == self.last + 1 {
+        // a fn without self has THIS for a variable too, as the last one
+        let spare = self.last == LAST && !self.fn_self[self.f as usize];
+        if self.vars == if spare { LAST } else { self.last + 1 } {
             return self.new_local(1);
         }
         for i in self.fn_taken[self.f as usize]..self.fn_taken[self.f as usize + 1] {
@@ -425,6 +427,10 @@ impl Compiler {
             }
         }
         self.vars -= 1;
+        if spare && self.vars == LAST {
+            self.this_used = true;
+            return Val::Var(THIS);
+        }
         if self.vars < self.vars_most {
             self.vars_most = self.vars;
         }
