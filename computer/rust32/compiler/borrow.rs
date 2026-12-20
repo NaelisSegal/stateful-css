@@ -278,11 +278,12 @@ impl Compiler {
     }
 
     // A value with these lives goes where the lives are `outer` and `inner`. What is behind a &mut
-    // can be changed on both sides.
+    // can be changed on both sides. The prelude's own structs only join what they are given, and
+    // what it calls says the rest in its signature.
     pub fn flow_both(&mut self, has: (u32, u32), outer: u32, inner: u32, ty: u32) {
         self.flow_on(has.0, outer);
         self.flow_on(has.1, inner);
-        if has.1 > 1 && self.has_mut[self.real(ty) as usize] {
+        if has.1 > 1 && self.has_mut[self.real(ty) as usize] && self.file != PRELUDE {
             self.flow_on(inner, has.1);
         }
     }
@@ -802,6 +803,9 @@ impl Compiler {
             self.fail(Why::TooMany);
         }
         self.life_name[self.life_end as usize] = name;
+        for k in 0..3 {
+            self.life_same[self.life_end as usize][k] = 0;
+        }
         self.life_end += 1;
     }
 
@@ -837,18 +841,110 @@ impl Compiler {
                 let name = self.expect_name();
                 self.name_tp(name);
                 if self.take(Tok::Colon) {
+                    self.same_lives(name);
                     self.skip_bound(true);
                 }
                 if !self.take(Tok::Comma) || self.tok == Tok::More {
                     break;
                 }
             }
+            self.close_angle();
+            let mark = self.mark();
+            self.find_where(self.tps);
+            self.reread(&mark);
+            return;
         }
         self.close_angle();
     }
 
+    // What type parameter `name` has to be able to do starts here. If that is
+    // `Iterator<Item = X>` or `FromIterator<X>`, what it has in it lasts as long as what X names. Up to three names
+    // are kept, and of them only one can be a lifetime or a type parameter.
+    pub fn same_lives(&mut self, name: u32) {
+        let mut i = self.life_end as usize;
+        while i > self.life_base as usize {
+            i -= 1;
+            if self.life_name[i] == name + TP_NAME {
+                break;
+            }
+        }
+        let from = self.is(N_FROM_ITERATOR);
+        if i == LIVES || !from && !self.is(N_ITERATOR) && !self.is(N_INTO_ITERATOR) || self.life_name[i] != name + TP_NAME {
+            return;
+        }
+        let mark = self.mark();
+        self.advance();
+        let mut n = 0;
+        if self.take(Tok::Less) && (from || self.take_name(N_ITEM) && self.take(Tok::Assign)) {
+            let mut depth = 1u32;
+            while depth != 0 && self.tok != Tok::End && self.tok != Tok::LBrace {
+                let is = self.num;
+                if self.take(Tok::PathSep) {
+                    self.advance();
+                    continue;
+                }
+                match self.tok {
+                    Tok::Less => depth += 1,
+                    Tok::More => depth -= 1,
+                    Tok::Shr => depth -= if depth > 1 { 2 } else { 1 },
+                    Tok::Life => n = self.same_one(i, n, is),
+                    Tok::Name => if is == N_SELF_TYPE {
+                        for k in self.life_base..self.impl_lives {
+                            n = self.same_one(i, n, self.life_name[k as usize]);
+                        }
+                    } else {
+                        n = self.same_one(i, n, is + TP_NAME);
+                    },
+                    _ => {}
+                }
+                self.advance();
+            }
+        }
+        if n > 3 {
+            self.life_same[i][0] = 0;
+            self.life_same[i][1] = 0;
+            self.life_same[i][2] = 0;
+        }
+        self.reread(&mark);
+    }
+
+    fn same_one(&mut self, i: usize, n: usize, name: u32) -> usize {
+        if n < 3 {
+            self.life_same[i][n] = name;
+        }
+        n + 1
+    }
+
+    fn same_as(&self, name: u32) -> u32 {
+        let mut name = name;
+        for deep in 0..4 {
+            let mut is = 0;
+            for i in self.life_base..self.life_end {
+                if self.life_name[i as usize] == name {
+                    for k in 0..3 {
+                        let other = self.life_same[i as usize][k];
+                        for j in self.life_base..self.life_end {
+                            if other != 0 && self.life_name[j as usize] == other && other != is {
+                                if is != 0 {
+                                    return name;
+                                }
+                                is = other;
+                            }
+                        }
+                    }
+                }
+            }
+            if is == 0 {
+                return name;
+            }
+            name = is;
+        }
+        name
+    }
+
     // The bit of a lifetime, or of a type parameter.
     pub fn life_bit(&mut self, name: u32) -> u32 {
+        let name = self.same_as(name);
         let mut lives = 0;
         let mut tps = 0;
         let mut found = 0;

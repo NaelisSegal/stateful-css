@@ -4,7 +4,7 @@
 // down here too, and what this compiler can't do it has to say.
 //
 //   node computer/tests/rust32.mjs                            everything, with 80 random programs
-//   node computer/tests/rust32.mjs programs wrong strict borrows closures random patterns large        some of it
+//   node computer/tests/rust32.mjs programs wrong strict borrows closures iterators random patterns large        some of it
 //   FUZZ=1000 SEED=5000 node computer/tests/rust32.mjs random
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -17,6 +17,7 @@ import { program } from './rust32-random.mjs';
 import { patterns } from './rust32-patterns.mjs';
 import { helpers, start, programs as borrowing, later, borrows as borrower } from './rust32-borrows.mjs';
 import * as closing from './rust32-closures.mjs';
+import * as going from './rust32-iterators.mjs';
 import { single, modules, right, borrows } from './rust-strict.mjs';
 import { wrong, notYet } from './rust-wrong.mjs';
 
@@ -108,19 +109,27 @@ if (part('strict')) {
 }
 
 // Programs that rustc judges too, and some that are right and can't be done yet
-const byHand = async (name, programs, later) => {
-  const got = await each(programs, t => judge({ main: head + start + t }, false));
-  await each(later, async t => { const file = write({ main: head + start + t }), [r, c] = await Promise.all([native(file), here(file)]); tidy(file); if (r.status || !c.error) odd.push(`${t}: ${r.status ? 'rustc turns it down' : 'this can be done now'}`); });
+const byHand = async (name, programs, later, first = start) => {
+  const got = await each(programs, t => judge({ main: head + first + t }, false));
+  await each(later, async t => { const file = write({ main: head + first + t }), [r, c] = await Promise.all([native(file), here(file)]); tidy(file); if (r.status || !c.error) odd.push(`${t}: ${r.status ? 'rustc turns it down' : 'this can be done now'}`); });
   console.log(`${name}: ${count(got)}, ${later.length} for later`);
 };
 if (part('closures')) await byHand('closures', closing.programs, closing.later);
+if (part('iterators')) {
+  await byHand('iterators', going.programs, going.later, going.start);
+  await each(going.runs, async t => {
+    const file = write({ main: head + going.start + t }), [r, c] = await Promise.all([native(file), here(file)]);
+    const is = r.status ? 'rustc: ' + r.stderr : c.error ?? (await same(file, c)).odd; if (is) odd.push(`${t}: ${is}`); tidy(file);
+  });
+  console.log(`iterators: ${going.runs.length} run`);
+}
 if (part('borrows')) {
   await byHand('borrows', borrowing, later);
   // Many random functions in one file for rustc, which says what is wrong in each, and one by one here
   const first = +(process.env.SEED ?? 1), n = +(process.env.FUZZ ?? 80) * 10, per = 100, seen = {}; let strict = 0;
   const note = k => { seen[k] = (seen[k] ?? 0) + 1; };
   await each(Array.from({ length: Math.ceil(n / per) }, (_, i) => first + i * per), async at => {
-    const texts = new Map(Array.from({ length: per }, (_, i) => { const b = borrower(at + i, (at + i) % 2 === 0); return [at + i, `fn f${at + i}${b.before}${b.body}`]; }));
+    const texts = new Map(Array.from({ length: per }, (_, i) => { const b = borrower(at + i, (at + i) % 2 === 0, (at + i) % 3 === 0); return [at + i, `fn f${at + i}${b.before}${b.body}`]; }));
     let bad, types = 1;
     while (types) {
       types = 0; bad = new Map(); let text = head + helpers, line = text.split('\n').length; const where = [];
@@ -144,11 +153,11 @@ if (part('borrows')) {
   console.log(`borrows: ${n} random:`, seen);
 }
 
-for (const kind of ['random', 'closures']) if (part(kind)) {
+for (const kind of ['random', 'closures', 'iterators']) if (part(kind)) {
   const first = +(process.env.SEED ?? 1), n = +(process.env.FUZZ ?? 80), seen = {}; let panics = 0, steps = 0;
   const note = k => { seen[k] = (seen[k] ?? 0) + 1; };
   await each(Array.from({ length: n }, (_, i) => first + i), async seed => {
-    const text = program(seed, undefined, kind === 'closures'), wasm = /\b[ui]size\b/.test(text.slice(text.indexOf('struct P'), text.indexOf('struct Q'))), file = write({ main: text }), keep = what => { odd.push(`${kind} ${seed}: ${what}`); if (process.env.KEEP) fs.copyFileSync(file, path.join(process.env.KEEP, kind[0] + seed + '.rs')); };
+    const text = kind === 'iterators' ? going.chains(seed) : program(seed, undefined, kind === 'closures'), wasm = /\b[ui]size\b/.test(text.slice(text.indexOf('struct P'), text.search(/struct (Q|Down)/))), file = write({ main: text }), keep = what => { odd.push(`${kind} ${seed}: ${what}`); if (process.env.KEEP) fs.copyFileSync(file, path.join(process.env.KEEP, kind[0] + seed + '.rs')); };
     const [built, c] = await Promise.all([native(file, false, wasm), here(file)]);
     if (built.status) { if (/error\[E0(499|50\d|38\d|525|59\d|7\d\d)\]/.test(built.stderr)) { if (c.error) note('borrowed'); else keep('a borrow that is wrong: ' + built.stderr.slice(0, 500)); } else if (/error\[E0(689|28\d)\]/.test(built.stderr)) { if (c.error) note('type left out'); else keep('rustc wants a type'); } else if (/literal out of range/.test(built.stderr) && c.error === 'Number') note('too big'); else keep('rustc: ' + built.stderr.slice(0, 500)); }
     else if (c.error) { if (cant.test(c.error)) { note(c.error); if (process.env.FIND === c.error) keep(`${c.error} on line ${c.line}`); } else if (/^(Zero|Number|Index)$/.test(c.error) && (!wasm && (await run(file + '.exe', [], { MACHINE_OUT: file + '.mem' })).status === 101 || (await native(file, true)).status)) note('known to panic'); else keep(`${c.error} on line ${c.line}`); }

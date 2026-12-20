@@ -7,7 +7,7 @@ import { build, compile, preludeText, tmp, withPlace } from '../rust32/build.mjs
 
 export const map = {
   TABLE:0x2000, POOL:0x2140, POOL_END:0x10000, COMPILER:0x10000,
-  REPORT:0x28000, SOURCE:0x28005, PROGRAM:0x28010, PROGRAM_END:0x37cb0,
+  REPORT:0x29000, SOURCE:0x29005, PROGRAM:0x29010, PROGRAM_END:0x37cb0,
   BLANK:0x37cb0, SEED:0x37cde, CURSOR:0x37cdf, SCREEN:0x37ce0, NONE:0xffffffff
 };
 // On C12 sums wrap, and the numbers behind random() need that. Here it has to be asked for.
@@ -46,8 +46,8 @@ export const library = write('library.rs',lines.map(l => l.padEnd(47) + '\n').jo
 const place = { ORIGIN:map.PROGRAM, REPORT:map.REPORT, SOURCE:map.SOURCE, OUT:map.PROGRAM,
   MOST:map.PROGRAM_END - map.PROGRAM, LIBRARY:1, PRELUDE:5, HEAP_END:map.PROGRAM_END,
   // The shell clears these tables on every compile. Keep more room for compiler code.
-  NAMES:768, TYPES:256, MEMBERS:512, FNS:256, PARAMS:600, BINDS:256, FIXES:160,
-  NOTES:1024, PATHS:384, HOMES:128, REGIONS:224, FLOWS:224 };
+  NAMES:768, TYPES:352, MEMBERS:640, FNS:500, PARAMS:1000, BINDS:704, FIXES:160,
+  NOTES:896, PATHS:320, HOMES:128, REGIONS:400, FLOWS:448 };
 // `user` is the compiler that runs there, built by rustc
 export const user = build(place);
 export const compiler = checked(compile(user.main,build({ORIGIN:map.COMPILER})));

@@ -48,6 +48,20 @@ It adds what people who write Rust would miss first:
   closure is wanted. A closure captures single fields, as in Rust 2021. See
   [closure.rs](compiler/closure.rs).
 
+* **Iterators**: `impl Iterator for` a type of your own, `for` over anything that is one or can
+  become one, ranges as values, and chains: map, filter, filter_map, flat_map, flatten, zip,
+  chain, enumerate, rev, skip, take, step_by, skip_while, take_while, inspect, peekable, cloned,
+  copied, by_ref, and what ends them: collect into a Vec or String, sum, product, fold, reduce,
+  count, min, max, the _by_key ones, any, all, find, find_map, position, nth, last, partition and
+  for_each. They are ordinary Rust in the [prelude](prelude.rs), and nothing happens until
+  something asks for the next one. `impl Iterator<Item = T>` can be the type of a parameter.
+* **`vec![]`**, extend, retain, sort_by_key, windows, chunks, chars, bytes, and the methods of
+  Option and Result that take a closure.
+
+`-> impl Iterator`, `sort_by` and Ordering, a variant as a function (`.map(Some)`), extending a
+Vec of numbers with references, and a closure that gives a chain with a closure in it are not
+there yet. The compiler says so.
+
 A closure can't give another closure yet, and `dyn Fn`, `-> impl Fn` and `fn(A) -> B` as a type
 are not there. Its parameters need a type if they are patterns and nothing says what they are.
 
@@ -55,6 +69,15 @@ The [borrow checker](compiler/borrow.rs) is stricter than rustc in one way. A re
 lifetime of its own, and everything further in a value has one together. So after
 `let t = (&a, &b);` both references are taken to last as long as the shorter one. Bounds on
 lifetimes (`'b: 'a`, `T: 'a`) and `ref mut` are not there yet.
+
+With iterators that shows in two places. What a closure in a chain borrows counts as part of
+what the chain gives, so `all.iter().filter(|p| p.far > min).next()` can't be returned when
+`min` is a variable of the fn: with `move |p|` it can. And a reference that is copied out of a
+`Vec<&T>` by a chain is taken to last no longer than that Vec.
+
+**Not yet a subset of Rust in one way:** a fn with type parameters is only checked for the types
+it is used with. `fn f<T>(a: T, b: T) -> bool { a == b }` needs `T: PartialEq`. rustc turns it
+down, and this takes it if `T` is always something that can be compared.
 
 A part of a `&str` (`&s[1..3]`) is not there yet, and neither are patterns for slices, `<` on
 tuples, and tuples of which a part is `()`.
@@ -73,8 +96,8 @@ gives a number type a method that numbers have already, the compiler says it can
 | 38000–3FFFE | stack |
 | 3FFFF | output panel |
 
-The [layout](compiler/place.rs) leaves about 15,000 words free below the report
-with the current 55,843 words of code and 76,027 words of tables. The
+The [layout](compiler/place.rs) leaves about 10,000 words free below the report
+with the current 59,250 words of code and 77,814 words of tables. The
 compiler can grow until either the first region or the output region fills.
 The OS has a [separate layout](../c32/os-image.mjs).
 
@@ -90,7 +113,7 @@ allow 2,048 slots each, 600 functions and 1,024 types. A type's number can have
 
 * `node computer/tests/c32.mjs model` builds A with the host version,
   executes A on the model using the same source files and compares B with A.
-  The model reproduced all 55,843 words in 158,554,816 instructions.
+  The model reproduced all 59,250 words in 173,821,178 instructions.
 * `node computer/tests/c32.mjs compiler` boots A in Chrome with a short Rust
   program as input. It compares the result to the host compiler and checks
   the CSS machine against the model, including all 262,144 memory words.
@@ -104,6 +127,10 @@ allow 2,048 slots each, 600 functions and 1,024 types. A type's number can have
 * `node computer/tests/rust32.mjs borrows` makes random functions that move, borrow and give
   back things, and asks rustc about each. Of the last 5,000, 2,954 were wrong and the compiler
   turned down all of them. Of the 2,009 that were right it turned down 3: two for the tuple above.
+  With iterators in them, 7,013 of 12,900 were wrong and all were turned down. Of the 5,842 that
+  were right it turned down 10, and four of those were a mistake that is mended.
+* `node computer/tests/rust32.mjs iterators` makes random chains of iterators, over every
+  number type, and compares what they leave in memory.
 * `C32=1 node computer/tests/os.mjs` types at the operating system on the model: random keys
   in the editor, random files, and programs compared with rustc.
 * `node computer/tests/c32.mjs itself` runs the full self-build in Chrome.
@@ -115,7 +142,6 @@ These changes are future work. Keep testing each addition both with rustc
 and with the compiler compiling itself. An unsupported case should produce
 a diagnostic before a program runs.
 
-1. **Iterators.** Specialize iterator
-   state and `next` for concrete types, then implement adapters in the
-   prelude. Measure code growth per specialization. Start with borrowed
-   slice traversal, map and filter, including early exit and mutable captures.
+1. **Check the body of a fn with type parameters by itself**, with types about which only the
+   bounds are known.
+2. `-> impl Iterator` and `-> impl Fn`, `sort_by` with Ordering, `ref mut`, `'b: 'a`.

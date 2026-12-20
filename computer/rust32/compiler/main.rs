@@ -11,6 +11,7 @@
 //   expr.rs    operators, and everything else that gives a value
 //   call.rs    calls, and functions with type parameters
 //   closure.rs closures, and what type parameters like F: Fn(A) -> B say
+//   iter.rs    iterators and ranges
 //   flow.rs    blocks, statements, if, match and loops
 //   pattern.rs patterns, and whether a match takes everything
 //   borrow.rs  whether what was moved or borrowed is used, and how long references last
@@ -31,6 +32,7 @@ mod flow;
 mod pattern;
 mod borrow;
 mod closure;
+mod iter;
 mod items;
 use closure::*;
 use machine::*;
@@ -43,7 +45,7 @@ const MEMBERS: usize = 2048;
 const PAYLOADS: usize = 160;
 const FNS: usize = 600;
 const PARAMS: usize = 1800;
-const TAKEN: usize = 160;
+const TAKEN: usize = 224;
 const LOCALS: usize = 64;
 const STRINGS: usize = 96;
 const WORD: u32 = 0x100; // in string_file: not a string, but one word, which is in string_at
@@ -57,13 +59,13 @@ const PATS: usize = 640;
 const ROWS: usize = 512;
 const CELLS: usize = 2048;
 const LOOPS: usize = 12; // loops inside each other
-const TPS: usize = 12; // type parameters that mean something at one time
+const TPS: usize = 32; // type parameters that mean something at one time
 const BINDS: usize = 2048; // the types that all made types and functions were made with
 const NOTES: usize = 2048; // what a fn does with its variables: see borrow.rs
 const PATHS: usize = 640;
 const HOMES: usize = 192;
-const REGIONS: usize = 384; // less than 4096
-const FLOWS: usize = 448;
+const REGIONS: usize = 512; // less than 4096
+const FLOWS: usize = 640;
 const KNOWS: usize = 32;
 const WAITS: usize = 256;
 const LIVES: usize = 48;
@@ -188,36 +190,61 @@ const N_WHERE: u32 = 63;
 const N_FN: u32 = 64; // these three in this order
 const N_FN_MUT: u32 = 65;
 const N_FN_ONCE: u32 = 66;
-const N_OS: u32 = 67;
-const N_LAST: u32 = 67; // a program can't give these names to its own things
-const N_ALLOW: u32 = 68;
-const N_PATH: u32 = 69;
-const N_CLONE_FN: u32 = 70;
-const N_OPTION: u32 = 71;
-const N_RESULT: u32 = 72;
-const N_VEC: u32 = 73;
-const N_BOX: u32 = 74;
-const N_STRING: u32 = 75;
-const N_HEAP: u32 = 76; // from here on: what only the prelude can ask for
-const N_SIZE_OF: u32 = 77;
-const N_CAST: u32 = 78;
-const N_TAKE: u32 = 79;
-const N_PANIC: u32 = 80;
-const N_ASSERT: u32 = 81;
-const N_WRAPPING_ADD: u32 = 82;
-const N_WRAPPING_SUB: u32 = 83;
-const N_WRAPPING_MUL: u32 = 84;
-const N_WRAPPING_NEG: u32 = 85;
-const N_WRAPPING_DIV: u32 = 86;
-const N_WRAPPING_REM: u32 = 87;
-const N_WRAPPING_SHL: u32 = 88;
-const N_WRAPPING_SHR: u32 = 89;
-const N_MIN: u32 = 90;
-const N_MAX: u32 = 91;
-const N_BITS: u32 = 92;
-const N_SLICE: u32 = 93; // what the methods of slices belong to, in the prelude
-const N_0: u32 = 94; // from here on the names of the fields of `struct A(u32, u32)`
-const N_WORDS: u32 = 105; // how many there are
+const N_TYPE: u32 = 67;
+const N_ITERATOR: u32 = 68;
+const N_ITERATORS: u32 = 69; // what the methods of all iterators belong to, in the prelude
+const N_INTO_ITERATOR: u32 = 70;
+const N_FROM_ITERATOR: u32 = 71;
+const N_OS: u32 = 72;
+const N_LAST: u32 = 72; // a program can't give these names to its own things
+const N_ALLOW: u32 = 73;
+const N_PATH: u32 = 74;
+const N_CLONE_FN: u32 = 75;
+const N_OPTION: u32 = 76;
+const N_RESULT: u32 = 77;
+const N_VEC: u32 = 78;
+const N_BOX: u32 = 79;
+const N_STRING: u32 = 80;
+const N_ITEM: u32 = 81;
+const N_NEXT: u32 = 82;
+const N_INTO_ITER: u32 = 83;
+const N_INTO_ITER_TYPE: u32 = 84;
+const N_ITER: u32 = 85;
+const N_ITER_MUT: u32 = 86;
+const N_RANGE: u32 = 87;
+const N_RANGE_SAME: u32 = 88; // a..=b
+const N_ITER_OF: u32 = 89; // what `into_iter` gives for a Vec, a & and a &mut
+const N_ITER_REF: u32 = 90;
+const N_ITER_REF_MUT: u32 = 91;
+const N_OPTION_ITER: u32 = 92;
+const N_AS_STR: u32 = 93;
+const N_VEC_MACRO: u32 = 94;
+const N_RANGE_FROM: u32 = 95; // a..
+const N_TARGET: u32 = 96;
+const N_OWN: u32 = 97; // an array as a Vec
+const N_TIMES: u32 = 98; // vec![a; n]
+const N_EMPTY: u32 = 99; // vec![]
+const N_BY_REF: u32 = 100; // an iterator that is a &mut to one
+const N_HEAP: u32 = 101; // from here on: what only the prelude can ask for
+const N_SIZE_OF: u32 = 102;
+const N_CAST: u32 = 103;
+const N_TAKE: u32 = 104;
+const N_PANIC: u32 = 105;
+const N_ASSERT: u32 = 106;
+const N_WRAPPING_ADD: u32 = 107;
+const N_WRAPPING_SUB: u32 = 108;
+const N_WRAPPING_MUL: u32 = 109;
+const N_WRAPPING_NEG: u32 = 110;
+const N_WRAPPING_DIV: u32 = 111;
+const N_WRAPPING_REM: u32 = 112;
+const N_WRAPPING_SHL: u32 = 113;
+const N_WRAPPING_SHR: u32 = 114;
+const N_MIN: u32 = 115;
+const N_MAX: u32 = 116;
+const N_BITS: u32 = 117;
+const N_SLICE: u32 = 118; // what the methods of slices belong to, in the prelude
+const N_0: u32 = 119; // from here on the names of the fields of `struct A(u32, u32)`
+const N_WORDS: u32 = 130; // how many there are
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tok {
@@ -299,7 +326,7 @@ const KIND: u32 = 0xE0000;
 // What a name can be inside a type. `at` is a field's place, a variant's number, or a method's
 // number among the functions.
 #[derive(Clone, Copy, PartialEq)]
-enum Member { Field, Variant, Method }
+enum Member { Field, Variant, Method, Type }
 
 // Where a value is.
 #[derive(Clone, Copy)]
@@ -415,6 +442,18 @@ struct Pat {
     of: u32,
 }
 
+// Where something was read, and what names meant there.
+#[derive(Clone, Copy)]
+struct Back {
+    mark: Mark,
+    file: u32,
+    this: u32,
+    base: u32,
+    end: u32,
+    lives: (u32, u32, u32),
+    binding: bool,
+}
+
 // A trait that closures have, as it stands after a type parameter. What isn't known yet is NEVER.
 #[derive(Clone, Copy)]
 struct Signature {
@@ -443,6 +482,7 @@ struct Compiler {
     locals: u32,
     fns: u32,
     data: u32, // words of memory for main in use, and the most there were
+    no_range: bool, // a .. after the next expression isn't part of it
     no_struct: bool, // in `if a {`, the { is not the start of a struct
     tps: u32,        // type parameters, and which of them have a meaning where the source is read now
     var_writes: u32, // and to a variable in a register
@@ -494,12 +534,7 @@ struct Compiler {
     impl_at: u32,    // where the type parameters of the impl are, or 0
     tp_base: u32,
     tp_end: u32,
-    back: Mark,      // where to go on after reading a fn with type parameters
-    back_file: u32,
-    back_this: u32,
-    back_base: u32,
-    back_end: u32,
-    back_lives: (u32, u32, u32),
+    back: Back,      // where to go on after reading a fn with type parameters
     far: bool,       // a short jump in this fn was pointed too far
     bad: [u32; 4],   // the jumps on a test with 0 that have to be two words, as their place is too far
     bads: u32,
@@ -597,6 +632,7 @@ struct Compiler {
     life_region: [u32; 16],
     // the lifetimes and type parameters that have a name where the source is read now
     life_name: [u32; LIVES],
+    life_same: [[u32; 3]; LIVES], // what else one of these can be called
     life_base: u32,
     life_end: u32,
     impl_lives: u32, // the ones of the impl are before this
@@ -620,6 +656,8 @@ struct Compiler {
     renewed: u32,
     at_once: bool, // a &mut for the value before a ( is one from the start
     implied: u32, // 1 where `impl Fn()` can stand for a type parameter, and 2 if it did
+    bare: bool, // a call has no ( and )
+    squares: bool, // or [a; b] instead
     by_bound: u32, // this type parameter, less one, says what the fn that is called gives
 
     // The loops that are being written, from 1 on, and blocks with a label.
@@ -760,8 +798,8 @@ fn main() {
         result: UNIT, result_from: 0, result_at: Val::Unit, in_main: false, calls: false, this_used: false, this_place: false, f: 0, data: 0, data_most: 0,
         strings: 0, const_strings: 0, fixes: 0, this: UNIT, hint: NONE, want: NONE, want_at: NONE, of_type: NONE, binding: false, making: false,
         impl_at: 0, tps: 0, tp_base: 0, tp_end: 0,
-        back: no_mark(),
-        back_file: 0, back_this: 0, back_base: 0, back_end: 0, back_lives: (0, 0, 0), far: false, bad: [0; 4], bads: 0, bad_new: NONE, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_struct: false,
+        back: Back { mark: no_mark(), file: 0, this: 0, base: 0, end: 0, lives: (0, 0, 0), binding: false },
+        far: false, bad: [0; 4], bads: 0, bad_new: NONE, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_range: false, no_struct: false,
         prelude: false, heaps: 0,
         notes: 2, note_is: [0; NOTES], note_path: [0; NOTES], note_outer: [0; NOTES], note_inner: [0; NOTES], note_seen: [0; NOTES], note_live: [0; NOTES], note_wait: [0; WAITS],
         paths: 2, path_up: [0; PATHS], path_at: [0; PATHS], path_size: [0; PATHS], path_home: [0; PATHS], path_ty: [0; PATHS],
@@ -769,9 +807,9 @@ fn main() {
         regions: 2, region_is: [0; REGIONS], region_flow: [0; REGIONS], region_first: [0; REGIONS], region_last: [0; REGIONS], region_seen: [0; REGIONS], region_into: [0; REGIONS], reach: [0; REGIONS],
         flows: 1, flow_from: [0; FLOWS], flow_to: [0; FLOWS], flow_next: [0; FLOWS], knows: 0, know_long: [0; KNOWS], know_short: [0; KNOWS],
         stamp: 0, region_stamp: 0, why: Why::None, for_ever: false, quiet: false, maybe: false, extend_at: NONE, extend_ref: false, extends: false, longer: false, soon: false, deep: 1, let_deep: 1, out_outer: 0, out_inner: 0,
-        life_region: [0; 16], life_name: [0; LIVES], life_base: 0, life_end: 0, impl_lives: 0, life_outer: 0, life_inner: 0, life_named: 0, life_list: 0, elided: 0,
+        life_region: [0; 16], life_name: [0; LIVES], life_same: [[0; 3]; LIVES], life_base: 0, life_end: 0, impl_lives: 0, life_outer: 0, life_inner: 0, life_named: 0, life_list: 0, elided: 0,
         pat: no_pat(), pats: [no_pat(); PATS], pats_used: 1, row: [0; ROWS], rows_used: 0, cell_item: [0; CELLS], cell_next: [0; CELLS], cells_used: 0, alt: 0, alt_end: 0, alt_names: 0, draft: false, draft_fns: 0, draft_params: 0, draft_prelude: false, pass_types: 0, in_body: false, after_ref: false, single: false, pat_first: 0,
-        caps: 0, cap_name: [0; CAPS], cap_ty: [0; CAPS], cap_is: [0; CAPS], signature: no_signature(), caught: [0; 16], caught_count: 0, closures: 0, stale: [0; 8], stale_count: 0, renewed: NONE, at_once: false, implied: 0, by_bound: 0,
+        caps: 0, cap_name: [0; CAPS], cap_ty: [0; CAPS], cap_is: [0; CAPS], signature: no_signature(), caught: [0; 16], caught_count: 0, closures: 0, stale: [0; 8], stale_count: 0, renewed: NONE, at_once: false, implied: 0, bare: false, squares: false, by_bound: 0,
         loops: 0, loop_base: 0, label: 0, loop_label: [0; LOOPS], loop_kind: [0; LOOPS], loop_breaks: [0; LOOPS], loop_continues: [0; LOOPS], loop_deep: [0; LOOPS], loop_lives: [(0, 0); LOOPS],
         loop_ty: [0; LOOPS], loop_want: [0; LOOPS], loop_mark: [no_mark(); LOOPS],
         noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],

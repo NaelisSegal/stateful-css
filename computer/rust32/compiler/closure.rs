@@ -966,8 +966,14 @@ impl Compiler {
             let i = given[k] as usize;
             let mut ty = self.closure_in(of, FIRST_TYPE);
             if ty == NONE {
-                self.flow_on(self.note_outer[i], all);
-                self.flow_on(self.note_inner[i], all);
+                // what isn't named can't be said to go to the closure
+                let life = self.param_life[first + k];
+                if life >> HALF & !ELIDED != 0 {
+                    self.flow_on(self.note_outer[i], all);
+                }
+                if life & 0xFFFF & !ELIDED != 0 {
+                    self.flow_on(self.note_inner[i], all);
+                }
             }
             while ty != NONE {
                 let g = self.count[ty as usize] as usize;
@@ -1055,8 +1061,8 @@ impl Compiler {
         let mut depth = 0u32;
         loop {
             match self.tok {
-                Tok::LParen => depth += 1,
-                Tok::RParen => depth -= 1,
+                Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBracket => depth -= 1,
                 Tok::End => self.fail(Why::Expected),
                 _ => {}
             }
@@ -1177,7 +1183,13 @@ impl Compiler {
                 continue;
             }
             self.enter_file(self.tp_file[k as usize], self.tp_bound[k as usize], base, this);
-            if self.is_fn_trait() {
+            let name = self.num;
+            if self.take_name(N_ITERATOR) || self.take_name(N_INTO_ITERATOR) || self.take_name(N_FROM_ITERATOR) {
+                if !self.iterator_bound(name, of) {
+                    self.exit();
+                    self.fail(Why::Mismatch);
+                }
+            } else if self.is_fn_trait() {
                 let ty = self.called_type(of);
                 if !self.is_closure(ty) {
                     self.exit();

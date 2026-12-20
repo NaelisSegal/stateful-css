@@ -6,7 +6,7 @@ use expr::*;
 
 // What `loop_kind` can be.
 const LOOP: u32 = 0;
-const WHILE: u32 = 1; // or for: a break in it has no value
+pub const WHILE: u32 = 1; // or for: a break in it has no value
 const BLOCK: u32 = 2; // only a break with its label leaves it
 
 // For `+=` this is `+`, for `=` it is `=`, and for anything else it is the end.
@@ -25,6 +25,16 @@ fn set_operator(tok: Tok) -> Tok {
         Tok::ShrSet => Tok::Shr,
         _ => Tok::End,
     }
+}
+
+// A for loop: its variable, or the pattern for it.
+pub struct Loop {
+    pub label: u32,
+    pub name: u32,
+    pub can_set: bool,
+    pub simple: bool,
+    pub pattern: Mark,
+    pub before: Mark, // where it starts
 }
 
 impl Compiler {
@@ -493,6 +503,7 @@ impl Compiler {
             self.wrote(place, e);
         } else {
             self.gives_up = moves;
+            let e = self.through(e);
             self.change(op, place, e, top);
             self.wrote(place, plain(Val::Unit, UNIT));
         }
@@ -767,7 +778,7 @@ impl Compiler {
     // ---- leaving a loop ----
 
     // `before` is where it began, with what was in use there.
-    fn enter_loop(&mut self, label: u32, kind: u32, want: u32, before: &Mark) {
+    pub fn enter_loop(&mut self, label: u32, kind: u32, want: u32, before: &Mark) {
         self.loops += 1;
         let i = self.loops as usize;
         if i >= LOOPS {
@@ -877,10 +888,30 @@ impl Compiler {
             self.skip_pattern();
         }
         self.expect(Tok::In);
+        let l = Loop { label, name, can_set, simple, pattern, before };
         let start = self.at;
+        self.no_range = true;
         let mut from = self.before_brace();
-        let mut to = from;
+        let mark = self.mark();
+        let from_here = self.take(Tok::DotDot) && self.tok == Tok::LBrace;
+        self.reread(&mark);
+        if self.tok == Tok::DotDotSame || from_here {
+            self.no_struct = true;
+            from = self.range_value(from, before.top);
+        }
         let each = self.tok != Tok::DotDot;
+        if each && self.holds_option(from.ty) {
+            self.bare = true;
+            self.want = NONE;
+            from = self.method(from, N_INTO_ITER, before.top);
+        }
+        let mut to = from;
+        if each && self.iterates(from.ty) {
+            self.no_struct = no_struct;
+            self.for_iterator(from, &l);
+            self.after_for(&l, locals, vars);
+            return plain(Val::Unit, UNIT);
+        }
         let mut first = Val::Unit;
         let mut lives = (0, 0);
         let mut inner = USIZE;
@@ -992,37 +1023,17 @@ impl Compiler {
             }
             item.from = self.carry(lives);
             item.owner = Owner::Fresh;
-            ty = item.ty;
-            own = self.new_home(name, ty);
-            self.set(own, item);
-            value = item;
-            self.top = before.top;
-        } else if can_set {
-            own = self.new_home(name, ty);
-            self.set(own, plain(count, ty));
-        }
-        self.declare(name, ty, own, can_set, 0);
-        self.first_value(value);
-        if !simple {
-            // take it apart, before the body
-            let body = self.mark();
-            self.reread(&pattern);
-            let mut item = plain(own, ty);
-            item.owner = Owner::Fresh;
-            item.from = self.mention(self.locals as usize - 1, self.at);
-            let s = self.matched(item);
-            let pats = self.pats_now();
-            let no = self.pattern(&s);
-            if self.tok != Tok::In {
-                self.fail(Why::Expected);
+            self.each_one(item, &l);
+        } else {
+            if can_set {
+                own = self.new_home(name, ty);
+                self.set(own, plain(count, ty));
             }
-            if !self.always(ty) {
-                self.fail(Why::Missing);
+            self.declare(name, ty, own, can_set, 0);
+            self.first_value(value);
+            if !simple {
+                self.take_it(ty, own, &l);
             }
-            self.drop_jumps(no);
-            self.pats_back(pats);
-            self.top = before.top;
-            self.reread(&body);
         }
         if !can_set && !each {
             // in the body it is below the limit
@@ -1032,17 +1043,55 @@ impl Compiler {
         }
         self.enter_loop(label, WHILE, NONE, &began);
         self.body(start, no, count, to, head);
-        self.forget(before.pc);
-        self.leave(locals, vars, before.homes);
-        self.frame = before.frame;
-        self.data = before.data;
+        self.after_for(&l, locals, vars);
         plain(Val::Unit, UNIT)
+    }
+
+    fn after_for(&mut self, l: &Loop, locals: u32, vars: u32) {
+        self.forget(l.before.pc);
+        self.leave(locals, vars, l.before.homes);
+        self.frame = l.before.frame;
+        self.data = l.before.data;
+    }
+
+    // The variable of a for loop gets its next value.
+    pub fn each_one(&mut self, item: Expr, l: &Loop) {
+        let own = self.new_home(l.name, item.ty);
+        self.set(own, item);
+        self.top = l.before.top;
+        self.declare(l.name, item.ty, own, l.can_set, 0);
+        self.first_value(item);
+        if !l.simple {
+            self.take_it(item.ty, own, l);
+        }
+    }
+
+    // and that is taken apart, before the body.
+    fn take_it(&mut self, ty: u32, own: Val, l: &Loop) {
+        let body = self.mark();
+        self.reread(&l.pattern);
+        let mut item = plain(own, ty);
+        item.owner = Owner::Fresh;
+        item.from = self.mention(self.locals as usize - 1, self.at);
+        let s = self.matched(item);
+        let pats = self.pats_now();
+        let no = self.pattern(&s);
+        if self.tok != Tok::In {
+            self.fail(Why::Expected);
+        }
+        if !self.always(ty) {
+            self.fail(Why::Missing);
+        }
+        self.drop_jumps(no);
+        self.pats_back(pats);
+        self.top = l.before.top;
+        self.reread(&body);
     }
 
     // The body of a loop, and the way back to its start. `no` are the jumps out. A for loop has
     // a count that goes up to a limit. `head` is the note of its start. Gives
     // the type of what its breaks give, NEVER if there is none.
-    fn body(&mut self, start: u32, no: u32, count: Val, limit: Expr, head: u32) -> u32 {
+    pub fn body(&mut self, start: u32, no: u32, count: Val, limit: Expr, head: u32) -> u32 {
         let i = self.loops as usize;
         let top = self.top;
         let e = self.block();

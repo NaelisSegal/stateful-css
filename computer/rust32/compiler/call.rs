@@ -8,16 +8,42 @@ use items::*;
 impl Compiler {
     // `e.name(`, with the arguments still to come.
     pub fn method(&mut self, e: Expr, name: u32, base: u32) -> Expr {
+        let want = self.want;
+        self.want = NONE;
         let mut ty = self.real(e.ty);
+        if name == N_CLONE_FN && self.is_ref(ty) {
+            // of a reference to a reference it is the inner one that is cloned
+            let inner = self.real(self.inner[ty as usize]);
+            if self.is_ref(inner) {
+                let to = self.follow(e);
+                if self.shape[ty as usize] == Shape::RefMut {
+                    return self.method(to, name, base);
+                }
+                if self.shape[inner as usize] == Shape::RefMut {
+                    self.fail(Why::NotYet);
+                }
+                return self.same_words(to, base);
+            }
+        }
         while self.is_ref(ty) {
             ty = self.real(self.inner[ty as usize]);
         }
         if self.is_from(ty, N_BOX) && self.has_method(ty, name) == 0 {
             // it is a method of what is in the Box
             let e = self.follow_all(e);
+            self.want = want;
             return self.method(e, name, base);
         }
         let slice = self.shape[ty as usize] == Shape::Slice;
+        let mut name = name;
+        if name == N_INTO_ITER && self.is_ref(self.real(e.ty)) && (slice || self.is_array(ty) || self.is_from(ty, N_VEC) || self.is_from(ty, N_OPTION)) {
+            name = if self.shape[self.real(e.ty) as usize] == Shape::Ref { N_ITER } else { N_ITER_MUT };
+        }
+        if name == N_INTO_ITER && self.is_array(ty) && !self.is_ref(self.real(e.ty)) {
+            let all = self.own_array(e, base);
+            self.want = want;
+            return self.method(all, name, base);
+        }
         if name == N_LEN && (ty == STR || slice || self.is_array(ty)) {
             self.no_arguments();
             if self.is_array(ty) {
@@ -45,21 +71,8 @@ impl Compiler {
             return bytes;
         }
         if name == N_CLONE_FN && self.has_method(ty, name) == 0 && (self.can_copy[ty as usize] || self.can_clone[ty as usize]) {
-            // one more of the same words
-            self.no_arguments();
             let e = self.follow_all(e);
-            let mut to = plain(Val::Unit, ty);
-            if self.one[ty as usize] {
-                to.val = Val::Reg(self.to_reg(e));
-            } else {
-                to.val = self.new_place(ty);
-                to = self.temporary(to.val, ty);
-                self.copy_words(to.val, e.val, self.size[ty as usize]);
-                self.top = base;
-            }
-            let has = self.lives_of(e);
-            to.from = self.carry(has);
-            return to;
+            return self.same_words(e, base);
         }
         if self.is_number(ty) && !self.is_ref(ty) {
             // rustc wants to know which type it is here
@@ -79,16 +92,51 @@ impl Compiler {
             let inner = if self.is_array(ty) { self.inner[ty as usize] } else { self.arg_of(ty, 0) };
             ty = self.make_type(Shape::Slice, inner, 0);
         }
-        if self.shape[ty as usize] == Shape::Slice && !self.prelude {
+        if self.is_made_string(ty) && self.has_method(ty, name) == 0 {
+            self.bare = true;
+            self.want = NONE;
+            let e = self.method(e, N_AS_STR, base);
+            self.want = want;
+            return self.method(e, name, base);
+        }
+        if (self.shape[ty as usize] == Shape::Slice || ty == STR) && !self.prelude {
             self.load_prelude();
         }
         let f = self.find_method(ty, name);
         if !self.has_self(f as usize) {
             self.fail(Why::Unknown);
         }
+        if self.shape[self.real(e.ty) as usize] == Shape::RefMut && self.iterates(ty) && self.takes_self(f) {
+            // a &mut to an iterator is one too
+            if name != N_INTO_ITER {
+                self.bare = true;
+                let it = self.method(e, N_BY_REF, base);
+                self.want = want;
+                return self.method(it, name, base);
+            }
+            ty = self.real(e.ty);
+        }
         self.of_type = ty;
-        self.want = NONE;
+        self.want = want;
         self.call(f, e, base)
+    }
+
+    // One more of the same words: what clone() is for a type that has nothing on the heap.
+    fn same_words(&mut self, e: Expr, base: u32) -> Expr {
+        self.no_arguments();
+        let ty = self.real(e.ty);
+        let mut to = plain(Val::Unit, ty);
+        if self.one[ty as usize] {
+            to.val = Val::Reg(self.to_reg(e));
+        } else {
+            to.val = self.new_place(ty);
+            to = self.temporary(to.val, ty);
+            self.copy_words(to.val, e.val, self.size[ty as usize]);
+            self.top = base;
+        }
+        let has = self.lives_of(e);
+        to.from = self.carry(has);
+        to
     }
 
     // ---- values that turn into what is wanted ----
@@ -395,6 +443,8 @@ impl Compiler {
         self.by_bound = 0;
         let at_once = self.at_once;
         self.at_once = false;
+        let bare = self.bare;
+        self.bare = false;
         if made {
             this_ty = self.template(i, this_ty);
         }
@@ -428,13 +478,16 @@ impl Compiler {
         let mut place = false;
         let mut open = first.ty != UNIT;
         let mut given = [0u32; 12]; // the notes of what it is given
-        if !open {
-            self.expect(Tok::LParen);
+        let squares = self.squares;
+        self.squares = false;
+        let end = if squares { Tok::RBracket } else { Tok::RParen };
+        if !open && !bare {
+            self.expect(if squares { Tok::LBracket } else { Tok::LParen });
         }
         self.top = FIRST - 1;
         let moves = self.gives_up;
         self.gives_up = false;
-        while self.tok != Tok::RParen || open {
+        while open || self.tok != end && !bare {
             let mut want = 0;
             if made {
                 want = self.param_type(i, n, own, this_ty, NONE);
@@ -464,8 +517,11 @@ impl Compiler {
                 self.top = FIRST - 1;
                 n = 1;
                 if open {
-                    self.expect(Tok::LParen);
                     open = false;
+                    if bare {
+                        break;
+                    }
+                    self.expect(Tok::LParen);
                     continue;
                 }
             } else {
@@ -516,11 +572,13 @@ impl Compiler {
                 n += 1;
                 k += 1;
             }
-            if !self.take(Tok::Comma) {
+            if !self.take(if squares { Tok::Semi } else { Tok::Comma }) {
                 break;
             }
         }
-        self.expect(Tok::RParen);
+        if !bare {
+            self.expect(end);
+        }
         self.gives_up = moves;
         if made {
             if self.param_type(i, n, own, this_ty, NONE) != NONE {
@@ -634,7 +692,7 @@ impl Compiler {
     // Before the ( of a call: is that all of the expression?
     fn is_last_call(&mut self) -> bool {
         let mark = self.mark();
-        if self.tok == Tok::LParen {
+        if self.tok == Tok::LParen || self.squares {
             self.skip_round();
         }
         let last = ends(self.tok) || self.tok == Tok::LBrace || self.tok == Tok::Else || self.tok == Tok::End;
@@ -659,12 +717,10 @@ impl Compiler {
     }
 
     pub fn enter_file(&mut self, file: u32, at: u32, base: u32, this: u32) {
-        self.back = self.mark();
-        self.back_file = self.file;
-        self.back_this = self.this;
-        self.back_base = self.tp_base;
-        self.back_end = self.tp_end;
-        self.back_lives = (self.life_base, self.life_end, self.impl_lives);
+        self.back = Back {
+            mark: self.mark(), file: self.file, this: self.this, base: self.tp_base, end: self.tp_end,
+            lives: (self.life_base, self.life_end, self.impl_lives), binding: self.binding,
+        };
         self.life_base = self.life_end;
         self.impl_lives = self.life_end;
         self.this = this;
@@ -675,27 +731,28 @@ impl Compiler {
     }
 
     pub fn exit(&mut self) {
-        let mark = self.back;
-        self.this = self.back_this;
-        self.tp_base = self.back_base;
-        self.tp_end = self.back_end;
-        self.life_base = self.back_lives.0;
-        self.life_end = self.back_lives.1;
-        self.impl_lives = self.back_lives.2;
-        self.binding = false;
-        self.come_back(&mark, self.back_file);
+        let back = self.back;
+        self.this = back.this;
+        self.tp_base = back.base;
+        self.tp_end = back.end;
+        self.life_base = back.lives.0;
+        self.life_end = back.lives.1;
+        self.impl_lives = back.lives.2;
+        self.binding = back.binding;
+        self.come_back(&back.mark, back.file);
     }
 
     // Start on a call of one. Its type parameters stand for nothing yet, but for the ones that
     // `::<` gives, and the ones of its impl that show from `of`, the type it is called on. Gives
     // the type of the impl, or NEVER if that is not known yet.
     pub fn template(&mut self, f: usize, of: u32) -> u32 {
-        let first = self.binds;
+        let mut first = self.binds;
         let base = self.tps;
         let mut n = 0;
         if self.take(Tok::PathSep) {
             self.expect(Tok::Less);
             n = self.type_list(NONE);
+            first = self.binds;
             for k in 0..n {
                 self.add_bind(self.given_ty[(self.given - n + k) as usize]);
             }
@@ -728,7 +785,7 @@ impl Compiler {
     // After the type parameters of an impl: the type it is for, as far as `hint` shows what
     // they stand for.
     pub fn impl_self(&mut self, hint: u32) -> u32 {
-        if self.tok == Tok::Name && self.global_ty[self.num as usize] & KIND == IS_TRAIT {
+        if self.is(N_ITERATOR) || self.tok == Tok::Name && self.global_ty[self.num as usize] & KIND == IS_TRAIT {
             self.advance();
             self.expect(Tok::For);
         }
@@ -755,7 +812,7 @@ impl Compiler {
             if self.take_name(N_SELF) {
                 ty = this;
                 if by_ref && ty != NEVER {
-                    ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, ty, 0);
+                    ty = self.ref_to(ty, change);
                 }
             } else {
                 self.advance();
@@ -794,7 +851,10 @@ impl Compiler {
     // takes its meaning from `want`, the type that the call should give.
     pub fn result_type(&mut self, f: usize, base: u32, this: u32, want: u32) {
         self.enter(f, self.fn_result[f], base, this);
-        self.until_brace_or(Tok::Arrow);
+        // its type parameters can have a -> too
+        self.advance();
+        self.skip_angles();
+        self.skip_round();
         if self.take(Tok::Arrow) {
             self.hint = want;
             self.read_type();
@@ -816,10 +876,15 @@ impl Compiler {
         self.solve_bounds(base, this);
         self.result_type(f, base, this, want);
         self.solve_bounds(base, this);
+        let mut late = false;
         for k in 0..count {
             if self.tp_ty[(base + k) as usize] == NONE {
                 self.tp_ty[(base + k) as usize] = self.unknown(k);
+                late = true;
             }
+        }
+        if late {
+            self.solve_bounds(base, this);
         }
         if this == NEVER {
             self.enter(f, self.fn_first[f], base, UNIT);
@@ -865,6 +930,9 @@ impl Compiler {
             }
             self.keep = self.types;
             self.exit();
+            if self.fn_name[f] & 0xFFF == N_NEXT && self.iterates(this) && !self.is_next(g, this) {
+                self.fail(Why::Mismatch);
+            }
         }
         g
     }

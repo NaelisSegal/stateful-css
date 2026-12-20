@@ -18,7 +18,14 @@ pub fn ends(tok: Tok) -> bool {
 
 impl Compiler {
     pub fn expr(&mut self) -> Expr {
-        self.binary(1)
+        let base = self.top;
+        let no_range = self.no_range;
+        self.no_range = false;
+        let e = self.binary(1);
+        if !no_range && (self.tok == Tok::DotDot || self.tok == Tok::DotDotSame) {
+            return self.range_value(e, base);
+        }
+        e
     }
 
     // An expression inside brackets, where a struct can be written again.
@@ -55,7 +62,7 @@ impl Compiler {
         }
     }
 
-    fn binary(&mut self, least: u32) -> Expr {
+    pub fn binary(&mut self, least: u32) -> Expr {
         let base = self.top;
         let mut left = self.cast();
         loop {
@@ -80,13 +87,18 @@ impl Compiler {
                 left = self.logic(right, yes, 0);
                 self.top = base;
             } else {
-                let by_ref = self.is_ref(left.ty);
+                let of = left.ty;
+                let mut deep = 0;
+                while strength == 3 && self.is_ref(left.ty) {
+                    left = self.follow(left);
+                    deep += 1;
+                }
                 left = self.through(left);
                 left = self.park(left);
                 let mark = self.mark();
                 let writes = self.var_writes;
                 // what is on the right of an == is of the same type, if it doesn't say
-                self.wants(left.ty);
+                self.wants(if deep == 0 { left.ty } else { of });
                 let mut right = self.binary(strength + 1);
                 if self.var_writes != writes && left.can_set {
                     // the right side may have changed the variable on the left
@@ -95,11 +107,15 @@ impl Compiler {
                     }
                     self.go_back(&mark);
                     left = plain(Val::Reg(self.to_reg(left)), left.ty);
-                    self.wants(left.ty);
+                    self.wants(if deep == 0 { left.ty } else { of });
                     right = self.binary(strength + 1);
                 }
                 // a sum can have a reference on one side, but a comparison can't
-                if strength == 3 && by_ref != self.is_ref(right.ty) {
+                while strength == 3 && self.is_ref(right.ty) && deep != 0 {
+                    right = self.follow(right);
+                    deep -= 1;
+                }
+                if strength == 3 && (deep != 0 || self.is_ref(right.ty)) {
                     self.fail(Why::Mismatch);
                 }
                 right = self.through(right);
@@ -120,7 +136,7 @@ impl Compiler {
     }
 
     // Operators work on a & of a number as they do on the number.
-    fn through(&mut self, e: Expr) -> Expr {
+    pub fn through(&mut self, e: Expr) -> Expr {
         if self.shape[e.ty as usize] == Shape::Ref && self.one[self.inner[e.ty as usize] as usize] {
             return self.follow(e);
         }
@@ -184,7 +200,7 @@ impl Compiler {
         }
     }
 
-    fn number_type(&self, ty: u32) {
+    pub fn number_type(&self, ty: u32) {
         self.known_by_now(ty);
         if !self.is_number(ty) && ty != NEVER {
             self.fail(Why::Mismatch);
@@ -983,6 +999,7 @@ impl Compiler {
     fn postfix(&mut self) -> Expr {
         let base = self.top;
         let homes = self.homes;
+        let want = if self.at == self.want_at { self.want } else { NONE };
         let mut e = self.primary();
         loop {
             if self.tok == Tok::LBracket || self.tok == Tok::Dot || self.tok == Tok::Question || self.tok == Tok::LParen {
@@ -1024,6 +1041,7 @@ impl Compiler {
                     self.expect_name();
                 }
                 if (name < N_0 || name > N_WORDS) && (self.tok == Tok::LParen || self.tok == Tok::PathSep) {
+                    self.want = want;
                     e = self.method(e, name, base);
                 } else {
                     e = self.follow_all(e);
@@ -1138,6 +1156,7 @@ impl Compiler {
         }
         let mut i = plain(Val::Const(0), USIZE);
         if self.tok != Tok::DotDot && self.tok != Tok::DotDotSame {
+            self.no_range = true;
             i = self.inside();
         }
         if self.var_writes != writes && may_change {
@@ -1231,6 +1250,7 @@ impl Compiler {
         self.advance();
         let mut high = plain(Val::Unit, UNIT);
         if self.tok != Tok::RBracket {
+            self.no_range = true;
             high = self.inside();
             self.check_value(high, USIZE);
             high = self.hold(high);
@@ -1523,6 +1543,10 @@ impl Compiler {
             return e;
         }
         if self.tok == Tok::Not {
+            if name == N_VEC_MACRO {
+                self.advance();
+                return self.vec_macro(if at == self.want_at { self.want } else { NONE }, self.top);
+            }
             return self.macro_call(name);
         }
         if name == N_MOVE {
@@ -1536,6 +1560,14 @@ impl Compiler {
                 self.fail(Why::Unknown);
             }
             return self.in_type(self.this, 0);
+        }
+        if self.file == PRELUDE && self.tok == Tok::PathSep {
+            // a type parameter
+            for k in self.tp_base..self.tp_end {
+                if self.tp_name[k as usize] == name {
+                    return self.in_type(self.real(self.tp_ty[k as usize]), 0);
+                }
+            }
         }
         let mut kind = self.what_is(name);
         if self.file == PRELUDE && name >= N_HEAP && name <= N_TAKE {

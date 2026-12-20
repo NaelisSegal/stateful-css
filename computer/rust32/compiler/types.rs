@@ -67,6 +67,14 @@ impl Compiler {
     }
 
     // An array or a reference. The same one is the same number.
+    // What `&self` is in an impl of this type.
+    pub fn ref_to(&mut self, ty: u32, change: bool) -> u32 {
+        if ty == STR {
+            return STR;
+        }
+        self.make_type(if change { Shape::RefMut } else { Shape::Ref }, ty, 0)
+    }
+
     pub fn make_type(&mut self, shape: Shape, inner: u32, count: u32) -> u32 {
         let mut t = FIRST_TYPE;
         while t < self.types {
@@ -620,6 +628,7 @@ impl Compiler {
             if self.take(Tok::Colon) {
                 self.tp_bound[i] = self.at;
                 self.tp_file[i] = self.file;
+                self.same_lives(name);
                 self.skip_bound(true);
             }
             if !self.take(Tok::Comma) {
@@ -735,7 +744,10 @@ impl Compiler {
                         self.fail(Why::Type);
                     }
                     self.life_inner = self.self_lives();
-                    self.this
+                    if self.outer_life(self.this) {
+                        self.life_outer = self.life_inner;
+                    }
+                    self.belongs_to(self.this)
                 }
                 _ => {
                     let ty = number_name(name);
@@ -858,6 +870,9 @@ impl Compiler {
                 // it can be a reference, or have one in it
                 self.life_inner = self.tp_bit(name);
                 self.life_outer = self.life_inner;
+                if self.tok == Tok::PathSep {
+                    return self.belongs_to(if self.tp_ty[k] == NONE { NEVER } else { self.real(self.tp_ty[k]) });
+                }
                 if self.tp_ty[k] == NONE {
                     // A number without a type says too little about what it stands for.
                     if hint == NONE || hint == NUM || hint == NEG || hint == NEVER {
@@ -1097,7 +1112,8 @@ impl Compiler {
 
     // Further in, they have to be the same.
     pub fn fits_in(&mut self, is: u32, want: u32) -> bool {
-        if self.is_ref(is) && self.shape[is as usize] != self.shape[want as usize] {
+        let want = self.real(want);
+        if self.is_ref(is) && self.shape[is as usize] != self.shape[want as usize] && self.shape[want as usize] != Shape::Open {
             return false;
         }
         is != NEVER && self.fits(is, want)
@@ -1188,6 +1204,18 @@ impl Compiler {
                 }
                 return own;
             }
+        }
+        let theirs = m != 0 && self.payloads_of(m as usize) & 15 != PRELUDE;
+        if (m == 0 || theirs) && self.iterates(ty) {
+            let own = self.find_member(self.global_val[N_ITERATORS as usize], name, Member::Method);
+            if theirs && own != 0 {
+                // which of them it is depends on how they take self
+                self.fail(Why::NotYet);
+            }
+            if theirs && self.file == PRELUDE && name != N_NEXT && name != N_CLONE_FN {
+                return 0;
+            }
+            return if theirs { m } else { own };
         }
         m
     }
@@ -1300,9 +1328,15 @@ impl Compiler {
                 if close == Tok::RBrace {
                     self.expect(Tok::Colon);
                 }
+                // the &mut in a __ByRef: nothing can be put in what it is to
+                let sealed = self.file == PRELUDE && self.tok == Tok::And;
+                let had = self.has_mut[t as usize];
                 let ty = self.part_type();
                 self.member_stays[m as usize] = self.stays();
                 self.add_part(t, ty);
+                if sealed && self.shape[self.inner[ty as usize] as usize] != Shape::Slice {
+                    self.has_mut[t as usize] = had || self.has_mut[self.inner[ty as usize] as usize];
+                }
                 self.member_ty[m as usize] = ty | order << 12;
                 self.member_link[m as usize] |= self.home();
                 order += 1;

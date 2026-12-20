@@ -621,7 +621,15 @@ impl Compiler {
             from = self.global_val[name as usize];
             to = self.global_ty[name as usize] - IS_TRAIT;
         }
-        let is_trait = to != 0;
+        let iterator = self.is(N_ITERATOR);
+        if iterator {
+            if !self.prelude {
+                self.load_prelude();
+            }
+            self.advance();
+            self.expect(Tok::For);
+        }
+        let is_trait = to != 0 || iterator;
         let mut ty = 0;
         if self.impl_at != 0 {
             let mut name = self.num;
@@ -640,10 +648,12 @@ impl Compiler {
             if self.is(N_WHERE) {
                 self.until_brace();
             }
+        } else if self.file == PRELUDE && self.take_name(N_STR) {
+            ty = STR;
         } else {
             ty = self.read_type();
         }
-        if !is_trait && self.shape[ty as usize] == Shape::Word || ty == UNIT || self.is_ref(ty) {
+        if self.file != PRELUDE && !is_trait && self.shape[ty as usize] == Shape::Word || ty == UNIT || self.is_ref(ty) {
             self.fail(Why::NotYet);
         }
         self.this = ty;
@@ -654,18 +664,29 @@ impl Compiler {
             if is_trait && self.is_pub {
                 self.fail(Why::Expected);
             }
+            if iterator {
+                self.is_pub = true;
+                if self.take_name(N_TYPE) {
+                    self.item_type(ty);
+                    continue;
+                }
+            }
             self.expect(Tok::Fn);
             let at = self.at;
             let name = self.num;
             let f = self.note_fn(ty);
             let m = self.add_member(ty, name, Member::Method, f);
             self.member_link[m as usize] |= self.home();
-            if is_trait && self.impl_at == 0 && !self.in_trait(f, from, to, ty) {
+            if iterator {
+                if name != N_NEXT || self.impl_at == 0 && !self.is_next(f, ty) {
+                    self.fail_at(Why::Mismatch, at);
+                }
+            } else if is_trait && self.impl_at == 0 && !self.in_trait(f, from, to, ty) {
                 self.fail_at(Why::Mismatch, at);
             }
             self.skip_braces();
         }
-        if is_trait && self.fns - first != to - from {
+        if iterator && (self.fns - first != 1 || self.find_member(ty, N_ITEM, Member::Type) == 0) || !iterator && is_trait && self.fns - first != to - from {
             self.fail(Why::Missing);
         }
         self.this = UNIT;
@@ -673,6 +694,33 @@ impl Compiler {
         self.life_end = self.life_base;
         self.life_base = lives;
         self.impl_lives = self.life_end;
+    }
+
+    // `type Item = T;` in an impl of Iterator. If that has type parameters, only where the T is
+    // gets noted.
+    fn item_type(&mut self, of: u32) {
+        if !self.is(N_ITEM) {
+            self.fail(Why::Unknown);
+        }
+        self.advance();
+        self.expect(Tok::Assign);
+        let mut is = self.at;
+        if self.impl_at != 0 {
+            self.skip_to(Tok::Semi);
+        } else {
+            is = self.read_type();
+            self.expect(Tok::Semi);
+        }
+        self.add_member(of, N_ITEM, Member::Type, is);
+    }
+
+    // Is it `fn next(&mut self) -> Option<Self::Item>`?
+    pub fn is_next(&mut self, f: u32, this: u32) -> bool {
+        let i = f as usize;
+        let ty = self.fn_result[i];
+        let item = self.item_of(this);
+        item != NONE && self.takes(i) == 1 && self.has_self(i) && self.shape[self.param_ty[self.fn_first[i] as usize] as usize] == Shape::RefMut
+            && self.is_from(ty, N_OPTION) && self.real(self.arg_of(ty, 0)) == self.real(item)
     }
 
     // Is this fn of an impl like the one with its name in the trait?
@@ -883,6 +931,7 @@ impl Compiler {
                     let name = IMPLIED | self.at;
                     self.name_tp(name);
                     self.advance();
+                    self.same_lives(name);
                     if how != NAMED {
                         let i = self.tps as usize;
                         if i >= TPS {
@@ -919,6 +968,7 @@ impl Compiler {
         while self.tok != Tok::LBrace && self.tok != Tok::Semi {
             let name = self.num;
             if self.take(Tok::Name) && self.take(Tok::Colon) {
+                self.same_lives(name);
                 for k in base..self.tps {
                     if self.tp_name[k as usize] == name && (self.tp_bound[k as usize] == 0 || self.is_fn_trait()) {
                         self.tp_bound[k as usize] = self.at;
@@ -969,8 +1019,11 @@ impl Compiler {
         }
         let mut ty = self.this;
         self.life_inner = self.self_lives();
+        if self.outer_life(ty) && !by_ref {
+            self.life_outer = self.life_inner;
+        }
         if by_ref {
-            ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, ty, 0);
+            ty = self.ref_to(ty, change);
         }
         self.add_param(ty);
         self.param_life[self.params as usize - 1] = self.read_lives(before);
@@ -1014,13 +1067,17 @@ impl Compiler {
                         // these are made when they are used
                         self.until_brace();
                     } else {
-                        if self.global_ty[self.num as usize] & KIND == IS_TRAIT {
+                        if self.is(N_ITERATOR) || self.global_ty[self.num as usize] & KIND == IS_TRAIT {
                             self.skip_to(Tok::For);
                         }
                         self.this = self.read_type();
                     }
                     self.expect(Tok::LBrace);
                     while !self.take(Tok::RBrace) {
+                        if self.take_name(N_TYPE) {
+                            self.skip_to(Tok::Semi);
+                            continue;
+                        }
                         self.take(Tok::Pub);
                         self.expect(Tok::Fn);
                         f = self.write_next(f);

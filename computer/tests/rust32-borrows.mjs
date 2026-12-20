@@ -237,12 +237,12 @@ export const programs = [
   'fn main() { let mut p = None; for i in 0..3 { if let Some(q) = p { use_(q); } p = Some(&i); } }',
   'fn main() { let mut p = None; for i in 0..3 { if let Some(q) = p { use_(q); } let j = i; p = Some(j); } }',
   'fn main() { let a = [1, 2]; let mut p = &0; for x in &a { p = x; } use_(p); }',
+  'fn main() { let mut a = [1, 2, 3]; for x in a.iter_mut() { *x += 1; } for x in &a { use_(x); } }',
 ];
 // These are right, and the compiler says it can't do them, or is too strict.
 export const later = [
   "fn f() -> &'static mut [u32; 0] { &mut [] } fn main() { f(); }",
   "fn pick<'a, 'b: 'a>(a: &'a u32, b: &'b u32) -> &'a u32 { if ext() == 1 { a } else { b } } fn main() {}",
-  'fn main() { let mut a = [1, 2, 3]; for x in a.iter_mut() { *x += 1; } for x in &a { use_(x); } }',
   'fn main() { let mut a = [0u32; 4]; let (l, r) = a.split_at_mut(2); l[0] = 1; r[0] = 2; use_(a[0]); }',
   "struct G<'a, T> { t: T, u: &'a mut u32 } fn main() { let mut x = 1; let r = &mut x; { let o = G { t: 1, u: r }; } *r = 2; }",
   "struct S<'a, 'b> { a: &'a u32, b: &'b u32 } fn f<'a, 'b>(s: S<'a, 'b>) -> &'a u32 { s.a } fn main() { let x = 1; let r; { let y = 2; r = f(S { a: &x, b: &y }); } use_(r); }",
@@ -305,7 +305,7 @@ fn run_FnMut<F: FnMut()>(mut f: F) { f(); f(); }
 fn run_FnOnce<F: FnOnce()>(f: F) { f(); }
 `;
 const texts = { u: 'u32', N: 'N', P: 'P', r: '&u32', m: '&mut u32', S: 'S', M: 'M', O: 'Option<N>', Q: 'Option<&u32>', R: '&P', X: '&mut P', V: 'Vec<u32>', W: 'Vec<&u32>', n: '&N', T: '(N, u32)', U: '(&u32, &u32)', A: '[u32; 3]', B: 'Box<N>', L: '&[u32]', K: '&mut [u32]', D: 'Vec<N>', F: '&mut Option<N>', G: 'G<&u32>', H: 'G<N>', J: 'Box<&u32>', E: '[N; 2]', Z: '&str', Y: 'String' };
-export function borrows(seed, closures) {
+export function borrows(seed, closures, iterators) {
   let s = Math.imul(seed, 2654435761) >>> 0;
   const rnd = n => { s = Math.imul(s ^ s >>> 15, 2246822519) + 0x9E3779B9 >>> 0; const t = Math.imul(s ^ s >>> 13, 3266489917) >>> 0; return ((t ^ t >>> 16) >>> 0) % n; };
   const pick = list => list[rnd(list.length)], often = n => rnd(100) < n;
@@ -328,6 +328,7 @@ export function borrows(seed, closures) {
   }
   const ref = (t, d, change) => { const p = place(t); return p ? (change ? '&mut ' : '&') + p : (change ? '&mut ' : '&') + value(t, d - 1); };
   function value(t, d) {
+    if (t === 'I') return '[4u32].iter()';
     const old = named(t, d); if (old && (d <= 0 || often(45))) return old;
     if (d > 0 && often(7)) return `if c() { ${value(t, d - 1)} } else { ${value(t, d - 1)} }`;
     if (d > 0 && often(4)) return `same(${value(t, d - 1)})`;
@@ -379,7 +380,29 @@ export function borrows(seed, closures) {
     for (let i = rnd(3); i >= 0; i--) { if (often(30)) t += statement(depth - 1) + ' '; t += often(80) ? `eat(${call()}); ` : !takes && !gives ? `run_${sort}(${pick(['', '', '&mut '])}${name}); ` : `eat(${name}); `; }
     return t;
   }
+  // an iterator, which is kept or used up at once. Its items are &u32, u32, N or &mut u32
+  function iterating(depth) {
+    const over = pick([...have('V'), ...have('A'), ...have('L'), ...have('V'), ...have('K')].length ? [...have('V'), ...have('A'), ...have('L'), ...have('K')] : [{ name: '[1u32, 2, 3]' }]).name, x = 'v' + count++, name = 'v' + count++;
+    const plain = () => `${over}.iter()${pick(['', '', '.rev()', '.skip(1)', '.take(2)', `.filter(|${x}| **${x} > ${value('u', 0)})`, `.chain(${have('L').length ? pick(have('L')).name : '&[5u32]'})`, '.step_by(2)'])}`;
+    const inside = (t, n = 1) => { const before = vars; vars = [...vars, { t, name: x }]; loops.push(1); const b = some(n, depth - 1); loops.pop(); vars = before; return b; };
+    const kept = have('I'), D = have('D'), W = have('W'), made = [], add = (t, name) => { made.push({ t, name }); return name; };
+    const text = pick([
+      () => `let mut ${add('I', name)} = ${plain()};`, () => `let mut ${add('I', name)} = ${plain()};`, () => `for ${x} in ${plain()} { eat(${x}); ${inside('r')}}`,
+      () => `for ${x} in ${over}.iter_mut()${pick(['', '.rev()', '.skip(1)'])} { *${x} = ${value('u', 0)}; ${inside('m')}}`, () => D.length ? `for ${x} in ${pick(D).name}${pick(['', '.into_iter()', '.into_iter().rev()'])} { eat(${x}); ${inside('N')}}` : '',
+      () => D.length ? `for ${x} in ${pick(D).name}.iter() { ${inside('n', 2)}}` : '', () => `let ${add('Q', name)} = ${plain()}.${pick(['next()', 'max()', 'last()', `find(|${x}| **${x} == ${value('u', 0)})`])};`,
+      () => `let mut ${add('W', name)}: Vec<&u32> = ${plain()}.collect();`, () => `let mut ${add('V', name)}: Vec<u32> = ${plain()}.map(|${x}| *${x} + ${value('u', 1)}).collect();`,
+      () => W.length ? pick([() => `${pick(W).name}.extend(${plain()});`, () => `${plain()}.for_each(|${x}| ${pick(W).name}.push(${x}));`])() : '', () => `let ${add('u', name)}: u32 = ${plain()}.${pick(['sum()', `map(|${x}| *${x} ^ ${value('u', 0)}).sum()`, 'copied().sum()'])};`,
+      () => kept.length ? `let ${add('Q', name)} = ${pick(kept).name}.next();` : '', () => kept.length ? `for ${x} in ${pick(['', '&mut '])}${pick(kept).name} { ${inside('r', 2)}}` : '', () => kept.length ? `let mut ${add('W', name)}: Vec<&u32> = ${pick(kept).name}.collect();` : '',
+      () => W.length ? `let ${add('r', name)} = ${pick(W).name}.iter().${pick(['copied()', 'map(|q| *q)', 'cloned()'])}.next().unwrap();` : '', () => have('D').length ? `let ${add('n', name)} = ${pick(have('D')).name}.iter().find(|${x}| ${x}.0 == ${value('u', 0)}).unwrap();` : '',
+      () => D.length ? `let mut ${add('D', name)}: Vec<N> = ${pick(D).name}.into_iter().filter(|${x}| ${x}.0 != ${value('u', 0)}).collect();` : `let mut ${add('D', name)}: Vec<N> = (0..3).map(|${x}| N(${x})).collect();`,
+      () => have('O').length ? `for ${x} in ${pick(['', '&'])}${pick(have('O')).name} { eat(${x}); }` : '', () => `for (${x}, ${name}) in ${plain()}.enumerate() { eat(${x}); ${W.length ? `${pick(W).name}.push(${name}); ` : ''}}`,
+      () => `for ${x} in ${plain()} { if *${x} > ${value('u', 0)} { ${result === 'r' && often(60) ? `return ${x};` : 'break;'} } }`,
+    ])();
+    vars.push(...made);
+    return text;
+  }
   function statement(depth) {
+    if (iterators && depth > 0 && often(22)) return iterating(depth);
     const k = rnd(100);
     if (k < 34 || vars.length < 2) {
       const t = pick(usual), name = fresh(), mut = often(70) ? 'mut ' : '';

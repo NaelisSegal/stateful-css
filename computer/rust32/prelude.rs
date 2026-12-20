@@ -1,4 +1,4 @@
-// as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while self Self static super crate _ u8 u32 usize bool char str u16 i8 i16 i32 isize machine main derive Clone Copy PartialEq len as_bytes text text_len text_file load store copy halt call key __int __signed __unsigned move where Fn FnMut FnOnce os allow path clone Option Result Vec Box String heap size_of cast take panic assert wrapping_add wrapping_sub wrapping_mul wrapping_neg wrapping_div wrapping_rem wrapping_shl wrapping_shr MIN MAX BITS __slice 0 1 2 3 4 5 6 7 8 9 10 11
+// as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while self Self static super crate _ u8 u32 usize bool char str u16 i8 i16 i32 isize machine main derive Clone Copy PartialEq len as_bytes text text_len text_file load store copy halt call key __int __signed __unsigned move where Fn FnMut FnOnce type Iterator __iterator IntoIterator FromIterator os allow path clone Option Result Vec Box String Item next into_iter IntoIter iter iter_mut __Range __RangeInclusive __IntoIter __Iter __IterMut __OptionIter as_str vec __RangeFrom Target __own __times __empty __by_ref heap size_of cast take panic assert wrapping_add wrapping_sub wrapping_mul wrapping_neg wrapping_div wrapping_rem wrapping_shl wrapping_shr MIN MAX BITS __slice 0 1 2 3 4 5 6 7 8 9 10 11
 // The line above is the compiler's: the words it knows, in the order of their numbers in main.rs.
 //
 // What a program can use without saying where it is from: Option, Result, Box, Vec and String. The compiler
@@ -46,6 +46,95 @@ impl<T> Option<T> {
             Some(x) => x,
             None => other,
         }
+    }
+
+    pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Option<U> {
+        match self {
+            Some(x) => Some(f(x)),
+            None => None,
+        }
+    }
+
+    pub fn and_then<U, F: FnOnce(T) -> Option<U>>(self, f: F) -> Option<U> {
+        match self {
+            Some(x) => f(x),
+            None => None,
+        }
+    }
+
+    pub fn filter<F: FnOnce(&T) -> bool>(self, f: F) -> Option<T> {
+        match self {
+            Some(x) => if f(&x) { Some(x) } else { None },
+            None => None,
+        }
+    }
+
+    pub fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T {
+        match self {
+            Some(x) => x,
+            None => f(),
+        }
+    }
+
+    pub fn map_or<U, F: FnOnce(T) -> U>(self, other: U, f: F) -> U {
+        match self {
+            Some(x) => f(x),
+            None => other,
+        }
+    }
+
+    pub fn is_some_and<F: FnOnce(T) -> bool>(self, f: F) -> bool {
+        match self {
+            Some(x) => f(x),
+            None => false,
+        }
+    }
+
+    pub fn or(self, other: Option<T>) -> Option<T> {
+        match self {
+            Some(x) => Some(x),
+            None => other,
+        }
+    }
+
+    pub fn or_else<F: FnOnce() -> Option<T>>(self, f: F) -> Option<T> {
+        match self {
+            Some(x) => Some(x),
+            None => f(),
+        }
+    }
+
+    pub fn ok_or_else<E, F: FnOnce() -> E>(self, f: F) -> Result<T, E> {
+        match self {
+            Some(x) => Ok(x),
+            None => Err(f()),
+        }
+    }
+
+    pub fn into_iter(self) -> __OptionIter<T> {
+        __OptionIter { it: self }
+    }
+
+    pub fn copied(self) -> Option<T::Target> {
+        match self {
+            Some(x) => Some(*x),
+            None => None,
+        }
+    }
+
+    pub fn cloned(self) -> Option<T::Target> {
+        match self {
+            Some(x) => Some(x.clone()),
+            None => None,
+        }
+    }
+
+    pub fn iter_mut(&mut self) -> __OptionIter<&mut T> {
+        __OptionIter { it: self.as_mut() }
+    }
+
+    pub fn iter(&self) -> __OptionIter<&T> {
+        __OptionIter { it: self.as_ref() }
     }
 
     pub fn ok_or<E>(self, err: E) -> Result<T, E> {
@@ -133,6 +222,34 @@ impl<T, E> Result<T, E> {
         }
     }
 
+    pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Result<U, E> {
+        match self {
+            Ok(x) => Ok(f(x)),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn map_err<O, F: FnOnce(E) -> O>(self, f: F) -> Result<T, O> {
+        match self {
+            Ok(x) => Ok(x),
+            Err(e) => Err(f(e)),
+        }
+    }
+
+    pub fn and_then<U, F: FnOnce(T) -> Result<U, E>>(self, f: F) -> Result<U, E> {
+        match self {
+            Ok(x) => f(x),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn unwrap_or_else<F: FnOnce(E) -> T>(self, f: F) -> T {
+        match self {
+            Ok(x) => x,
+            Err(e) => f(e),
+        }
+    }
+
     pub fn ok(self) -> Option<T> {
         match self {
             Ok(x) => Some(x),
@@ -209,6 +326,21 @@ impl<T> Vec<T> {
         Vec::with_capacity(4)
     }
 
+    pub fn __empty() -> Vec<T> {
+        Vec::with_capacity(4)
+    }
+
+    pub fn __times(x: T, n: usize) -> Vec<T> {
+        let mut all = Vec::with_capacity(n);
+        for i in 1..n {
+            all.push((&x).clone());
+        }
+        if n != 0 {
+            all.push(x);
+        }
+        all
+    }
+
     pub fn with_capacity(room: usize) -> Vec<T> {
         let at = alloc(room as u32 * size_of::<T>() + 1);
         store(at, 0);
@@ -247,6 +379,44 @@ impl<T> Vec<T> {
         }
         store(self.at, len - 1);
         Some(take::<T>(self.at + 1 + (len - 1) * size_of::<T>()))
+    }
+
+    pub fn into_iter(self) -> __IntoIter<T> {
+        let to = self.len();
+        __IntoIter { all: self, from: 0, to }
+    }
+
+    fn from_iter<I: Iterator<Item = T>>(it: I) -> Vec<T> {
+        let mut all: Vec<T> = Vec::new();
+        for x in it {
+            all.push(x);
+        }
+        all
+    }
+
+    pub fn extend<I: IntoIterator<Item = T>>(&mut self, it: I) {
+        for x in it.into_iter() {
+            self.push(x);
+        }
+    }
+
+    pub fn extend_from_slice(&mut self, all: &[T]) {
+        for i in 0..all.len() {
+            self.push((&all[i]).clone());
+        }
+    }
+
+    pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) {
+        let len = self.len();
+        let size = size_of::<T>();
+        let mut kept = 0;
+        for i in 0..len {
+            if f(&self[i]) {
+                copy(self.at + 1 + i as u32 * size, self.at + 1 + kept * size, size);
+                kept += 1;
+            }
+        }
+        store(self.at, kept);
     }
 
     pub fn clear(&mut self) {
@@ -342,9 +512,29 @@ impl String {
     }
 
     pub fn push(&mut self, c: char) {
+        let c = c as u32;
+        if c < 128 {
+            self.byte(c);
+        } else {
+            if c < 0x800 {
+                self.byte(0xC0 | c >> 6);
+            } else {
+                if c < 0x10000 {
+                    self.byte(0xE0 | c >> 12);
+                } else {
+                    self.byte(0xF0 | c >> 18);
+                    self.byte(0x80 | c >> 12 & 63);
+                }
+                self.byte(0x80 | c >> 6 & 63);
+            }
+            self.byte(0x80 | c & 63);
+        }
+    }
+
+    fn byte(&mut self, c: u32) {
         self.fit(1);
         let len = load(self.at);
-        store(self.at + 1 + len, c as u32);
+        store(self.at + 1 + len, c);
         store(self.at, len + 1);
     }
 
@@ -357,16 +547,23 @@ impl String {
     }
 
     pub fn pop(&mut self) -> Option<char> {
-        let len = load(self.at);
-        if len == 0 {
-            return None;
-        }
-        store(self.at, len - 1);
-        Some(cast::<char>(load(self.at + len)))
+        let mut it = self.chars();
+        let c = it.next_back();
+        let len = it.to as u32;
+        store(self.at, len);
+        c
     }
 
     pub fn clone(&self) -> String {
         String::from(self.as_str())
+    }
+
+    fn from_iter<I: Iterator<Item = char>>(it: I) -> String {
+        let mut s = String::new();
+        for c in it {
+            s.push(c);
+        }
+        s
     }
 
     pub fn eq(&self, other: &str) -> bool {
@@ -378,6 +575,28 @@ impl String {
 
 // The methods that every number type has. `Self` is the type. wrapping_add and the like are in
 // the compiler.
+impl str {
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn chars<'a>(&'a self) -> __Chars<'a, u8> {
+        __Chars { all: self.as_bytes(), from: 0, to: self.len() }
+    }
+
+    pub fn bytes<'a>(&'a self) -> __Cloned<__Iter<'a, u8>> {
+        self.as_bytes().iter().cloned()
+    }
+
+    pub fn to_string(&self) -> String {
+        String::from(self)
+    }
+
+    pub fn to_owned(&self) -> String {
+        String::from(self)
+    }
+}
+
 pub struct __int {
     n: u32,
 }
@@ -695,7 +914,7 @@ impl<T> [T] {
     pub fn to_vec(&self) -> Vec<T> {
         let mut all: Vec<T> = Vec::with_capacity(self.len());
         for i in 0..self.len() {
-            all.push(self[i].clone());
+            all.push((&self[i]).clone());
         }
         all
     }
@@ -727,7 +946,1072 @@ impl<T> [T] {
         }
     }
 
+    pub fn sort_by_key<K, F: FnMut(&T) -> K>(&mut self, mut f: F) {
+        for i in 1..self.len() {
+            let mut j = i;
+            while j > 0 && f(&self[j]) < f(&self[j - 1]) {
+                self.swap(j, j - 1);
+                j -= 1;
+            }
+        }
+    }
+
+    pub fn __own(&self) -> Vec<T> {
+        let size = size_of::<T>();
+        let n = self.len();
+        let all = Vec::with_capacity(n);
+        if n != 0 {
+            copy(cast::<u32>(&self[0]), all.at + 1, n as u32 * size);
+        }
+        store(all.at, n as u32);
+        all
+    }
+
+    pub fn windows<'a>(&'a self, size: usize) -> __Pieces<'a, T> {
+        assert!(size != 0);
+        __Pieces { all: self, size, step: 1, from: 0, whole: true }
+    }
+
+    pub fn chunks<'a>(&'a self, size: usize) -> __Pieces<'a, T> {
+        assert!(size != 0);
+        __Pieces { all: self, size, step: size, from: 0, whole: false }
+    }
+
+    pub fn iter<'a>(&'a self) -> __Iter<'a, T> {
+        __Iter { all: self, from: 0, to: self.len() }
+    }
+
+    pub fn iter_mut<'a>(&'a mut self) -> __IterMut<'a, T> {
+        let to = self.len();
+        __IterMut { all: self, from: 0, to }
+    }
+
     pub fn sort_unstable(&mut self) {
         self.sort();
+    }
+}
+
+// ---- iterators ----
+
+// The compiler knows a type that has an Item as an iterator, and that it can do what is here.
+// `__iterator` stands for its type.
+pub struct __iterator<I> {
+    iter: I,
+}
+
+impl<__iterator> __iterator {
+    pub fn into_iter(self) -> Self {
+        self
+    }
+
+    pub fn by_ref(&mut self) -> &mut Self {
+        self
+    }
+
+    pub fn __by_ref<'b>(&'b mut self) -> __ByRef<'b, Self> {
+        // it lasts as long as 'b, and what is in it as long as Self: the cast keeps these apart
+        __ByRef { iter: cast::<&mut Self>(cast::<u32>(self)) }
+    }
+
+    pub fn map<B, F: FnMut(Self::Item) -> B>(self, f: F) -> __Map<Self, F> {
+        __Map { iter: self, f }
+    }
+
+    pub fn filter<F: FnMut(&Self::Item) -> bool>(self, f: F) -> __Filter<Self, F> {
+        __Filter { iter: self, f }
+    }
+
+    pub fn filter_map<B, F: FnMut(Self::Item) -> Option<B>>(self, f: F) -> __FilterMap<Self, F> {
+        __FilterMap { iter: self, f }
+    }
+
+    pub fn take_while<F: FnMut(&Self::Item) -> bool>(self, f: F) -> __TakeWhile<Self, F> {
+        __TakeWhile { iter: self, f, done: false }
+    }
+
+    pub fn skip_while<F: FnMut(&Self::Item) -> bool>(self, f: F) -> __SkipWhile<Self, F> {
+        __SkipWhile { iter: self, f, done: false }
+    }
+
+    pub fn enumerate(self) -> __Enumerate<Self> {
+        __Enumerate { iter: self, n: 0 }
+    }
+
+    pub fn rev(self) -> __Rev<Self> {
+        let mut it = self;
+        if false {
+            it.next_back();
+        }
+        __Rev { iter: it }
+    }
+
+    pub fn take(self, n: usize) -> __Take<Self> {
+        __Take { iter: self, n }
+    }
+
+    pub fn skip(self, n: usize) -> __Skip<Self> {
+        __Skip { iter: self, n }
+    }
+
+    pub fn step_by(self, n: usize) -> __StepBy<Self> {
+        assert!(n != 0);
+        __StepBy { iter: self, n, first: true }
+    }
+
+    pub fn zip<U: IntoIterator>(self, other: U) -> __Zip<Self, U::IntoIter> {
+        __Zip { a: self, b: other.into_iter() }
+    }
+
+    pub fn chain<U: IntoIterator<Item = Self::Item>>(self, other: U) -> __Chain<Self, U::IntoIter> {
+        __Chain { a: self, b: other.into_iter(), second: false }
+    }
+
+    pub fn flatten(self) -> __Flatten<Self> {
+        __Flatten { iter: self, now: None }
+    }
+
+    pub fn flat_map<B, F: FnMut(Self::Item) -> B>(self, f: F) -> __Flatten<__Map<Self, F>> {
+        __Flatten { iter: __Map { iter: self, f }, now: None }
+    }
+
+    pub fn inspect<F: FnMut(&Self::Item)>(self, f: F) -> __Inspect<Self, F> {
+        __Inspect { iter: self, f }
+    }
+
+    pub fn partition<B: FromIterator<Self::Item> + Extend, F: FnMut(&Self::Item) -> bool>(self, mut f: F) -> (B, B) {
+        let mut yes: B = Vec::new();
+        let mut no: B = Vec::new();
+        for x in self {
+            if f(&x) { yes.push(x); } else { no.push(x); }
+        }
+        (yes, no)
+    }
+
+    pub fn cloned(self) -> __Cloned<Self> {
+        let mut it = self;
+        if false {
+            let x = it.next().unwrap().clone();
+        }
+        __Cloned { iter: it }
+    }
+
+    pub fn copied(self) -> __Copied<Self> {
+        let mut it = self;
+        if false {
+            let x = *it.next().unwrap();
+        }
+        __Copied { iter: it }
+    }
+
+    pub fn peekable(self) -> __Peekable<Self> {
+        __Peekable { iter: self, next: None }
+    }
+
+    pub fn collect<C: FromIterator<Self::Item>>(self) -> C {
+        C::from_iter(self)
+    }
+
+    pub fn for_each<F: FnMut(Self::Item)>(self, mut f: F) {
+        for x in self {
+            f(x);
+        }
+    }
+
+    pub fn fold<B, F: FnMut(B, Self::Item) -> B>(self, first: B, mut f: F) -> B {
+        let mut all = first;
+        for x in self {
+            all = f(all, x);
+        }
+        all
+    }
+
+    pub fn reduce<F: FnMut(Self::Item, Self::Item) -> Self::Item>(self, mut f: F) -> Option<Self::Item> {
+        let mut it = self;
+        let mut all = it.next()?;
+        for x in it {
+            all = f(all, x);
+        }
+        Some(all)
+    }
+
+    pub fn sum<S: FromIterator<Self::Item>>(self) -> S {
+        let mut n: S = 0;
+        for x in self {
+            n += x;
+        }
+        n
+    }
+
+    pub fn product<S: FromIterator<Self::Item>>(self) -> S {
+        let mut n: S = 1;
+        for x in self {
+            n *= x;
+        }
+        n
+    }
+
+    pub fn count(self) -> usize {
+        let mut n = 0;
+        for x in self {
+            n += 1;
+        }
+        n
+    }
+
+    pub fn last(self) -> Option<Self::Item> {
+        let mut last = None;
+        for x in self {
+            last = Some(x);
+        }
+        last
+    }
+
+    pub fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        for i in 0..n {
+            if self.next().is_none() {
+                return None;
+            }
+        }
+        self.next()
+    }
+
+    pub fn all<F: FnMut(Self::Item) -> bool>(&mut self, mut f: F) -> bool {
+        while let Some(x) = self.next() {
+            if !f(x) {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn any<F: FnMut(Self::Item) -> bool>(&mut self, mut f: F) -> bool {
+        while let Some(x) = self.next() {
+            if f(x) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn find<F: FnMut(&Self::Item) -> bool>(&mut self, mut f: F) -> Option<Self::Item> {
+        while let Some(x) = self.next() {
+            if f(&x) {
+                return Some(x);
+            }
+        }
+        None
+    }
+
+    pub fn find_map<B, F: FnMut(Self::Item) -> Option<B>>(&mut self, mut f: F) -> Option<B> {
+        while let Some(x) = self.next() {
+            let found = f(x);
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    pub fn position<F: FnMut(Self::Item) -> bool>(&mut self, mut f: F) -> Option<usize> {
+        let mut n = 0;
+        while let Some(x) = self.next() {
+            if f(x) {
+                return Some(n);
+            }
+            n += 1;
+        }
+        None
+    }
+
+    // Of some that are the same: the first, and for max the last.
+    pub fn min(self) -> Option<Self::Item> {
+        let mut it = self;
+        let mut best = it.next()?;
+        for x in it {
+            if x < best {
+                best = x;
+            }
+        }
+        Some(best)
+    }
+
+    pub fn max(self) -> Option<Self::Item> {
+        let mut it = self;
+        let mut best = it.next()?;
+        for x in it {
+            if !(x < best) {
+                best = x;
+            }
+        }
+        Some(best)
+    }
+
+    pub fn min_by_key<K, F: FnMut(&Self::Item) -> K>(self, mut f: F) -> Option<Self::Item> {
+        let mut it = self;
+        let mut best = it.next()?;
+        let mut key = f(&best);
+        for x in it {
+            let k = f(&x);
+            if k < key {
+                best = x;
+                key = k;
+            }
+        }
+        Some(best)
+    }
+
+    pub fn max_by_key<K, F: FnMut(&Self::Item) -> K>(self, mut f: F) -> Option<Self::Item> {
+        let mut it = self;
+        let mut best = it.next()?;
+        let mut key = f(&best);
+        for x in it {
+            let k = f(&x);
+            if !(k < key) {
+                best = x;
+                key = k;
+            }
+        }
+        Some(best)
+    }
+}
+
+// a..b
+#[derive(Clone)]
+pub struct __Range<T> {
+    pub start: T,
+    pub end: T,
+}
+
+impl<T> Iterator for __Range<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.start < self.end {
+            let n = self.start;
+            self.start = n + 1;
+            Some(n)
+        } else {
+            None
+        }
+    }
+}
+
+impl<T> __Range<T> {
+    pub fn next_back(&mut self) -> Option<T> {
+        if self.start < self.end {
+            self.end -= 1;
+            Some(self.end)
+        } else {
+            None
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        if self.start < self.end { (self.end - self.start) as usize } else { 0 }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !(self.start < self.end)
+    }
+
+    pub fn contains(&self, n: &T) -> bool {
+        self.start <= *n && *n < self.end
+    }
+}
+
+// a..=b
+#[derive(Clone)]
+pub struct __RangeInclusive<T> {
+    low: T,
+    high: T,
+    done: bool,
+}
+
+impl<T> Iterator for __RangeInclusive<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.is_empty() {
+            return None;
+        }
+        let n = self.low;
+        if n < self.high { self.low = n + 1; } else { self.done = true; }
+        Some(n)
+    }
+}
+
+impl<T> __RangeInclusive<T> {
+    pub fn next_back(&mut self) -> Option<T> {
+        if self.is_empty() {
+            return None;
+        }
+        let n = self.high;
+        if self.low < n { self.high = n - 1; } else { self.done = true; }
+        Some(n)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.done || self.high < self.low
+    }
+
+    pub fn contains(&self, n: &T) -> bool {
+        self.low <= *n && *n <= self.high
+    }
+}
+
+pub struct __Iter<'a, T> {
+    all: &'a [T],
+    from: usize,
+    to: usize,
+}
+
+impl<'a, T> Iterator for __Iter<'a, T> {
+    type Item = &'a T;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.from == self.to {
+            return None;
+        }
+        self.from += 1;
+        Some(&self.all[self.from - 1])
+    }
+}
+
+impl<'a, T> __Iter<'a, T> {
+    pub fn next_back(&mut self) -> Option<&'a T> {
+        if self.from == self.to {
+            return None;
+        }
+        self.to -= 1;
+        Some(&self.all[self.to])
+    }
+
+    pub fn len(&self) -> usize {
+        self.to - self.from
+    }
+}
+
+pub struct __IterMut<'a, T> {
+    all: &'a mut [T],
+    from: usize,
+    to: usize,
+}
+
+impl<'a, T> Iterator for __IterMut<'a, T> {
+    type Item = &'a mut T;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.from == self.to {
+            return None;
+        }
+        self.from += 1;
+        Some(cast::<&mut T>(cast::<u32>(&self.all[self.from - 1])))
+    }
+}
+
+impl<'a, T> __IterMut<'a, T> {
+    pub fn next_back(&mut self) -> Option<&'a mut T> {
+        if self.from == self.to {
+            return None;
+        }
+        self.to -= 1;
+        Some(cast::<&mut T>(cast::<u32>(&self.all[self.to])))
+    }
+
+    pub fn len(&self) -> usize {
+        self.to - self.from
+    }
+}
+
+pub struct __IntoIter<T> {
+    all: Vec<T>,
+    from: usize,
+    to: usize,
+}
+
+impl<T> Iterator for __IntoIter<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.from == self.to {
+            return None;
+        }
+        self.from += 1;
+        Some(take::<T>(cast::<u32>(&self.all[self.from - 1])))
+    }
+}
+
+impl<T> __IntoIter<T> {
+    pub fn next_back(&mut self) -> Option<T> {
+        if self.from == self.to {
+            return None;
+        }
+        self.to -= 1;
+        Some(take::<T>(cast::<u32>(&self.all[self.to])))
+    }
+
+    pub fn len(&self) -> usize {
+        self.to - self.from
+    }
+}
+
+pub struct __Map<I, F> {
+    iter: I,
+    f: F,
+}
+
+impl<B, I: Iterator, F: FnMut(I::Item) -> B> Iterator for __Map<I, F> {
+    type Item = B;
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.iter.next() {
+            Some(x) => Some((self.f)(x)),
+            None => None,
+        }
+    }
+}
+
+impl<B, I: Iterator, F: FnMut(I::Item) -> B> __Map<I, F> {
+    pub fn next_back(&mut self) -> Option<Self::Item> {
+        match self.iter.next_back() {
+            Some(x) => Some((self.f)(x)),
+            None => None,
+        }
+    }
+}
+
+pub struct __Filter<I, F> {
+    iter: I,
+    f: F,
+}
+
+impl<I: Iterator, F: FnMut(&I::Item) -> bool> Iterator for __Filter<I, F> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(x) = self.iter.next() {
+            if (self.f)(&x) {
+                return Some(x);
+            }
+        }
+        None
+    }
+}
+
+impl<I: Iterator, F: FnMut(&I::Item) -> bool> __Filter<I, F> {
+    pub fn next_back(&mut self) -> Option<Self::Item> {
+        while let Some(x) = self.iter.next_back() {
+            if (self.f)(&x) {
+                return Some(x);
+            }
+        }
+        None
+    }
+}
+
+pub struct __FilterMap<I, F> {
+    iter: I,
+    f: F,
+}
+
+impl<B, I: Iterator, F: FnMut(I::Item) -> Option<B>> Iterator for __FilterMap<I, F> {
+    type Item = B;
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(x) = self.iter.next() {
+            let found = (self.f)(x);
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+}
+
+pub struct __TakeWhile<I, F> {
+    iter: I,
+    f: F,
+    done: bool,
+}
+
+impl<I: Iterator, F: FnMut(&I::Item) -> bool> Iterator for __TakeWhile<I, F> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        if !self.done {
+            if let Some(x) = self.iter.next() {
+                if (self.f)(&x) {
+                    return Some(x);
+                }
+                self.done = true;
+            }
+        }
+        None
+    }
+}
+
+pub struct __SkipWhile<I, F> {
+    iter: I,
+    f: F,
+    done: bool,
+}
+
+impl<I: Iterator, F: FnMut(&I::Item) -> bool> Iterator for __SkipWhile<I, F> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(x) = self.iter.next() {
+            if self.done || !(self.f)(&x) {
+                self.done = true;
+                return Some(x);
+            }
+        }
+        None
+    }
+}
+
+pub struct __Enumerate<I> {
+    iter: I,
+    n: usize,
+}
+
+impl<I: Iterator> Iterator for __Enumerate<I> {
+    type Item = (usize, I::Item);
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.iter.next() {
+            Some(x) => {
+                self.n += 1;
+                Some((self.n - 1, x))
+            }
+            None => None,
+        }
+    }
+}
+
+impl<I: Iterator> __Enumerate<I> {
+    pub fn next_back(&mut self) -> Option<Self::Item> {
+        let left = self.iter.len();
+        match self.iter.next_back() {
+            Some(x) => Some((self.n + left - 1, x)),
+            None => None,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.iter.len()
+    }
+}
+
+pub struct __Rev<I> {
+    iter: I,
+}
+
+impl<I: Iterator> Iterator for __Rev<I> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.iter.next_back()
+    }
+}
+
+impl<I: Iterator> __Rev<I> {
+    pub fn next_back(&mut self) -> Option<Self::Item> {
+        self.iter.next()
+    }
+
+    pub fn len(&self) -> usize {
+        self.iter.len()
+    }
+}
+
+pub struct __Take<I> {
+    iter: I,
+    n: usize,
+}
+
+impl<I: Iterator> Iterator for __Take<I> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.n == 0 {
+            return None;
+        }
+        self.n -= 1;
+        self.iter.next()
+    }
+}
+
+pub struct __Skip<I> {
+    iter: I,
+    n: usize,
+}
+
+impl<I: Iterator> Iterator for __Skip<I> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        let n = self.n;
+        self.n = 0;
+        self.iter.nth(n)
+    }
+}
+
+pub struct __StepBy<I> {
+    iter: I,
+    n: usize,
+    first: bool,
+}
+
+impl<I: Iterator> Iterator for __StepBy<I> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        let n = if self.first { 0 } else { self.n - 1 };
+        self.first = false;
+        self.iter.nth(n)
+    }
+}
+
+pub struct __Zip<A, B> {
+    a: A,
+    b: B,
+}
+
+impl<A: Iterator, B: Iterator> Iterator for __Zip<A, B> {
+    type Item = (A::Item, B::Item);
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(a) = self.a.next() {
+            if let Some(b) = self.b.next() {
+                return Some((a, b));
+            }
+        }
+        None
+    }
+}
+
+pub struct __Chain<A, B> {
+    a: A,
+    b: B,
+    second: bool,
+}
+
+impl<A: Iterator, B: Iterator<Item = A::Item>> Iterator for __Chain<A, B> {
+    type Item = A::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        if !self.second {
+            let x = self.a.next();
+            if x.is_some() {
+                return x;
+            }
+            self.second = true;
+        }
+        self.b.next()
+    }
+}
+
+pub struct __Cloned<I> {
+    iter: I,
+}
+
+impl<'a, T, I: Iterator<Item = &'a T>> Iterator for __Cloned<I> {
+    type Item = T;
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.iter.next() {
+            Some(x) => Some(x.clone()),
+            None => None,
+        }
+    }
+}
+
+impl<'a, T, I: Iterator<Item = &'a T>> __Cloned<I> {
+    pub fn next_back(&mut self) -> Option<Self::Item> {
+        match self.iter.next_back() {
+            Some(x) => Some(x.clone()),
+            None => None,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.iter.len()
+    }
+}
+
+pub struct __Copied<I> {
+    iter: I,
+}
+
+impl<'a, T, I: Iterator<Item = &'a T>> Iterator for __Copied<I> {
+    type Item = T;
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.iter.next() {
+            Some(x) => Some(*x),
+            None => None,
+        }
+    }
+}
+
+impl<'a, T, I: Iterator<Item = &'a T>> __Copied<I> {
+    pub fn next_back(&mut self) -> Option<Self::Item> {
+        match self.iter.next_back() {
+            Some(x) => Some(*x),
+            None => None,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.iter.len()
+    }
+}
+
+pub struct __Peekable<I> {
+    iter: I,
+    next: Option<Option<I::Item>>,
+}
+
+impl<I: Iterator> Iterator for __Peekable<I> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.next.take() {
+            Some(x) => x,
+            None => self.iter.next(),
+        }
+    }
+}
+
+impl<I: Iterator> __Peekable<I> {
+    pub fn peek(&mut self) -> Option<&I::Item> {
+        if self.next.is_none() {
+            self.next = Some(self.iter.next());
+        }
+        match &self.next {
+            Some(x) => x.as_ref(),
+            None => None,
+        }
+    }
+
+    pub fn next_if<F: FnOnce(&I::Item) -> bool>(&mut self, f: F) -> Option<Self::Item> {
+        match self.next() {
+            Some(x) => {
+                if f(&x) {
+                    return Some(x);
+                }
+                self.next = Some(Some(x));
+            }
+            None => self.next = Some(None),
+        }
+        None
+    }
+}
+
+pub struct __Flatten<I> {
+    iter: I,
+    now: Option<I::Item::IntoIter>,
+}
+
+impl<I: Iterator> Iterator for __Flatten<I> {
+    type Item = I::Item::IntoIter::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(it) = &mut self.now {
+                let x = it.next();
+                if x.is_some() {
+                    return x;
+                }
+            }
+            match self.iter.next() {
+                Some(all) => self.now = Some(all.into_iter()),
+                None => return None,
+            }
+        }
+    }
+}
+
+pub struct __Inspect<I, F> {
+    iter: I,
+    f: F,
+}
+
+impl<I: Iterator, F: FnMut(&I::Item)> Iterator for __Inspect<I, F> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        let x = self.iter.next()?;
+        (self.f)(&x);
+        Some(x)
+    }
+}
+
+pub struct __OptionIter<T> {
+    it: Option<T>,
+}
+
+impl<T> Iterator for __OptionIter<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.it.take()
+    }
+}
+
+impl<T> __OptionIter<T> {
+    pub fn next_back(&mut self) -> Option<T> {
+        self.it.take()
+    }
+
+    pub fn len(&self) -> usize {
+        if self.it.is_some() { 1 } else { 0 }
+    }
+}
+
+// The windows or chunks of a slice.
+pub struct __Pieces<'a, T> {
+    all: &'a [T],
+    size: usize,
+    step: usize,
+    from: usize,
+    whole: bool,
+}
+
+impl<'a, T> Iterator for __Pieces<'a, T> {
+    type Item = &'a [T];
+    fn next(&mut self) -> Option<Self::Item> {
+        let from = self.from;
+        let left = self.all.len() - from;
+        let mut size = self.size;
+        if size > left {
+            if self.whole || left == 0 {
+                return None;
+            }
+            size = left;
+        }
+        self.from += if self.step < size { self.step } else { size };
+        Some(&self.all[from..from + size])
+    }
+}
+
+pub struct __Chars<'a, T> {
+    all: &'a [T],
+    from: usize,
+    to: usize,
+}
+
+impl<'a, T> Iterator for __Chars<'a, T> {
+    type Item = char;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.from == self.to {
+            return None;
+        }
+        let mut c = self.all[self.from] as u32;
+        self.from += 1;
+        if c >= 128 {
+            let more = if c < 0xE0 { 1 } else if c < 0xF0 { 2 } else { 3 };
+            c = c & 63 >> more;
+            for i in 0..more {
+                c = c << 6 | self.all[self.from] as u32 & 63;
+                self.from += 1;
+            }
+        }
+        Some(cast::<char>(c))
+    }
+}
+
+impl<'a, T> __Chars<'a, T> {
+    pub fn next_back(&mut self) -> Option<char> {
+        if self.from == self.to {
+            return None;
+        }
+        self.to -= 1;
+        let mut c = self.all[self.to] as u32;
+        if c >= 128 {
+            let mut shift = 6;
+            let mut more = c;
+            c = c & 63;
+            while more < 0xC0 {
+                self.to -= 1;
+                more = self.all[self.to] as u32;
+                c = c | (if more < 0xC0 { more & 63 } else if more < 0xE0 { more & 31 } else if more < 0xF0 { more & 15 } else { more & 7 }) << shift;
+                shift += 6;
+            }
+        }
+        Some(cast::<char>(c))
+    }
+}
+
+// What more of them can do backwards, and how many are left.
+impl<B, I: Iterator, F: FnMut(I::Item) -> B> __Map<I, F> {
+    pub fn len(&self) -> usize {
+        self.iter.len()
+    }
+}
+
+impl<I: Iterator> __Take<I> {
+    pub fn next_back(&mut self) -> Option<Self::Item> {
+        while self.iter.len() > self.n {
+            self.iter.next_back();
+        }
+        if self.n == 0 {
+            return None;
+        }
+        self.n -= 1;
+        self.iter.next_back()
+    }
+
+    pub fn len(&self) -> usize {
+        let len = self.iter.len();
+        if len < self.n { len } else { self.n }
+    }
+}
+
+impl<I: Iterator> __Skip<I> {
+    pub fn next_back(&mut self) -> Option<Self::Item> {
+        if self.iter.len() > self.n { self.iter.next_back() } else { None }
+    }
+
+    pub fn len(&self) -> usize {
+        let len = self.iter.len();
+        if len > self.n { len - self.n } else { 0 }
+    }
+}
+
+impl<A: Iterator, B: Iterator> __Zip<A, B> {
+    pub fn next_back(&mut self) -> Option<Self::Item> {
+        while self.a.len() > self.b.len() {
+            self.a.next_back();
+        }
+        while self.b.len() > self.a.len() {
+            self.b.next_back();
+        }
+        if let Some(a) = self.a.next_back() {
+            if let Some(b) = self.b.next_back() {
+                return Some((a, b));
+            }
+        }
+        None
+    }
+
+    pub fn len(&self) -> usize {
+        let a = self.a.len();
+        let b = self.b.len();
+        if a < b { a } else { b }
+    }
+}
+
+impl<A: Iterator, B: Iterator<Item = A::Item>> __Chain<A, B> {
+    pub fn next_back(&mut self) -> Option<Self::Item> {
+        let x = self.b.next_back();
+        if x.is_some() || self.second {
+            return x;
+        }
+        self.a.next_back()
+    }
+}
+
+// a..
+#[derive(Clone)]
+pub struct __RangeFrom<T> {
+    pub start: T,
+}
+
+impl<T> Iterator for __RangeFrom<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<Self::Item> {
+        let n = self.start;
+        self.start = n + 1;
+        Some(n)
+    }
+}
+
+pub struct __ByRef<'a, I> {
+    iter: &'a mut I,
+}
+
+impl<'a, I: Iterator> Iterator for __ByRef<'a, I> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.iter.next()
     }
 }
