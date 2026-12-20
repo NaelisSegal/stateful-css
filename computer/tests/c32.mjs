@@ -85,8 +85,33 @@ async function compare(code, files, v, count) {
 }
 
 const mode = process.argv[2] || 'alu';
-assert.ok(['alu','model','compiler','build','itself'].includes(mode), 'Unknown test: ' + mode);
-if (mode === 'alu') {
+assert.ok(['alu','types','model','compiler','build','itself'].includes(mode), 'Unknown test: ' + mode);
+if (mode === 'types') {
+  // Every instruction that can have a number type, with every type, with and without a check,
+  // on values at the edges of the types. What it gives and whether it trapped is stored.
+  const edges = [0,1,2,3,7,8,15,16,31,32,127,128,255,256,32767,32768,65535,65536,0x7fffffff,0x80000000,0xffff8000,0xffffff80,0xfffffffe,0xffffffff];
+  let seed = +(process.env.SEED ?? 7);
+  const random = n => (seed = (Math.imul(seed,1664525) + 1013904223) >>> 0, Math.floor(seed / 2 ** 32 * n));
+  const value = t => random(3) ? edges[random(edges.length)] : random(2 ** 32);
+  const narrow = (t,v) => t % 2 ? v % 2 ** (8 << (t - 1 >> 1)) : (v << 32 - (8 << (t - 1 >> 1)) >> 32 - (8 << (t - 1 >> 1))) >>> 0;
+  const code = [0x14,0x20000], kinds = {}; let n = 0;
+  for (let round = 0; round < +(process.env.ROUNDS ?? 3); round++) for (const op of [0x3301,0x337f,0x3380,0x33ff,0x6312,0x7312,0x8312,0x9312,0xa312,0x0732,0x0832,0x0132,0x0e12,0x0f12]) for (let t = 1; t < 7; t++) for (const free of [0,8]) {
+    const shift = op === 0x0732 || op === 0x0832, jump = op >> 8 === 0x0e || op >> 8 === 0x0f, long = jump || !free && op !== 0x0132;
+    // most are values of the type, as a compiler would have them
+    const a = random(6) ? narrow(t,value()) : value(), b = shift && random(4) ? random(34) : random(6) ? narrow(t,value()) : value();
+    code.push(0x11,a,0x12,b,0x0131,0x1500,(t | free) * 65536 + op);
+    if (long) { code.push(code.length + 2); }
+    code.push(0xd001,0x1501,0x5340,0x5541,0x3402);
+    n++; kinds[op.toString(16)] = (kinds[op.toString(16)] ?? 0) + 1;
+  }
+  code.push(1);
+  const files = [write('text','')], v = model(code,files), count = run(v);
+  assert.equal(v.fault,0);
+  const traps = v.m.slice(0x20000,0x20000 + 2 * n).filter((_,i) => i & 1).reduce((s,x) => s + x,0);
+  assert.ok(traps > n / 10 && traps < n * 0.9);
+  console.log(n,'typed instructions,',traps,'took the second way');
+  await compare(code,files,v,count);
+} else if (mode === 'alu') {
   const code = [];
   let seed = 123456;
   const random = () => seed = (Math.imul(seed,1664525) + 1013904223) >>> 0;

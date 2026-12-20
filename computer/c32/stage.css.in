@@ -5,7 +5,8 @@
    Each stage is repeated up to 128 times per step. */
 
 /* Fetch. Only an address between the lowest and highest store so far can have changed. */
---wS:if(style(--gP:0):-1;else:mod(if(style(--ipP < --loP) or style(--ipP > --hiP):--ram(var(--ipP));else:[mem ipP]),65536));
+--fS:if(style(--gP:0):0;style(--ipP < --loP) or style(--ipP > --hiP):--ram(var(--ipP));else:[mem ipP]);
+--wS:if(style(--gP:0):-1;else:mod(var(--fS),65536));
 
 /* Decode. 1 to 15 is the first digit of the word. The words that start with 0 are sorted into
    0 work on registers, 16 compare and jump, 17 JX CX LW, 18 push, 19 pop, 20 the rest.
@@ -23,6 +24,14 @@
 --aS:mod(round(down,var(--wS) / 256),16);
 --bS:mod(round(down,var(--wS) / 16),16);
 --cS:mod(var(--wS),16);
+/* The upper half of arithmetic, shifts, MV, BL and BA can name a number type: 1 u8, 2 i8, 3 u16,
+   4 i16, 5 u32, 6 i32, and 8 more to go without a check. The operands are read as that type
+   and the result is cut to it. With a check the word is long: it goes to the second word if the
+   exact result is not in the type, for a division by zero, or if a shift is too far. */
+--uS:if(style(--oS:3) or style(6 <= --oS <= 10) or (style(--oS:0) and (style(--aS:1) or style(7 <= --aS <= 8))) or (style(--oS:16) and style(--aS >= 14)):mod(round(down,var(--fS) / 65536),16);else:0);
+--longS:if(style(1 <= --uS <= 6) and (not style(--oS:16)) and (not (style(--oS:0) and style(--aS:1))):1;else:0);
+--signS:if(style(--uS:0):0;else:calc(1 - mod(var(--uS),2)));
+--bitsS:if(style(--uS:0):32;else:calc(8 * pow(2,round(down,(mod(var(--uS),8) - 1) / 2))));
 
 /* Operands: only the ones this instruction uses. */
 --raS:if(style(--oS:3) or style(--oS:5) or style(--oS:11) or style(--oS:12) or style(--oS:15):[reg a];else:0);
@@ -32,7 +41,7 @@
 /* Reading memory: LD, POP and the second word of a long instruction share one place to read.
    So do TX and LN, if the text is one in memory. */
 --atS:if(style(--oS:4) or style(--oS:5):mod(var(--rbS) + var(--cS),%WORDS%);
- style(15 <= --oS <= 17) or style(--oS:2):mod(var(--ipP) + 1,%WORDS%);style(--oS:19):var(--spP);
+ style(15 <= --oS <= 17) or style(--oS:2) or style(--longS:1):mod(var(--ipP) + 1,%WORDS%);style(--oS:19):var(--spP);
  style(--tf < 16):-1;style(--oS:0) and style(--aS:10):mod(var(--tf) + 1 + var(--rcS),%WORDS%);style(--oS:20) and style(--bS:2):var(--tf);else:-1);
 --ldS:if(style(--atS:-1) or style(--oS:5):0;style(--atS < --loP) or style(--atS > --hiP):--ram(var(--atS));else:[mem atS]);
 
@@ -50,6 +59,19 @@
    otherwise a chain of operations expands the tokens of every earlier operation.
    The product omits the high-high term and keeps only the low cross product bits. */
 --nonzeroS:min(1,var(--rcS));
+/* The two sides as numbers of the type, and the exact result to check. A product over 53 bits
+   is rounded here, but it is far outside of any type then. */
+--lvS:if(style(--uS:0):0;style(--signS:0):if(style(--oS:3):var(--raS);else:var(--rbS));
+ style(--oS:3):calc(var(--raS) - 4294967296 * min(1,round(down,var(--raS) / 2147483648)));
+ else:calc(var(--rbS) - 4294967296 * min(1,round(down,var(--rbS) / 2147483648))));
+--rvS:if(style(--uS:0):0;style(--oS:3):calc(mod(mod(var(--wS),256) + 128,256) - 128);style(--signS:0):var(--rcS);
+ else:calc(var(--rcS) - 4294967296 * min(1,round(down,var(--rcS) / 2147483648))));
+--exactS:if(style(--uS:0):0;style(--oS:3) or style(--oS:6):calc(var(--lvS) + var(--rvS));
+ style(--oS:7):calc(var(--lvS) - var(--rvS));style(--oS:8):calc(var(--lvS) * var(--rvS));
+ style(--nonzeroS:0):0;style(9 <= --oS <= 10):round(to-zero,var(--lvS) / var(--rvS));else:0);
+--badS:if(style(--longS:0):0;style(--oS:0):min(1,round(down,var(--rcS) / var(--bitsS)));
+ style(--oS >= 9) and style(--nonzeroS:0):1;
+ else:min(1,max(0,-1 * var(--signS) * pow(2,var(--bitsS) - 1) - (var(--exactS))) + max(0,(var(--exactS)) - pow(2,var(--bitsS) - var(--signS)) + 1)));
 --rawS:if(style(--tS:-1) and style(--eS:-1):0;
  style(--oS:4) or style(--oS:19):var(--ldS);
  style(--oS:3):calc(var(--raS) + mod(mod(var(--wS),256) + 128,256) - 128);
@@ -62,8 +84,8 @@
   style(--aS:12):calc(1 - min(1,abs(var(--rbS) - var(--rcS))));
   style(--aS:9):calc(4294967295 - var(--rcS));
   style(--aS:10):if(style(--nonzeroS:-1):0;style(--tf < 16):--text(min(%WORDS%,var(--rcS)),var(--tf));else:var(--ldS));
-  style(--aS:7):calc(var(--rbS) * pow(2,mod(var(--rcS),32)));
-  style(--aS:8):round(down,var(--rbS) / pow(2,mod(var(--rcS),32)));
+  style(--aS:7):calc(var(--rbS) * pow(2,mod(var(--rcS),var(--bitsS))));
+  style(--aS:8):round(down,if(style(--uS:0):var(--rbS);else:var(--lvS)) / pow(2,mod(var(--rcS),var(--bitsS))));
   style(--aS:4):var(--bothS);
   style(--aS:5):calc(var(--rbS) + var(--rcS) - var(--bothS));
   else:calc(var(--rbS) + var(--rcS) - 2 * var(--bothS)));
@@ -76,14 +98,17 @@
  style(--oS:17):if(style(--wS:7):mod(var(--ipP) + 2,%WORDS%);else:var(--ldS));
  style(--oS:20):if(style(--bS:2):if(style(--tf < 16):--textlen(var(--tf));else:var(--ldS));else:mod(var(--ipP) + 1,%WORDS%));
  style(--nonzeroS:0):0;
+ style(--uS > 0):if(style(--oS:9):var(--exactS);else:rem(var(--lvS),var(--rvS)));
  style(--oS:9):round(down,var(--rbS) / var(--rcS));
  else:mod(var(--rbS),var(--rcS)));
 /* Finish the operands before entering --and. Chrome rejects a call that
    indirectly invokes itself while resolving arguments from an earlier stage. */
 --readyS:min(1,var(--rbS) + var(--rcS));
 --bothS:if(style(--readyS:0):0;else:calc(--and(mod(var(--rbS),65536),mod(var(--rcS),65536)) + 65536 * --and(round(down,var(--rbS) / 65536),round(down,var(--rcS) / 65536))));
---xlS:mod(var(--rawS),65536);
---xhS:mod(round(down,var(--rawS) / 65536),65536);
+--cutS:if(style(--bitsS:32):var(--rawS);style(--signS:0):mod(var(--rawS),pow(2,var(--bitsS)));
+ else:calc(mod(var(--rawS) + pow(2,var(--bitsS) - 1),pow(2,var(--bitsS))) - pow(2,var(--bitsS) - 1)));
+--xlS:mod(var(--cutS),65536);
+--xhS:mod(round(down,var(--cutS) / 65536),65536);
 --xS:calc(var(--xlS) + 65536 * var(--xhS));
 
 /* Stores so far in this step, and the range of addresses they are in. */
@@ -102,8 +127,9 @@
 --kS:if(style(--oS < 0) or style(--wS:4) or style(--wS:5):var(--kP);else:calc(var(--kP) + 1));
 --spS:if(style(--tS:14):var(--xS);style(--oS:18):var(--eS);style(--oS:19):calc(var(--spP) + 1);else:var(--spP));
 /* Compare inside one expression. Style queries see only -1, 0 or 1. */
---cmpS:if(style(--oS:16):sign(var(--rbS) - var(--rcS));style(--oS:15):sign(var(--raS) - 16 * mod(var(--bS),8) - var(--cS));else:0);
---ipS:mod(if(style(0 <= --oS <= 1) or style(3 <= --oS <= 10):mod(var(--ipP) + 1,%WORDS%);
+--cmpS:if(style(--oS:16) and style(--signS:1):sign(var(--lvS) - var(--rvS));style(--oS:16):sign(var(--rbS) - var(--rcS));style(--oS:15):sign(var(--raS) - 16 * mod(var(--bS),8) - var(--cS));else:0);
+--ipS:mod(if(style(--longS:1):if(style(--badS:1):var(--ldS);else:mod(var(--ipP) + 2,%WORDS%));
+ style(0 <= --oS <= 1) or style(3 <= --oS <= 10):mod(var(--ipP) + 1,%WORDS%);
  style(--oS < 0) or style(--wS:4) or style(--wS:5):var(--ipP);
  style(--oS:12):mod(var(--ipP) + 1 + min(1,var(--raS)) * (mod(mod(var(--wS),256) + 128,256) - 128),%WORDS%);
  style(--oS:11):mod(var(--ipP) + 1 + (1 - min(1,var(--raS))) * (mod(mod(var(--wS),256) + 128,256) - 128),%WORDS%);

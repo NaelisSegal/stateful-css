@@ -33,9 +33,15 @@ The [instruction table](../c12-clock/PROCESSOR.md#instructions) still applies
 with the following rules. The [stage](stage.css.in) is the implementation.
 
 * Each instruction occupies a word, with its opcode and register fields in
-  the low 16 bits. The upper half is ignored on fetch. A second word, including
+  the low 16 bits. In most the upper half is ignored. A second word, including
   a literal or jump target, supplies all 32 bits. Short displacements still
   count words. A store can change the next instruction.
+* Arithmetic, shifts, MV, BL and BA can name a number type in the upper half of their word:
+  1 u8, 2 i8, 3 u16, 4 i16, 5 u32 and 6 i32. They read their operands as that type and cut the
+  result to it. Arithmetic and shifts then take a second word, and go there if the exact result
+  isn't in the type, for a division by zero, or if a shift is as long as the type. So a sum that
+  is checked for overflow is one instruction. With 8 more there is no check and no second word.
+  Signed division rounds toward zero. `MV` with a type and 8 more is Rust's `as`.
 * All sixteen registers and memory words are 32 bits. Arithmetic wraps modulo
   2^32. SL compares signed two's-complement values. LT, BL, BA, DV and MD are
   unsigned. Shifts use five bits of the count and SR fills with zeros.
@@ -78,6 +84,7 @@ tables to reduce that cost.
 export CDP=http://127.0.0.1:9222
 node computer/tests/wide-probe.mjs
 node computer/tests/c32.mjs alu
+node computer/tests/c32.mjs types     # SEED=2 for other values, ROUNDS=8 for more
 node computer/tests/rust32.mjs
 node computer/tests/c32.mjs model
 node computer/tests/c32.mjs compiler

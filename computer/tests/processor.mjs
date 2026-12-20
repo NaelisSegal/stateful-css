@@ -28,6 +28,19 @@ export function cpu(image, files = [[]], words = 65536, wide = false) {
       m[at + i] = vm.op === 5 ? text[vm.file][from + i] : m[from + i];
     }
   };
+  // Wide: a number type in the upper half of a word. 1 u8, 2 i8, 3 u16, 4 i16, 5 u32, 6 i32, and
+  // 8 more for no check. `cut` is what of a number fits in it.
+  const bits = t => 8 << ((t & 7) - 1 >> 1), signed = t => t && !(t & 1);
+  const as = (t, v) => signed(t) ? v | 0 : v;
+  const cut = (t, v) => { const n = 2 ** bits(t), w = (v % n + n) % n; return signed(t) && w >= n / 2 ? w - n : w; };
+  const typed = (t, op, l, r) => {
+    const n = bits(t);
+    if (op === 'shl') return [r >= n, cut(t, l * 2 ** (r % n))];
+    if (op === 'shr') return [r >= n, cut(t, Math.floor(l / 2 ** (r % n)))];
+    if ((op === '/' || op === '%') && !r) return [true, 0];
+    const exact = op === '+' ? l + r : op === '-' ? l - r : op === '*' ? l * r : Math.trunc(l / r);
+    return [exact !== cut(t, exact), cut(t, op === '%' ? l % r : op === '*' ? Math.imul(l, r) : exact)];
+  };
   // A program is waiting for a key, and this is it.
   vm.key = code => { r[vm.wait] = code; vm.wait = -1; };
   vm.run = count => {
@@ -36,6 +49,14 @@ export function cpu(image, files = [[]], words = 65536, wide = false) {
       const x = r[b], y = r[c], imm = w & 255, near = imm << 24 >> 24, far = w << 20 >> 20;
       const one = vm.pc + 1 & W, two = vm.pc + 2 & W, second = m[one];
       let next = one;
+      const t = wide ? m[vm.pc] >>> 16 & 15 : 0;
+      const sum = { 3: '+', 6: '+', 7: '-', 8: '*', 9: '/', 10: '%' }[op] ?? (op ? 0 : { 7: 'shl', 8: 'shr' }[a]);
+      if (t && sum) {
+        const shift = sum[0] === 's', [bad, v] = typed(t, sum, as(t, op === 3 ? r[a] : x), op === 3 ? near : shift ? y : as(t, y));
+        r[op ? a : b] = v;
+        vm.pc = (t > 8 ? one : bad ? second : two) & W; vm.cycles = vm.cycles + 1 & 65535;
+        continue;
+      }
       const when = yes => { next = yes ? second : two; };
       switch (op) {
         case 0:
@@ -64,7 +85,7 @@ export function cpu(image, files = [[]], words = 65536, wide = false) {
                 case 8: vm.wait = c; break;
                 default: return fault(1);
               } break;
-            case 1: r[b] = y; break;
+            case 1: r[b] = t ? cut(t, y) : y; break;
             case 2: r[b] = +(x < y); break;
             case 3: r[b] = wide ? +((x | 0) < (y | 0)) : +(x << 16 < y << 16); break;
             case 4: r[b] = x & y; break;
@@ -77,8 +98,8 @@ export function cpu(image, files = [[]], words = 65536, wide = false) {
             case 11: when(x === y); break;
             case 12: r[b] = +(x === y); break;
             case 13: when(x !== y); break;
-            case 14: when(x < y); break;
-            case 15: when(x >= y); break;
+            case 14: when(as(t, x) < as(t, y)); break;
+            case 15: when(as(t, x) >= as(t, y)); break;
           } break;
         case 1: r[a] = imm; break;
         case 2: r[a] = x + y + second; next = two; break;

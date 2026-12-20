@@ -41,7 +41,7 @@ const add = s => out.push(s);
 const named = new Set();
 const prop = (n, inherits = false) => {
   // These are token streams in C32. Only the halves of a result are registered.
-  if (WIDE && /^(?:r[abc]?|ld|x|both|raw|q\d+_|v\d+_|sv|sp)\d+$/.test(n)) return;
+  if (WIDE && /^(?:r[abc]?|ld|x|both|raw|f|lv|rv|exact|cut|q\d+_|v\d+_|sv|sp)\d+$/.test(n)) return;
   // Two values with one name would quietly overwrite each other.
   if (named.has(n)) throw Error(`--${n} is declared twice`);
   named.add(n);
