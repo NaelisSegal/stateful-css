@@ -93,8 +93,10 @@ fn reason(why: u16) -> &'static str {
         23 => "I can't compile this yet",
         24 => "Something is missing",
         25 => "This can't be copied",
-        26 => "Please write the type of this number",
+        26 => "Please write the type here",
         27 => "Put this type before what uses it",
+        28 => "This was given away",
+        29 => "This is still borrowed",
         _ => "This is too much for me",
     }
 }
