@@ -910,6 +910,10 @@ impl Compiler {
             g += 1;
         }
         if g == self.fns {
+            if self.fn_name[f] >> 12 != PRELUDE && !self.holds(f, base) {
+                self.fail(Why::Mismatch);
+            }
+            g = self.fns;
             if self.fn_first[f] != 0 {
                 self.enter(f, self.fn_first[f], base, this);
                 self.life_params();

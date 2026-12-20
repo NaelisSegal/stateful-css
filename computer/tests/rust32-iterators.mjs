@@ -166,6 +166,23 @@ export const programs = [
   'fn main() { let mut a = 7u32; let p = &a; let q = &p; let r = q.clone(); a = 3; out(0, *r); halt(); }',
   '#[derive(Clone)] struct Q { n: u32 } fn main() { let a = Q { n: 3 }; let p = &a; let q = &p; let r = q.clone(); let s: Q = p.clone(); out(0, r.n + s.n); let t: Q = q.clone(); halt(); }',
   'fn main() { let a = 5u32; let r; { let v = vec![&a]; r = v.iter().next().unwrap(); } out(0, **r); halt(); }',
+  // a range as an index borrows before it is worked out
+  'fn f(p: &mut [u8]) -> &mut [u8] { &mut p[p.len() / 2..] } fn main() { let mut a = [1u8, 2, 3]; out(0, f(&mut a)[0] as u32); halt(); }',
+  'fn main() { let mut a = [1u8, 2, 3, 4]; let p = &mut a[..]; let q = &mut p[p.len() / 2..]; q[0] = 9; out(0, a[2] as u32); halt(); }',
+  'fn g(x: &mut [u8], y: u8) { x[0] = y; } fn main() { let mut a = [1u8, 2, 3, 4]; let p = &mut a[..]; g(&mut p[p.len() / 2..], 3); out(0, a[2] as u32); halt(); }',
+  'fn main() { let mut v = vec![1u8, 2, 3, 4]; let q = &mut v[v.len() / 2..]; q[0] = 9; out(0, v[2] as u32); halt(); }',
+  'fn f(v: &mut Vec<u8>) -> &mut [u8] { &mut v[v.len() / 2..] } fn main() { let mut a = vec![1u8, 2, 3]; out(0, f(&mut a)[0] as u32); halt(); }',
+  'fn main() { let mut a = [1u8, 2, 3, 4]; let q = &mut a[a.len() / 2..]; q[0] = 9; out(0, a[2] as u32); halt(); }',
+  'fn f(p: &mut [u8; 4]) -> &mut [u8] { &mut p[p.len() / 2..] } fn main() { let mut a = [1u8, 2, 3, 4]; out(0, f(&mut a)[0] as u32); halt(); }',
+  'fn main() { let mut v = vec![1u8, 2, 3, 4]; let n = v[v.len() / 2]; v[v.len() / 2] = 9; let i = v.len(); v[i - 1] += 1; out(0, n as u32); halt(); }',
+  'fn main() { let mut v = vec![1usize, 2, 3, 4]; v[v[0]] = 9; let r = &v[v[0]..]; out(0, r[0] as u32); halt(); }',
+  'fn main() { let mut a = [1usize, 2, 3, 4]; let r = &a[a[0]..]; out(0, r[0] as u32); a[a[0]] = 5; let p = &mut a[..]; let m = p[p.len() - 1]; p[p[0]] = 3; let s = &p[p.len() - 2..]; out(1, s[0] as u32); halt(); }',
+  'fn main() { let mut a = [1usize, 2, 3, 4]; a[a.len() / 2..][0] = 9; out(0, a[2] as u32); halt(); }',
+  'fn main() { let mut a = [1usize, 2, 3, 4]; a[a.len() / 2..].fill(9); out(0, a[2] as u32); halt(); }',
+  'fn main() { let mut a = [1usize, 2, 3, 4]; let q = &mut a[1..a[0] + 2]; q[0] = 9; out(0, a[1] as u32); halt(); }',
+  'fn main() { let mut a = [1usize, 2, 3, 4]; a[a.len() / 2..].iter_mut().for_each(|x| *x += 1); out(0, a[2] as u32); halt(); }',
+  'fn main() { let mut a = [1usize, 2, 3, 4]; let n = a[a.len() / 2..].len(); out(0, n as u32); let k = a.len(); a[k / 2..].fill(9); halt(); }',
+  'fn main() { let mut g = [[1usize, 2], [3, 4]]; let q = &mut g[1][g[0][0]..]; q[0] = 7; out(0, g[1][1] as u32); halt(); }',
 ];
 // and these are right, and can't be done yet
 export const later = [
@@ -222,7 +239,8 @@ export function chains(seed, type = numbers[seed % 8]) {
       () => { const [t, i] = to(item.h(x)); return then(`.map(|${x}| ${t})`, { item: i, back, exact }); }, () => { const [t, i] = to(item.h(x)); return then(`.map(|${x}| { n = n.wrapping_add(1); ${t} })`, { item: i, back, exact, sets: 1 }); },
       () => then(`.filter(${see} ${test(h)})`, { back }), () => then(`.filter(${see} ${test(h)})`, { back }), () => then('.enumerate()', { item: pair(size, item), back: back && exact, exact }),
       () => back ? then('.rev()', { back, exact }) : it, () => back ? then('.rev()', { back, exact }) : it, () => then(`.take(${rnd(9)})`, { back: back && exact, exact, ever: 0 }), () => then(`.skip(${rnd(5)})`, { back: back && exact, exact }), () => then(`.step_by(${1 + rnd(4)})`),
-      () => { const o = source(); return then(`.zip(${o.text})`, { item: pair(item, o.item), back: back && exact && o.back && o.exact, exact: exact && o.exact, ever: ever && o.ever }); },
+      // std doesn't say how often what is before a zip() is asked when the other side ends first
+      () => { const o = source(); return /wrapping_add\(1\)|\.inspect/.test(it.text) ? it : then(`.zip(${o.text})`, { item: pair(item, o.item), back: back && exact && o.back && o.exact, exact: exact && o.exact, ever: ever && o.ever }); },
       () => { const o = ever ? null : source(item); return o ? then(`.chain(${o.text})`, { back: back && o.back, ever: o.ever }) : it; },
       () => then(`.take_while(${see} ${test(h)})`), () => ever ? it : then(`.skip_while(${see} ${test(h)})`),
       () => { const [t, i] = to(item.h(x)); return then(`.filter_map(|${x}| if ${test(item.h(x))} { Some(${t}) } else { None })`, { item: i }); },

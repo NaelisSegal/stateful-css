@@ -61,7 +61,8 @@ impl Compiler {
         3
     }
 
-    pub fn compile(&mut self) {
+    // Gives false if it was only checked.
+    pub fn compile(&mut self) -> bool {
         self.clear_notes();
         // the first file says which others there are
         let mut file = 0;
@@ -84,9 +85,12 @@ impl Compiler {
         self.const_strings = self.strings;
         let main = self.way_in();
         let mut f = 0;
-        for file in 0..self.files {
-            self.open_file(file);
-            f = self.write_items(f);
+        self.checking = self.checking && self.check_templates();
+        if !self.checking {
+            for file in 0..self.files {
+                self.open_file(file);
+                f = self.write_items(f);
+            }
         }
         // the ones that were made for the types they are used with, which can make more
         f = 0;
@@ -95,6 +99,9 @@ impl Compiler {
                 self.write_made(f);
             }
             f += 1;
+        }
+        if self.checking {
+            return false;
         }
         self.write_copier();
         for k in 5..25 {
@@ -131,6 +138,7 @@ impl Compiler {
                 store(OUT + self.pc + f, self.fn_at[f as usize].wrapping_sub(PLACED));
             }
         }
+        true
     }
 
     // The prelude is a file of Rust that has Option, Vec and the like. It is read when a name
@@ -367,7 +375,10 @@ impl Compiler {
                     N_COPY_TRAIT => 1,
                     N_PARTIAL_EQ => 2,
                     N_CLONE => 4,
-                    // Debug, Eq and the like give nothing that is here to use
+                    N_EQ => 16,
+                    N_PARTIAL_ORD => 32,
+                    N_ORD => 64,
+                    // Debug and the like give nothing that is here to use
                     _ => 0,
                 };
                 if self.derives & bit != 0 {
@@ -657,6 +668,9 @@ impl Compiler {
             self.fail(Why::NotYet);
         }
         self.this = ty;
+        if to != 0 {
+            self.add_member(ty, name, Member::Trait, 0);
+        }
         let first = self.fns;
         self.expect(Tok::LBrace);
         while !self.take(Tok::RBrace) {

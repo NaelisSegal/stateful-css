@@ -4,7 +4,7 @@
 // down here too, and what this compiler can't do it has to say.
 //
 //   node computer/tests/rust32.mjs                            everything, with 80 random programs
-//   node computer/tests/rust32.mjs programs wrong strict borrows closures iterators random patterns large        some of it
+//   node computer/tests/rust32.mjs programs wrong strict borrows closures iterators generics random patterns large        some of it
 //   FUZZ=1000 SEED=5000 node computer/tests/rust32.mjs random
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -18,6 +18,7 @@ import { patterns } from './rust32-patterns.mjs';
 import { helpers, start, programs as borrowing, later, borrows as borrower } from './rust32-borrows.mjs';
 import * as closing from './rust32-closures.mjs';
 import * as going from './rust32-iterators.mjs';
+import * as typing from './rust32-generics.mjs';
 import { single, modules, right, borrows } from './rust-strict.mjs';
 import { wrong, notYet } from './rust-wrong.mjs';
 
@@ -115,13 +116,20 @@ const byHand = async (name, programs, later, first = start) => {
   console.log(`${name}: ${count(got)}, ${later.length} for later`);
 };
 if (part('closures')) await byHand('closures', closing.programs, closing.later);
-if (part('iterators')) {
-  await byHand('iterators', going.programs, going.later, going.start);
-  await each(going.runs, async t => {
-    const file = write({ main: head + going.start + t }), [r, c] = await Promise.all([native(file), here(file)]);
+const alike = async (name, runs, first) => {
+  await each(runs, async t => {
+    const file = write({ main: head + first + t }), [r, c] = await Promise.all([native(file), here(file)]);
     const is = r.status ? 'rustc: ' + r.stderr : c.error ?? (await same(file, c)).odd; if (is) odd.push(`${t}: ${is}`); tidy(file);
   });
-  console.log(`iterators: ${going.runs.length} run`);
+  console.log(`${name}: ${runs.length} run`);
+};
+if (part('iterators')) {
+  await byHand('iterators', going.programs, going.later, going.start);
+  await alike('iterators', going.runs, going.start);
+}
+if (part('generics')) {
+  await byHand('generics', [...typing.wrong, ...typing.programs.flatMap(typing.changed)], typing.later, typing.start);
+  await alike('generics', typing.programs, typing.start);
 }
 if (part('borrows')) {
   await byHand('borrows', borrowing, later);

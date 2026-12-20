@@ -53,6 +53,7 @@ impl Compiler {
         self.has_life[t] = false;
         self.has_mut[t] = false;
         self.life_count[t] = 0;
+        self.bound[t] = 0;
         t as u32
     }
 
@@ -389,9 +390,23 @@ impl Compiler {
             self.fail(Why::Twice);
         }
         self.global_ty[name as usize] = IS_TYPE | self.home();
-        // Copy can't be without Clone.
-        if self.derives & 5 == 1 {
+        // Copy can't be without Clone, and the others not without PartialEq.
+        let has = self.derives;
+        if has & 5 == 1 || has & 0x70 != 0 && has & 2 == 0 || has & 64 != 0 && has & 0x30 != 0x30 {
             self.fail(Why::NotYet);
+        }
+        if self.file != PRELUDE {
+            for k in 0..4 {
+                let (bit, name) = match k {
+                    0 => (2, N_PARTIAL_EQ),
+                    1 => (16, N_EQ),
+                    2 => (32, N_PARTIAL_ORD),
+                    _ => (64, N_ORD),
+                };
+                if has & bit != 0 {
+                    self.add_member(t, name, Member::Trait, 0);
+                }
+            }
         }
         self.advance();
         self.inner[i] = 0;
@@ -583,6 +598,20 @@ impl Compiler {
             self.come_back(&mark, file);
             self.fail(Why::Arguments);
         }
+        // what isn't known yet is looked at when it is
+        if self.inner[tmpl as usize] != PRELUDE && !self.has_open(t) {
+            let body = self.mark();
+            self.go_to(self.inner[tmpl as usize], self.count[tmpl as usize]);
+            let holds = self.type_holds(tps);
+            let back = self.back;
+            self.solve_bounds(tps, UNIT);
+            self.back = back;
+            if !holds {
+                self.come_back(&mark, file);
+                self.fail(Why::Mismatch);
+            }
+            self.reread(&body);
+        }
         self.derived(t, derives);
         if is_enum {
             self.enum_body(t);
@@ -629,7 +658,11 @@ impl Compiler {
                 self.tp_bound[i] = self.at;
                 self.tp_file[i] = self.file;
                 self.same_lives(name);
+                self.main_bound = 0;
                 self.skip_bound(true);
+                if self.main_bound != 0 {
+                    self.tp_bound[i] = self.main_bound;
+                }
             }
             if !self.take(Tok::Comma) {
                 break;
@@ -640,13 +673,16 @@ impl Compiler {
         k
     }
 
-    // Skip what a type parameter has to be able to do, up to the , or > after it. It is not
-    // checked: a fn is compiled again for each type, and that shows what the type can't do.
+    // Skip what a type parameter has to be able to do, up to the , or > after it. It is looked at
+    // in check.rs.
     pub fn skip_bound(&mut self, bound: bool) {
         let mut depth = 0u32;
         let mut bound = bound;
         loop {
             let next = self.tok == Tok::Colon || self.tok == Tok::Plus;
+            if bound && depth == 0 && self.main_bound == 0 && self.tok == Tok::Name && (self.is_fn_trait() || self.num >= N_ITERATOR && self.num <= N_FROM_ITERATOR) {
+                self.main_bound = self.at;
+            }
             match self.tok {
                 Tok::Life | Tok::Static => if bound && depth == 0 {
                     // how long a type has to last
@@ -664,6 +700,9 @@ impl Compiler {
                     depth -= 1;
                 }
                 Tok::Shr => {
+                    if depth == 0 {
+                        return;
+                    }
                     if depth == 1 {
                         self.tok = Tok::More;
                         return;

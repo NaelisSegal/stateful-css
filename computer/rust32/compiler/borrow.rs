@@ -356,7 +356,8 @@ impl Compiler {
     }
 
     // After an index. The place was noted before the index was worked out, and is read after it.
-    pub fn go_element(&mut self, e: Expr, vec: bool, ty: u32) -> u32 {
+    // `calls` if that is what index() does, for a Vec or a range.
+    pub fn go_element(&mut self, e: Expr, calls: bool, ty: u32) -> u32 {
         let n = e.from;
         if !self.is_place(n) {
             self.go_in(e, ELEMENT, 0, 0, ty);
@@ -368,15 +369,15 @@ impl Compiler {
         }
         let mut to = e;
         let mut held = 0;
-        let life = if vec { self.new_region(0) } else { 0 };
-        if vec {
+        let life = if calls { self.new_region(0) } else { 0 };
+        if calls {
             self.note(USES, 0, life, 0);
         }
         to.from = self.same_note(n);
         self.set_kind(to.from, READ);
         self.note_is[to.from as usize] = READ << 24 | self.note_is[n as usize] & 0xFFFFFF;
-        if vec {
-            // a Vec is borrowed for its index() before the index is worked out
+        if calls {
+            // it is borrowed for that before the index is worked out
             self.set_kind(n, LEND);
             self.note_outer[n as usize] = life;
             self.note_inner[n as usize] = 0;

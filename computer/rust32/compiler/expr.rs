@@ -269,7 +269,14 @@ impl Compiler {
         let equal = op == Tok::Same || op == Tok::NotSame;
         let wide = !self.one[ty as usize] || ty == STR;
         if (wide || self.shape[ty as usize] == Shape::Enum) && !equal {
-            self.fail(Why::Mismatch);
+            if !self.is_ordered(ty) {
+                self.fail(Why::Mismatch);
+            }
+            // only to check it
+            self.address_in(1, left.val);
+            self.address_in(2, right.val);
+            self.top = base;
+            return plain(Val::Reg(self.new_reg()), BOOL);
         }
         self.used(ty);
         if wide {
@@ -1259,7 +1266,8 @@ impl Compiler {
         }
         self.expect(Tok::RBracket);
         let vec = self.is_from(e.ty, N_VEC);
-        let note = self.go_element(e, vec, inner);
+        // this is an index() for every type
+        let note = self.go_element(e, true, inner);
         let place = self.new_local(2);
         let mut from = e.val;
         if let Val::Local(_) = parked {
@@ -1561,7 +1569,7 @@ impl Compiler {
             }
             return self.in_type(self.this, 0);
         }
-        if self.file == PRELUDE && self.tok == Tok::PathSep {
+        if self.tok == Tok::PathSep {
             // a type parameter
             for k in self.tp_base..self.tp_end {
                 if self.tp_name[k as usize] == name {

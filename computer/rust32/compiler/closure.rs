@@ -852,11 +852,11 @@ impl Compiler {
     }
 
     // Which of Fn, FnMut and FnOnce a type parameter has to be, or 0.
-    fn bound_kind(&mut self, k: u32) -> u32 {
+    pub fn bound_kind(&mut self, k: u32) -> u32 {
         let mark = self.mark();
         let file = self.file;
         self.go_to(self.tp_file[k as usize], self.tp_bound[k as usize]);
-        let kind = if self.is_fn_trait() { self.num } else { 0 };
+        let kind = if self.tp_bound[k as usize] != 0 && self.is_fn_trait() { self.num } else { 0 };
         self.come_back(&mark, file);
         kind
     }
@@ -1156,14 +1156,19 @@ impl Compiler {
         loop {
             match self.tok {
                 Tok::LParen | Tok::LBracket | Tok::Less => depth += 1,
-                Tok::RBracket | Tok::More => depth -= 1,
-                Tok::RParen => {
+                Tok::RBracket | Tok::More | Tok::RParen => {
                     if depth == 0 {
                         return;
                     }
                     depth -= 1;
                 }
-                Tok::Shr => depth -= 2,
+                Tok::Shr => {
+                    if depth < 2 {
+                        // an `impl A` in the < > of something
+                        self.fail(Why::NotYet);
+                    }
+                    depth -= 2;
+                }
                 Tok::Comma | Tok::LBrace => if depth == 0 {
                     return;
                 },

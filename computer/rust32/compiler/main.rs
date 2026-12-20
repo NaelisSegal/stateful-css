@@ -34,6 +34,7 @@ mod borrow;
 mod closure;
 mod iter;
 mod items;
+mod check;
 use closure::*;
 use machine::*;
 use place::*;
@@ -225,26 +226,35 @@ const N_OWN: u32 = 97; // an array as a Vec
 const N_TIMES: u32 = 98; // vec![a; n]
 const N_EMPTY: u32 = 99; // vec![]
 const N_BY_REF: u32 = 100; // an iterator that is a &mut to one
-const N_HEAP: u32 = 101; // from here on: what only the prelude can ask for
-const N_SIZE_OF: u32 = 102;
-const N_CAST: u32 = 103;
-const N_TAKE: u32 = 104;
-const N_PANIC: u32 = 105;
-const N_ASSERT: u32 = 106;
-const N_WRAPPING_ADD: u32 = 107;
-const N_WRAPPING_SUB: u32 = 108;
-const N_WRAPPING_MUL: u32 = 109;
-const N_WRAPPING_NEG: u32 = 110;
-const N_WRAPPING_DIV: u32 = 111;
-const N_WRAPPING_REM: u32 = 112;
-const N_WRAPPING_SHL: u32 = 113;
-const N_WRAPPING_SHR: u32 = 114;
-const N_MIN: u32 = 115;
-const N_MAX: u32 = 116;
-const N_BITS: u32 = 117;
-const N_SLICE: u32 = 118; // what the methods of slices belong to, in the prelude
-const N_0: u32 = 119; // from here on the names of the fields of `struct A(u32, u32)`
-const N_WORDS: u32 = 130; // how many there are
+const N_ANY_TYPE: u32 = 101; // what a type parameter stands for while its fn is checked: see check.rs
+const N_EQ: u32 = 102;
+const N_PARTIAL_ORD: u32 = 103;
+const N_ORD: u32 = 104;
+const N_DOUBLE_ENDED: u32 = 105;
+const N_EXACT_SIZE: u32 = 106;
+const N_DEFAULT: u32 = 107;
+const N_SEND: u32 = 108;
+const N_SYNC: u32 = 109;
+const N_HEAP: u32 = 110; // from here on: what only the prelude can ask for
+const N_SIZE_OF: u32 = 111;
+const N_CAST: u32 = 112;
+const N_TAKE: u32 = 113;
+const N_PANIC: u32 = 114;
+const N_ASSERT: u32 = 115;
+const N_WRAPPING_ADD: u32 = 116;
+const N_WRAPPING_SUB: u32 = 117;
+const N_WRAPPING_MUL: u32 = 118;
+const N_WRAPPING_NEG: u32 = 119;
+const N_WRAPPING_DIV: u32 = 120;
+const N_WRAPPING_REM: u32 = 121;
+const N_WRAPPING_SHL: u32 = 122;
+const N_WRAPPING_SHR: u32 = 123;
+const N_MIN: u32 = 124;
+const N_MAX: u32 = 125;
+const N_BITS: u32 = 126;
+const N_SLICE: u32 = 127; // what the methods of slices belong to, in the prelude
+const N_0: u32 = 128; // from here on the names of the fields of `struct A(u32, u32)`
+const N_WORDS: u32 = 139; // how many there are
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tok {
@@ -326,7 +336,7 @@ const KIND: u32 = 0xE0000;
 // What a name can be inside a type. `at` is a field's place, a variant's number, or a method's
 // number among the functions.
 #[derive(Clone, Copy, PartialEq)]
-enum Member { Field, Variant, Method, Type }
+enum Member { Field, Variant, Method, Type, Trait }
 
 // Where a value is.
 #[derive(Clone, Copy)]
@@ -695,7 +705,10 @@ struct Compiler {
     payloads: u32,
     params: u32,
     taken: u32,
-    derives: u32, // 1 for Copy, 2 for PartialEq
+    derives: u32, // 1 for Copy, 2 for PartialEq, 4 for Clone, and from 16 on Eq, PartialOrd and Ord
+    checking: bool, // the fns with type parameters are checked first
+    lacks: bool, // a type doesn't have what a bound says
+    main_bound: u32, // where in a list of bounds the one is that says most, or 0
 
     name_at: [u32; NAMES],   // where it was first seen in its file
     name_link: [u32; NAMES], // the next name with the same hash, and above that its length and four hash bits
@@ -790,50 +803,55 @@ impl Compiler {
 }
 
 fn main() {
-    let mut c = Compiler {
-        tok: Tok::End, num: 0, at: 0, next: 0, end: 0,
-        pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, stored: 0, oldest: 0, checked: 0, renamed: 0, made_at: 0, minus_at: NONE, halved: false,
-        known_at: [0; KNOWN], known_ty: [0; KNOWN], knowns: 0, redo: false,
-        frame: 0, frame_most: 0, vars_most: VARS + 1, writes: 0, var_writes: 0, locals: 0, returns: 0,
-        result: UNIT, result_from: 0, result_at: Val::Unit, in_main: false, calls: false, this_used: false, this_place: false, f: 0, data: 0, data_most: 0,
-        strings: 0, const_strings: 0, fixes: 0, this: UNIT, hint: NONE, want: NONE, want_at: NONE, of_type: NONE, binding: false, making: false,
-        impl_at: 0, tps: 0, tp_base: 0, tp_end: 0,
-        back: Back { mark: no_mark(), file: 0, this: 0, base: 0, end: 0, lives: (0, 0, 0), binding: false },
-        far: false, bad: [0; 4], bads: 0, bad_new: NONE, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_range: false, no_struct: false,
-        prelude: false, heaps: 0,
-        notes: 2, note_is: [0; NOTES], note_path: [0; NOTES], note_outer: [0; NOTES], note_inner: [0; NOTES], note_seen: [0; NOTES], note_live: [0; NOTES], note_wait: [0; WAITS],
-        paths: 2, path_up: [0; PATHS], path_at: [0; PATHS], path_size: [0; PATHS], path_home: [0; PATHS], path_ty: [0; PATHS],
-        homes: 1, home_is: [0; HOMES], home_deep: [0; HOMES], home_outer: [0; HOMES], home_inner: [0; HOMES], home_path: [0; HOMES], home_hit: [false; HOMES], home_guess: [false; HOMES], guess: false, gives_up: false, by_ref: false,
-        regions: 2, region_is: [0; REGIONS], region_flow: [0; REGIONS], region_first: [0; REGIONS], region_last: [0; REGIONS], region_seen: [0; REGIONS], region_into: [0; REGIONS], reach: [0; REGIONS],
-        flows: 1, flow_from: [0; FLOWS], flow_to: [0; FLOWS], flow_next: [0; FLOWS], knows: 0, know_long: [0; KNOWS], know_short: [0; KNOWS],
-        stamp: 0, region_stamp: 0, why: Why::None, for_ever: false, quiet: false, maybe: false, extend_at: NONE, extend_ref: false, extends: false, longer: false, soon: false, deep: 1, let_deep: 1, out_outer: 0, out_inner: 0,
-        life_region: [0; 16], life_name: [0; LIVES], life_same: [[0; 3]; LIVES], life_base: 0, life_end: 0, impl_lives: 0, life_outer: 0, life_inner: 0, life_named: 0, life_list: 0, elided: 0,
-        pat: no_pat(), pats: [no_pat(); PATS], pats_used: 1, row: [0; ROWS], rows_used: 0, cell_item: [0; CELLS], cell_next: [0; CELLS], cells_used: 0, alt: 0, alt_end: 0, alt_names: 0, draft: false, draft_fns: 0, draft_params: 0, draft_prelude: false, pass_types: 0, in_body: false, after_ref: false, single: false, pat_first: 0,
-        caps: 0, cap_name: [0; CAPS], cap_ty: [0; CAPS], cap_is: [0; CAPS], signature: no_signature(), caught: [0; 16], caught_count: 0, closures: 0, stale: [0; 8], stale_count: 0, renewed: NONE, at_once: false, implied: 0, bare: false, squares: false, by_bound: 0,
-        loops: 0, loop_base: 0, label: 0, loop_label: [0; LOOPS], loop_kind: [0; LOOPS], loop_breaks: [0; LOOPS], loop_continues: [0; LOOPS], loop_deep: [0; LOOPS], loop_lives: [(0, 0); LOOPS],
-        loop_ty: [0; LOOPS], loop_want: [0; LOOPS], loop_mark: [no_mark(); LOOPS],
-        noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],
-        sees: 0, is_pub: false, traits: false, is_static: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u32, names: 0, types: 0, members: 0, payloads: 0,
-        fns: 0, params: 0, taken: 0, derives: 0,
-        name_at: [0; NAMES], name_link: [0; NAMES], word: [0; 32],
-        buckets: [0; BUCKETS], global_val: [0; NAMES],
-        global_ty: [0; NAMES], name_member: [0; NAMES],
-        shape: [Shape::Word; TYPES], inner: [0; TYPES], count: [0; TYPES], size: [0; TYPES],
-        one: [false; TYPES], can_copy: [false; TYPES], can_compare: [false; TYPES], can_clone: [false; TYPES], has_ref: [false; TYPES], has_life: [false; TYPES], has_mut: [false; TYPES], life_count: [0; TYPES],
-        bound: [0; TYPES], bind: [0; BINDS], tp_name: [0; TPS], tp_ty: [0; TPS], tp_bound: [0; TPS], tp_file: [0; TPS], given_ty: [0; GIVEN],
-        member_of: [0; MEMBERS], member_link: [0; MEMBERS],
-        member_at: [0; MEMBERS], member_ty: [0; MEMBERS],
-        payload_ty: [0; PAYLOADS], payload_name: [0; PAYLOADS], payload_stays: [false; PAYLOADS], member_stays: [false; MEMBERS],
-        fn_first: [0; FNS], fn_params: [0; FNS], fn_result: [0; FNS], fn_at: [0; FNS],
-        fn_name: [0; FNS],
-        fn_taken: [0; FNS], param_ty: [0; PARAMS], param_life: [0; PARAMS], fn_life: [0; FNS], taken_name: [0; TAKEN],
-        local_name: [0; LOCALS], local_ty: [0; LOCALS], local_mut: [false; LOCALS], local_home: [0; LOCALS], local_far: [false; LOCALS],
-        string_at: [0; STRINGS], string_file: [0; STRINGS], string_use: [0; STRINGS], fix: [0; FIXES], copies: [0; 17], ends: [0; 32], saves: [0; 25], moves: 0,
-        local_val: [Val::Unit; LOCALS], checked_at: [0; CHECKED], checked_below: [0; CHECKED], checked_pc: [0; CHECKED],
-        filled_from: 0, filled_to: 0, filled_fixes: 0, filled_at: Val::Unit, filled_words: 0, filled_with: 0,
-    };
-    c.add_words();
-    c.add_types();
-    c.compile();
-    halt();
+    let mut checking = true;
+    loop {
+        let mut c = Compiler {
+            tok: Tok::End, num: 0, at: 0, next: 0, end: 0,
+            pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, stored: 0, oldest: 0, checked: 0, renamed: 0, made_at: 0, minus_at: NONE, halved: false,
+            known_at: [0; KNOWN], known_ty: [0; KNOWN], knowns: 0, redo: false,
+            frame: 0, frame_most: 0, vars_most: VARS + 1, writes: 0, var_writes: 0, locals: 0, returns: 0,
+            result: UNIT, result_from: 0, result_at: Val::Unit, in_main: false, calls: false, this_used: false, this_place: false, f: 0, data: 0, data_most: 0,
+            strings: 0, const_strings: 0, fixes: 0, this: UNIT, hint: NONE, want: NONE, want_at: NONE, of_type: NONE, binding: false, making: false,
+            impl_at: 0, tps: 0, tp_base: 0, tp_end: 0,
+            back: Back { mark: no_mark(), file: 0, this: 0, base: 0, end: 0, lives: (0, 0, 0), binding: false },
+            far: false, bad: [0; 4], bads: 0, bad_new: NONE, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_range: false, no_struct: false,
+            prelude: false, heaps: 0,
+            notes: 2, note_is: [0; NOTES], note_path: [0; NOTES], note_outer: [0; NOTES], note_inner: [0; NOTES], note_seen: [0; NOTES], note_live: [0; NOTES], note_wait: [0; WAITS],
+            paths: 2, path_up: [0; PATHS], path_at: [0; PATHS], path_size: [0; PATHS], path_home: [0; PATHS], path_ty: [0; PATHS],
+            homes: 1, home_is: [0; HOMES], home_deep: [0; HOMES], home_outer: [0; HOMES], home_inner: [0; HOMES], home_path: [0; HOMES], home_hit: [false; HOMES], home_guess: [false; HOMES], guess: false, gives_up: false, by_ref: false,
+            regions: 2, region_is: [0; REGIONS], region_flow: [0; REGIONS], region_first: [0; REGIONS], region_last: [0; REGIONS], region_seen: [0; REGIONS], region_into: [0; REGIONS], reach: [0; REGIONS],
+            flows: 1, flow_from: [0; FLOWS], flow_to: [0; FLOWS], flow_next: [0; FLOWS], knows: 0, know_long: [0; KNOWS], know_short: [0; KNOWS],
+            stamp: 0, region_stamp: 0, why: Why::None, for_ever: false, quiet: false, maybe: false, extend_at: NONE, extend_ref: false, extends: false, longer: false, soon: false, deep: 1, let_deep: 1, out_outer: 0, out_inner: 0,
+            life_region: [0; 16], life_name: [0; LIVES], life_same: [[0; 3]; LIVES], life_base: 0, life_end: 0, impl_lives: 0, life_outer: 0, life_inner: 0, life_named: 0, life_list: 0, elided: 0,
+            pat: no_pat(), pats: [no_pat(); PATS], pats_used: 1, row: [0; ROWS], rows_used: 0, cell_item: [0; CELLS], cell_next: [0; CELLS], cells_used: 0, alt: 0, alt_end: 0, alt_names: 0, draft: false, draft_fns: 0, draft_params: 0, draft_prelude: false, pass_types: 0, in_body: false, after_ref: false, single: false, pat_first: 0,
+            caps: 0, cap_name: [0; CAPS], cap_ty: [0; CAPS], cap_is: [0; CAPS], signature: no_signature(), caught: [0; 16], caught_count: 0, closures: 0, stale: [0; 8], stale_count: 0, renewed: NONE, at_once: false, implied: 0, bare: false, squares: false, by_bound: 0,
+            loops: 0, loop_base: 0, label: 0, loop_label: [0; LOOPS], loop_kind: [0; LOOPS], loop_breaks: [0; LOOPS], loop_continues: [0; LOOPS], loop_deep: [0; LOOPS], loop_lives: [(0, 0); LOOPS],
+            loop_ty: [0; LOOPS], loop_want: [0; LOOPS], loop_mark: [no_mark(); LOOPS],
+            noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],
+            sees: 0, is_pub: false, traits: false, is_static: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u32, names: 0, types: 0, members: 0, payloads: 0,
+            fns: 0, params: 0, taken: 0, derives: 0, checking, lacks: false, main_bound: 0,
+            name_at: [0; NAMES], name_link: [0; NAMES], word: [0; 32],
+            buckets: [0; BUCKETS], global_val: [0; NAMES],
+            global_ty: [0; NAMES], name_member: [0; NAMES],
+            shape: [Shape::Word; TYPES], inner: [0; TYPES], count: [0; TYPES], size: [0; TYPES],
+            one: [false; TYPES], can_copy: [false; TYPES], can_compare: [false; TYPES], can_clone: [false; TYPES], has_ref: [false; TYPES], has_life: [false; TYPES], has_mut: [false; TYPES], life_count: [0; TYPES],
+            bound: [0; TYPES], bind: [0; BINDS], tp_name: [0; TPS], tp_ty: [0; TPS], tp_bound: [0; TPS], tp_file: [0; TPS], given_ty: [0; GIVEN],
+            member_of: [0; MEMBERS], member_link: [0; MEMBERS],
+            member_at: [0; MEMBERS], member_ty: [0; MEMBERS],
+            payload_ty: [0; PAYLOADS], payload_name: [0; PAYLOADS], payload_stays: [false; PAYLOADS], member_stays: [false; MEMBERS],
+            fn_first: [0; FNS], fn_params: [0; FNS], fn_result: [0; FNS], fn_at: [0; FNS],
+            fn_name: [0; FNS],
+            fn_taken: [0; FNS], param_ty: [0; PARAMS], param_life: [0; PARAMS], fn_life: [0; FNS], taken_name: [0; TAKEN],
+            local_name: [0; LOCALS], local_ty: [0; LOCALS], local_mut: [false; LOCALS], local_home: [0; LOCALS], local_far: [false; LOCALS],
+            string_at: [0; STRINGS], string_file: [0; STRINGS], string_use: [0; STRINGS], fix: [0; FIXES], copies: [0; 17], ends: [0; 32], saves: [0; 25], moves: 0,
+            local_val: [Val::Unit; LOCALS], checked_at: [0; CHECKED], checked_below: [0; CHECKED], checked_pc: [0; CHECKED],
+            filled_from: 0, filled_to: 0, filled_fixes: 0, filled_at: Val::Unit, filled_words: 0, filled_with: 0,
+        };
+        c.add_words();
+        c.add_types();
+        if c.compile() {
+            halt();
+        }
+        checking = false;
+    }
 }

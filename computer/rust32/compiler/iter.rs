@@ -124,7 +124,14 @@ impl Compiler {
         if ty == NEVER {
             return NEVER;
         }
-        let item = if all { self.into_iter_of(ty) } else { self.item_of(ty) };
+        if self.has_open(ty) && self.shape[self.real(ty) as usize] == Shape::Open {
+            // it isn't known yet what that is
+            self.fail(Why::NotYet);
+        }
+        let mut item = self.into_iter_of(ty);
+        if !all && item != NONE {
+            item = self.item_of(item);
+        }
         if item == NONE {
             self.fail(Why::Type);
         }
@@ -136,6 +143,10 @@ impl Compiler {
         let ty = self.real(ty);
         if self.iterates(ty) {
             return ty;
+        }
+        let m = self.find_member(ty, N_INTO_ITER_TYPE, Member::Type) as usize;
+        if m != 0 {
+            return self.member_at[m];
         }
         let shape = self.shape[ty as usize];
         let of = if self.is_ref(ty) { self.real(self.inner[ty as usize]) } else { ty };

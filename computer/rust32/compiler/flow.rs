@@ -900,7 +900,9 @@ impl Compiler {
             from = self.range_value(from, before.top);
         }
         let each = self.tok != Tok::DotDot;
-        if each && self.holds_option(from.ty) {
+        // an Option, or what is only known to become an iterator
+        let into = self.find_member(self.real(from.ty), N_INTO_ITER_TYPE, Member::Type) != 0;
+        if each && (into || self.holds_option(from.ty)) {
             self.bare = true;
             self.want = NONE;
             from = self.method(from, N_INTO_ITER, before.top);

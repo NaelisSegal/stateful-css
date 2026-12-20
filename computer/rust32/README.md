@@ -75,9 +75,16 @@ what the chain gives, so `all.iter().filter(|p| p.far > min).next()` can't be re
 `min` is a variable of the fn: with `move |p|` it can. And a reference that is copied out of a
 `Vec<&T>` by a chain is taken to last no longer than that Vec.
 
-**Not yet a subset of Rust in one way:** a fn with type parameters is only checked for the types
-it is used with. `fn f<T>(a: T, b: T) -> bool { a == b }` needs `T: PartialEq`. rustc turns it
-down, and this takes it if `T` is always something that can be compared.
+A fn with type parameters is [checked by itself](compiler/check.rs) first, with types that can
+only do what its bounds say, and so are structs and enums. Bounds can be traits of the program,
+Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Iterator, DoubleEndedIterator, ExactSizeIterator,
+IntoIterator, Fn, FnMut, FnOnce, and `where I::Item: Copy`. If there is anything to check, the
+compiler reads the program twice as often.
+
+Two things are known to differ. How often a closure before a `zip` is called, when the other side
+ends first, is not something the standard library promises, and it can be once more here. And a
+shift of a closure's parameter whose type only shows later, put in a Vec of numbers without a
+type, can be a type error in rustc and not here.
 
 A part of a `&str` (`&s[1..3]`) is not there yet, and neither are patterns for slices, `<` on
 tuples, and tuples of which a part is `()`.
@@ -96,8 +103,8 @@ gives a number type a method that numbers have already, the compiler says it can
 | 38000–3FFFE | stack |
 | 3FFFF | output panel |
 
-The [layout](compiler/place.rs) leaves about 10,000 words free below the report
-with the current 59,250 words of code and 77,814 words of tables. The
+The [layout](compiler/place.rs) leaves about 8,000 words free below the report
+with the current 61,612 words of code and 77,817 words of tables. The
 compiler can grow until either the first region or the output region fills.
 The OS has a [separate layout](../c32/os-image.mjs).
 
@@ -113,7 +120,7 @@ allow 2,048 slots each, 600 functions and 1,024 types. A type's number can have
 
 * `node computer/tests/c32.mjs model` builds A with the host version,
   executes A on the model using the same source files and compares B with A.
-  The model reproduced all 59,250 words in 173,821,178 instructions.
+  The model reproduced all 61,612 words in 181,119,825 instructions.
 * `node computer/tests/c32.mjs compiler` boots A in Chrome with a short Rust
   program as input. It compares the result to the host compiler and checks
   the CSS machine against the model, including all 262,144 memory words.
@@ -129,6 +136,8 @@ allow 2,048 slots each, 600 functions and 1,024 types. A type's number can have
   turned down all of them. Of the 2,009 that were right it turned down 3: two for the tuple above.
   With iterators in them, 7,013 of 12,900 were wrong and all were turned down. Of the 5,842 that
   were right it turned down 10, and four of those were a mistake that is mended.
+* `node computer/tests/rust32.mjs generics` takes 33 programs with type parameters, and leaves out
+  or changes each of their bounds. The compiler agrees with rustc about all of the 600 that gives.
 * `node computer/tests/rust32.mjs iterators` makes random chains of iterators, over every
   number type, and compares what they leave in memory.
 * `C32=1 node computer/tests/os.mjs` types at the operating system on the model: random keys
@@ -142,6 +151,4 @@ These changes are future work. Keep testing each addition both with rustc
 and with the compiler compiling itself. An unsupported case should produce
 a diagnostic before a program runs.
 
-1. **Check the body of a fn with type parameters by itself**, with types about which only the
-   bounds are known.
-2. `-> impl Iterator` and `-> impl Fn`, `sort_by` with Ordering, `ref mut`, `'b: 'a`.
+1. `-> impl Iterator` and `-> impl Fn`, `sort_by` with Ordering, `ref mut`, `'b: 'a`.
