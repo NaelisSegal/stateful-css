@@ -302,6 +302,7 @@ impl Compiler {
         self.data = mark.data;
         self.strings = mark.strings;
         self.fixes = mark.fixes;
+        self.moved = mark.moved;
         self.renamed = 0;
         self.landed = mark.pc;
         self.forget(mark.pc);
@@ -581,7 +582,59 @@ impl Compiler {
         self.local_ty[n] = ty;
         self.local_val[n] = val;
         self.local_mut[n] = can_set;
+        self.local_own[n] = 0;
         self.locals += 1;
+    }
+
+    // A value is given away here. If it isn't Copy it has to be a new one, or be in a variable
+    // that it can be moved out of, and all of that variable is used up then.
+    pub fn used_up(&mut self, e: Expr) {
+        if e.owner == Owner::Fresh || self.can_copy[e.ty as usize] {
+            return;
+        }
+        let own = self.owner_of(e.val);
+        if own == 0 {
+            self.fail(Why::NotCopy);
+        }
+        self.give_away(own);
+    }
+
+    // The variable with this number less one has no value from here on.
+    pub fn give_away(&mut self, own: u16) {
+        let i = own as usize - 1;
+        if self.local_own[i] == 0 {
+            let free = !self.owned;
+            if free == 0 {
+                return;
+            }
+            // the lowest bit that is free
+            self.local_own[i] = free & (!free + 1);
+            self.owned |= self.local_own[i];
+        }
+        self.moved |= self.local_own[i];
+    }
+
+    // One more than the number of the variable that has this place in it, or 0.
+    pub fn owner_of(&self, val: Val) -> u16 {
+        let mut i = self.locals;
+        while i > 0 {
+            i -= 1;
+            let size = self.size[self.local_ty[i as usize] as usize];
+            match self.local_val[i as usize] {
+                Val::Local(a) => if let Val::Local(b) = val {
+                    if b - a < size {
+                        return i + 1;
+                    }
+                },
+                Val::At(r, a) => if let Val::At(q, b) = val {
+                    if r == q && b - a < size {
+                        return i + 1;
+                    }
+                },
+                _ => {}
+            }
+        }
+        0
     }
 
     // ---- values ----
@@ -666,9 +719,7 @@ impl Compiler {
             return;
         }
         if !self.one[ty as usize] {
-            if e.owner != Owner::Fresh && !self.can_copy[ty as usize] {
-                self.fail(Why::NotCopy);
-            }
+            self.used_up(e);
             self.copy_words(place, e.val, self.size[ty as usize]);
             return;
         }

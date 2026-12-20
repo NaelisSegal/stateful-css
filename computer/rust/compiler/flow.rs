@@ -57,9 +57,7 @@ impl Compiler {
             if self.has_ref[ty as usize] {
                 self.fail(Why::NotYet);
             }
-            if e.owner != Owner::Fresh && !self.can_copy[ty as usize] {
-                self.fail(Why::NotCopy);
-            }
+            self.used_up(e);
             self.move_words(value.val, e.val, self.size[ty as usize]);
         }
         value.owner = Owner::Fresh;
@@ -137,8 +135,24 @@ impl Compiler {
 
     // The variables of a block are gone.
     fn leave(&mut self, locals: u16, vars: u16) {
-        self.locals = locals;
+        while self.locals > locals {
+            self.locals -= 1;
+            let own = !self.local_own[self.locals as usize];
+            self.owned &= own;
+            self.moved &= own;
+            self.left &= own;
+        }
         self.vars = vars;
+    }
+
+    // The loop goes round again. What was given away in it is not there the next time.
+    pub fn again(&mut self) {
+        let new = self.moved & !self.loop_from;
+        for i in 0..self.loop_locals as usize {
+            if self.local_own[i] & new != 0 {
+                self.fail(Why::Moved);
+            }
+        }
     }
 
     // Returns true if what comes after it is not reached.
@@ -235,11 +249,13 @@ impl Compiler {
     fn assign_or_expr(&mut self) -> Expr {
         let start = self.mark();
         let writes = self.writes + self.var_writes;
+        self.revive = 0;
         let mut place = self.expr();
         let op = set_operator(self.tok);
         if op == Tok::End {
             return place;
         }
+        let revive = self.revive;
         if !place.can_set || place.owner == Owner::Fresh {
             self.fail(Why::NotMut);
         }
@@ -276,6 +292,7 @@ impl Compiler {
         if op == Tok::Assign {
             self.check_value(e, place.ty);
             self.set(place.val, e);
+            self.moved &= !revive;
         } else {
             self.change(op, place, e, top);
         }
@@ -314,6 +331,7 @@ impl Compiler {
             let mark = self.mark();
             self.skip_pattern();
             let s = self.subject();
+            self.unmatched = self.moved;
             let end = self.mark();
             self.reread(&mark);
             let mut seen = no_seen();
@@ -323,6 +341,7 @@ impl Compiler {
             return no;
         }
         let e = self.before_brace();
+        self.unmatched = self.moved;
         self.unless(e)
     }
 
@@ -342,6 +361,7 @@ impl Compiler {
         let locals = self.locals;
         let vars = self.vars;
         let no = self.condition();
+        let unmatched = self.unmatched;
         self.top = before.top;
         self.wants(want);
         let e = self.block();
@@ -349,7 +369,14 @@ impl Compiler {
         let yes = self.settle_value(e, &before);
         self.frame = before.frame;
         self.data = before.data;
+        // what is moved after it is what either side moved, if it gets to its end
+        let mut moved = self.moved;
+        if yes.ty == NEVER {
+            moved = 0;
+        }
+        self.moved = unmatched;
         if !self.take(Tok::Else) {
+            self.moved |= moved;
             self.check(yes.ty, UNIT);
             self.land(no);
             self.top = before.top;
@@ -364,6 +391,10 @@ impl Compiler {
         self.wants(want);
         let e = if self.take(Tok::If) { self.if_expr(want) } else { self.block() };
         let other = self.settle_value(e, &before);
+        if other.ty != NEVER {
+            moved |= self.moved;
+        }
+        self.moved = moved;
         self.land(end);
         let ty = self.both(yes.ty, other.ty);
         self.joined(ty, &before)
@@ -388,19 +419,20 @@ impl Compiler {
             } else {
                 e = plain(Val::Reg(r), ty);
             }
-            return Subject { e, r, by_ref };
+            return Subject { e, r, by_ref, own: 0 };
         }
         if ty == UNIT || ty == NEVER {
             self.fail(Why::NotYet);
         }
-        self.first_word(e, by_ref)
+        let own = if e.owner == Owner::Fresh { FREE } else { self.owner_of(e.val) };
+        self.first_word(e, by_ref, own)
     }
 
     // Keep the address if it is in a register, and get the first word into the next one.
-    fn first_word(&mut self, e: Expr, by_ref: bool) -> Subject {
+    fn first_word(&mut self, e: Expr, by_ref: bool, own: u16) -> Subject {
         let r = self.new_reg();
         self.fetch(r, e.val);
-        Subject { e, r, by_ref }
+        Subject { e, r, by_ref, own }
     }
 
     fn match_expr(&mut self, want: u16) -> Expr {
@@ -414,8 +446,11 @@ impl Compiler {
         let mut seen = no_seen();
         let mut ty = NEVER;
         let mut end = 0;
+        let unmatched = self.moved;
+        let mut moved = 0;
         while !self.take(Tok::RBrace) {
             self.take(Tok::Or);
+            self.moved = unmatched;
             let before_seen = seen;
             let mut no = self.pattern(&s, &mut seen);
             if self.take(Tok::If) {
@@ -437,6 +472,9 @@ impl Compiler {
             let e = self.settle_value(e, &start);
             ty = self.both(ty, e.ty);
             self.leave(locals, vars);
+            if e.ty != NEVER {
+                moved |= self.moved;
+            }
             self.forget(start.pc);
             self.frame = start.frame;
             self.data = start.data;
@@ -450,6 +488,7 @@ impl Compiler {
             self.top = top;
         }
         self.land(end);
+        self.moved = moved;
         let count = if s.e.ty == BOOL { 2 } else { self.count[s.e.ty as usize] };
         if !seen.all && seen.count != count || count == 0 && !seen.all {
             self.fail(Why::Missing);
@@ -594,14 +633,14 @@ impl Compiler {
                 } else if self.tok == Tok::Name && self.num >= N_MACHINE && self.what_is(self.num) == NOTHING || self.tok == Tok::Mut {
                     let can_set = self.take(Tok::Mut);
                     let name = self.expect_name();
-                    self.bind(name, &Subject { e, r: 0, by_ref: s.by_ref }, can_set);
+                    self.bind(name, &Subject { e, r: 0, by_ref: s.by_ref, own: s.own }, can_set);
                     self.check_names(first);
                 } else {
                     if self.is_ref(part) {
                         self.fail(Why::NotYet);
                     }
                     let top = self.top;
-                    let inner = self.first_word(e, s.by_ref);
+                    let inner = self.first_word(e, s.by_ref, s.own);
                     let mut inner_seen = no_seen();
                     let more = self.pattern(&inner, &mut inner_seen);
                     self.check_names(first);
@@ -661,6 +700,16 @@ impl Compiler {
         let ty = self.real(e.ty);
         let home = self.new_home(name, ty);
         e.owner = Owner::Shared;
+        if !self.one[ty as usize] && !self.can_copy[ty as usize] {
+            // it is taken out of what is matched
+            if s.own == 0 {
+                self.fail(Why::NotCopy);
+            }
+            if s.own != FREE {
+                self.give_away(s.own);
+            }
+            e.owner = Owner::Fresh;
+        }
         if let Val::Var(v) = home {
             // the register is still wanted if this doesn't match after all
             if let Val::Reg(r) = e.val {
@@ -689,7 +738,7 @@ impl Compiler {
         let start = self.here();
         let no = self.condition();
         self.top = before.top;
-        self.body(start, no, Val::Unit, plain(Val::Unit, UNIT));
+        self.body(start, no, Val::Unit, plain(Val::Unit, UNIT), before.moved, locals, self.unmatched);
         self.leave(locals, vars);
         self.frame = before.frame;
         self.data = before.data;
@@ -698,7 +747,7 @@ impl Compiler {
 
     fn loop_expr(&mut self) -> Expr {
         let start = self.here();
-        if self.body(start, 0, Val::Unit, plain(Val::Unit, UNIT)) {
+        if self.body(start, 0, Val::Unit, plain(Val::Unit, UNIT), self.moved, self.locals, 0) {
             return plain(Val::Unit, UNIT);
         }
         plain(Val::Unit, NEVER)
@@ -739,6 +788,8 @@ impl Compiler {
         }
         to.ty = ty;
         self.top = before.top;
+        let from = self.moved;
+        let outside = self.locals;
         let all = self.compare_less(count, to);
         let no = self.unless(all);
         self.top = before.top;
@@ -755,7 +806,7 @@ impl Compiler {
                 self.note_below(steady_key(Expr { val: own, ty, can_set: false, owner: Owner::Steady, yes: 0, no: 0 }), n);
             }
         }
-        self.body(start, no, count, to);
+        self.body(start, no, count, to, from, outside, from);
         self.forget(before.pc);
         self.leave(locals, vars);
         self.frame = before.frame;
@@ -765,18 +816,29 @@ impl Compiler {
 
     // The body of a loop, and the way back to its start. `no` are the jumps out. A for loop has
     // a count that goes up to a limit. Says if there was a break.
-    fn body(&mut self, start: u16, no: u16, count: Val, limit: Expr) -> bool {
+    // `from` is what was moved where it began, `outside` the variables that were there then, and
+    // `out` what is moved when it ends without a break.
+    fn body(&mut self, start: u16, no: u16, count: Val, limit: Expr, from: u16, outside: u16, out: u16) -> bool {
         let in_loop = self.in_loop;
         let breaks = self.breaks;
         let continues = self.continues;
         let broke = self.broke;
+        let left = self.left;
+        let loop_from = self.loop_from;
+        let loop_locals = self.loop_locals;
         self.in_loop = true;
         self.breaks = 0;
         self.continues = 0;
         self.broke = false;
+        self.left = 0;
+        self.loop_from = from;
+        self.loop_locals = outside;
         let top = self.top;
         let e = self.block();
         self.check_value(e, UNIT);
+        if e.ty != NEVER {
+            self.again();
+        }
         self.top = top;
         if let Val::Unit = count {
             self.point(self.continues, start);
@@ -798,6 +860,10 @@ impl Compiler {
         }
         self.land(no);
         self.land(self.breaks);
+        self.moved = out | self.left;
+        self.left = left;
+        self.loop_from = loop_from;
+        self.loop_locals = loop_locals;
         let left = self.broke;
         self.in_loop = in_loop;
         self.breaks = breaks;

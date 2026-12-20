@@ -103,8 +103,8 @@ impl Compiler {
             self.fail(Why::Twice);
         }
         self.global_ty[name as usize] = IS_TYPE | self.home();
-        // Clone by itself, and not for all of it, isn't here. Copy can't be without it.
-        if self.derives & 5 != 0 && self.derives & 5 != 5 {
+        // Copy can't be without Clone.
+        if self.derives & 5 == 1 {
             self.fail(Why::NotYet);
         }
         self.advance();
@@ -131,6 +131,7 @@ impl Compiler {
         self.compares = derives & 2 != 0;
         self.can_copy[t as usize] = derives & 1 != 0;
         self.can_compare[t as usize] = derives & 2 != 0;
+        self.can_clone[t as usize] = derives & 5 == 4;
     }
 
     // Is it a struct or enum that was made from one with type parameters?
@@ -604,12 +605,17 @@ impl Compiler {
 
     // A fn of a type, or of the one with type parameters that it was made from.
     pub fn find_method(&mut self, ty: u16, name: u16) -> u16 {
+        let m = self.has_method(ty, name);
+        self.check_member(m);
+        self.member_at[m as usize]
+    }
+
+    pub fn has_method(&self, ty: u16, name: u16) -> u16 {
         let mut m = self.find_member(ty, name, Member::Method);
         if m == 0 && self.is_made(ty) {
             m = self.find_member(self.inner[ty as usize], name, Member::Method);
         }
-        self.check_member(m);
-        self.member_at[m as usize]
+        m
     }
 
     pub fn add_member(&mut self, ty: u16, name: u16, kind: Member, at: u16) -> u16 {
@@ -648,6 +654,14 @@ impl Compiler {
                 self.fail(Why::NotCopy);
             }
             self.can_copy[t as usize] = false;
+            self.can_clone[t as usize] = true;
+        }
+        // A clone is a copy of the words. That is wrong for a part that has its own way to clone.
+        if self.can_clone[t as usize] && (!self.can_copy[p] && !self.can_clone[p] || self.shape[p] == Shape::RefMut) {
+            if !made {
+                self.fail(Why::NotYet);
+            }
+            self.can_clone[t as usize] = false;
         }
         if self.compares && !self.can_compare[p] {
             if !made {

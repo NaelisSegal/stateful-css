@@ -172,7 +172,7 @@ impl Compiler {
             if link & 0xFC00 == key & 0xFC00 {
                 let at = self.name_at[n as usize];
                 let mut i = 0;
-                if n <= N_PATH {
+                if n <= N_WORDS {
                     let words = WORDS.as_bytes();
                     while i < len && words[(at + i) as usize] as u16 == self.word[i as usize] {
                         i += 1;
@@ -557,7 +557,7 @@ impl Compiler {
         Mark {
             tok: self.tok, num: self.num, at: self.at, next: self.next,
             pc: self.pc, top: self.top, frame: self.frame, data: self.data,
-            strings: self.strings, fixes: self.fixes,
+            strings: self.strings, fixes: self.fixes, moved: self.moved,
         }
     }
 

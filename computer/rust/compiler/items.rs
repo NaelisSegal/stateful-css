@@ -885,6 +885,8 @@ impl Compiler {
         self.this_used = false;
         self.checked = 0;
         self.locals = 0;
+        self.moved = 0;
+        self.owned = 0;
         self.in_loop = false;
         self.no_struct = false;
         self.expect_name();

@@ -7,7 +7,7 @@ use super::*;
 use code::*;
 
 // No more to come from the expression before this token.
-fn ends(tok: Tok) -> bool {
+pub fn ends(tok: Tok) -> bool {
     match tok {
         Tok::Semi | Tok::RBrace | Tok::RParen | Tok::RBracket | Tok::Comma => true,
         _ => false,
@@ -20,7 +20,7 @@ impl Compiler {
     }
 
     // An expression inside brackets, where a struct can be written again.
-    fn inside(&mut self) -> Expr {
+    pub fn inside(&mut self) -> Expr {
         let before = self.no_struct;
         self.no_struct = false;
         let e = self.expr();
@@ -538,7 +538,7 @@ impl Compiler {
         to
     }
 
-    fn follow_all(&mut self, e: Expr) -> Expr {
+    pub fn follow_all(&mut self, e: Expr) -> Expr {
         let mut e = e;
         while self.is_ref(e.ty) {
             e = self.follow(e);
@@ -728,6 +728,7 @@ impl Compiler {
                     self.fail(Why::NotYet);
                 }
                 self.broke = true;
+                self.left |= self.moved;
                 self.breaks = self.jump_on(self.breaks);
                 plain(Val::Unit, NEVER)
             }
@@ -735,6 +736,7 @@ impl Compiler {
                 if !self.in_loop {
                     self.fail(Why::Break);
                 }
+                self.again();
                 self.continues = self.jump_on(self.continues);
                 plain(Val::Unit, NEVER)
             }
@@ -784,6 +786,12 @@ impl Compiler {
         if i < LOCALS {
             let ty = self.real(self.local_ty[i]);
             let mut e = plain(self.local_val[i], ty);
+            // one that was given away can only get a new value
+            if self.tok == Tok::Assign {
+                self.revive = self.local_own[i];
+            } else if self.local_own[i] & self.moved != 0 {
+                self.fail(Why::Moved);
+            }
             e.can_set = self.local_mut[i];
             if !e.can_set {
                 e.owner = Owner::Steady;
@@ -827,6 +835,8 @@ impl Compiler {
             let want = self.want;
             if want != NONE && self.inner[want as usize] == ty && self.is_made(want) {
                 ty = want;
+            } else {
+                ty = self.guess(ty);
             }
         }
         if self.tok == Tok::LBrace && self.shape[ty as usize] == Shape::Struct && !self.no_struct {
@@ -856,7 +866,98 @@ impl Compiler {
         self.call(f, plain(Val::Unit, UNIT), self.top)
     }
 
-    fn temporary(&self, place: Val, ty: u16) -> Expr {
+    // A value of a type with type parameters is made, and nothing says what they stand for.
+    // The values in it may: read them once for their types, take that code back, and go on with
+    // the type that was made from them. A function of the type is left as it is.
+    fn guess(&mut self, tmpl: u16) -> u16 {
+        let mark = self.mark();
+        let mut variant = 0;
+        if self.take(Tok::PathSep) {
+            if self.tok == Tok::Name {
+                variant = self.num;
+                self.advance();
+            }
+            if variant == 0 || self.tok != Tok::LParen || self.find_member(tmpl, variant, Member::Method) != 0 {
+                self.reread(&mark);
+                return tmpl;
+            }
+        } else if self.tok != Tok::LBrace || self.no_struct {
+            return tmpl;
+        }
+        self.advance();
+        let base = self.tps;
+        let file = self.inner[tmpl as usize];
+        let at = self.count[tmpl as usize];
+        self.enter_file(file, at, base, UNIT);
+        let n = self.type_params(0, 0);
+        self.exit();
+        let mut key = 0;
+        while self.tok != Tok::RParen && self.tok != Tok::RBrace {
+            if variant == 0 {
+                let before = self.mark();
+                key = self.expect_name();
+                if !self.take(Tok::Colon) {
+                    self.reread(&before);
+                }
+            }
+            let top = self.top;
+            let e = self.inside();
+            self.top = top;
+            // the type of this part where the type is written, which says what the value's type means
+            self.enter_file(file, at, base, UNIT);
+            self.skip_angles();
+            self.expect(Tok::LBrace);
+            if variant == 0 {
+                self.take(Tok::Pub);
+                while self.expect_name() != key {
+                    self.expect(Tok::Colon);
+                    self.read_type();
+                    self.expect(Tok::Comma);
+                    self.take(Tok::Pub);
+                }
+                self.expect(Tok::Colon);
+            } else {
+                // the variants before it, and then the parts before this one
+                let mut depth = 0u16;
+                while depth != 0 || self.tok != Tok::Name || self.num != variant {
+                    match self.tok {
+                        Tok::LParen => depth += 1,
+                        Tok::RParen => depth -= 1,
+                        Tok::End => self.fail(Why::Unknown),
+                        _ => {}
+                    }
+                    self.advance();
+                }
+                self.advance();
+                self.expect(Tok::LParen);
+                for _ in 0..key {
+                    self.read_type();
+                    self.expect(Tok::Comma);
+                }
+                key += 1;
+            }
+            self.hint = e.ty;
+            self.read_type();
+            self.exit();
+            if !self.take(Tok::Comma) {
+                break;
+            }
+        }
+        for k in 0..n {
+            let ty = self.tp_ty[(base + k) as usize];
+            if ty == NONE || self.given as usize >= GIVEN {
+                self.fail(Why::NoType);
+            }
+            self.given_ty[self.given as usize] = ty;
+            self.given += 1;
+        }
+        self.tps = base;
+        let ty = self.made_from(tmpl, n);
+        self.go_back(&mark);
+        ty
+    }
+
+    pub fn temporary(&self, place: Val, ty: u16) -> Expr {
         Expr { val: place, ty, can_set: true, owner: Owner::Fresh, yes: 0, no: 0 }
     }
 
@@ -932,756 +1033,6 @@ impl Compiler {
         self.number(2, n);
         self.put(2, place);
         self.temporary(place, ty)
-    }
-
-    // ---- calls ----
-
-    // `e.name(`, with the arguments still to come.
-    fn method(&mut self, e: Expr, name: u16, base: u16) -> Expr {
-        let mut ty = self.real(e.ty);
-        while self.is_ref(ty) {
-            ty = self.real(self.inner[ty as usize]);
-        }
-        if name == N_LEN && (ty == STR || ty == BYTES || self.is_array(ty)) {
-            self.no_arguments();
-            if self.is_array(ty) {
-                self.top = base;
-                return plain(Val::Const(self.count[ty as usize]), USIZE);
-            }
-            let e = self.follow_all(e);
-            let r = self.any_reg(e);
-            return plain(Val::Reg(self.load_from(r, 0, base)), USIZE);
-        }
-        if name == N_AS_BYTES && ty == STR {
-            self.no_arguments();
-            let mut e = self.follow_all(e);
-            e.ty = BYTES;
-            e.can_set = e.can_set && e.in_var();
-            return e;
-        }
-        let f = self.find_method(ty, name);
-        if !self.fn_self[f as usize] {
-            self.fail(Why::Unknown);
-        }
-        self.of_type = ty;
-        self.want = NONE;
-        self.call(f, e, base)
-    }
-
-    fn no_arguments(&mut self) {
-        self.expect(Tok::LParen);
-        self.expect(Tok::RParen);
-    }
-
-    fn load_from(&mut self, r: u16, n: u16, base: u16) -> u16 {
-        self.top = base;
-        let to = self.new_reg();
-        self.fetch(to, Val::At(r, n));
-        to
-    }
-
-    // The value before the dot, as the method wants it. If it wants a reference to a place whose
-    // address can be worked out later, it gets the place, and `this_place` says so.
-    fn receiver(&mut self, e: Expr, want: u16) -> Expr {
-        let ty = self.real(e.ty);
-        self.this_place = false;
-        if !self.is_ref(want) {
-            let e = self.follow_all(e);
-            return e;
-        }
-        let mut e = e;
-        e.ty = ty;
-        while self.is_ref(e.ty) && self.is_ref(self.inner[e.ty as usize]) {
-            e = self.follow(e);
-        }
-        if self.is_ref(e.ty) {
-            return e;
-        }
-        let change = self.shape[want as usize] == Shape::RefMut;
-        if change && !e.can_set {
-            self.fail(Why::NotMut);
-        }
-        if self.waits(e.val) {
-            self.this_place = true;
-            e.ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, e.ty, 0);
-            return e;
-        }
-        self.reference(e, change)
-    }
-
-    // Is this a place that stays where it is while other things are worked out? One that is
-    // reached through a variable does, if nothing can change the variable.
-    fn waits(&self, val: Val) -> bool {
-        match val {
-            Val::Local(_) | Val::Fixed(_) => true,
-            Val::At(r, _) => {
-                if self.is_temp(r) {
-                    return false;
-                }
-                let mut i = self.locals as usize;
-                while i > 0 {
-                    i -= 1;
-                    if let Val::Var(v) = self.local_val[i] {
-                        if v == r {
-                            return !self.local_mut[i];
-                        }
-                    }
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-
-    // What goes in THIS for a call: `e` as it is, or kept in the frame until the arguments are
-    // in their registers. Nothing if it is this fn's own self.
-    fn this_value(&mut self, e: Expr) -> Expr {
-        let mut e = e;
-        if !self.one[self.real(e.ty) as usize] {
-            // passed by its address
-            e.val = self.owned(e);
-            self.this_place = true;
-        }
-        if self.fn_self[self.f as usize] {
-            let own = match e.val {
-                Val::Var(THIS) => !self.this_place,
-                Val::At(THIS, 0) => self.this_place,
-                _ => false,
-            };
-            if own {
-                return plain(Val::Unit, UNIT);
-            }
-        }
-        if self.this_place {
-            if !self.waits(e.val) {
-                let r = self.address(e.val);
-                e.val = self.new_local(1);
-                self.put(r, e.val);
-                self.this_place = false;
-            }
-            return e;
-        }
-        match e.val {
-            Val::Const(_) => {}
-            Val::Var(_) => if e.can_set {
-                e = self.hold(e);
-            },
-            _ => {}
-        }
-        match e.val {
-            Val::Const(_) | Val::Var(_) => {}
-            _ => {
-                let r = self.to_reg(e);
-                e.val = self.new_local(1);
-                self.put(r, e.val);
-            }
-        }
-        e
-    }
-
-    // Fill THIS before a call. With `pushed`, the stack is one deeper than the frame says.
-    fn this_in(&mut self, e: Expr, place: bool, pushed: bool) {
-        let mut val = e.val;
-        if pushed {
-            if let Val::Local(n) = val {
-                val = Val::Local(n + 1);
-            }
-        }
-        if place {
-            self.address_in(THIS, val);
-            return;
-        }
-        match val {
-            Val::Const(n) => self.number(THIS, n),
-            _ => self.fetch(THIS, val),
-        }
-    }
-
-    // Registers in use are kept in the frame while the fn runs, as its arguments take their
-    // place. `first` is the value before a dot, if there is one.
-    //
-    // A fn with type parameters is made for the types it is called with. What they are shows as
-    // the arguments are read, so until then it isn't known what it gives.
-    pub fn call(&mut self, f: u16, first: Expr, base: u16) -> Expr {
-        let mut i = f as usize;
-        if f == self.main {
-            self.fail(Why::NotYet);
-        }
-        let made = self.fn_at[i] == TEMPLATE;
-        let own = self.tps;
-        let result = self.want;
-        let mut this_ty = self.of_type;
-        self.of_type = NONE;
-        if made {
-            this_ty = self.template(i, this_ty);
-        }
-        let frame = self.frame;
-        for r in FIRST..base + 1 {
-            let place = self.new_local(1);
-            self.put(r, place);
-        }
-        let params = self.fn_params[i];
-        let mut ty = self.fn_result[i];
-        let mut wide = Val::Unit;
-        let mut all = 0;
-        if !made {
-            all = self.arguments(i);
-            wide = self.result_place(ty);
-        }
-        // more than the registers for them hold: they wait in the frame
-        let many = all > ARGS;
-        let mut slots = Val::Unit;
-        if many {
-            slots = self.new_local(all);
-        }
-        let mut n = 0;
-        let mut k = 0; // the arguments that are in registers
-        let mut this = plain(Val::Unit, UNIT);
-        let mut place = false;
-        let mut open = first.ty != UNIT;
-        if !open {
-            self.expect(Tok::LParen);
-        }
-        self.top = FIRST - 1;
-        while self.tok != Tok::RParen || open {
-            let mut want = 0;
-            if made {
-                want = self.param_type(i, n, own, this_ty, NONE);
-                if want == NONE {
-                    self.fail(Why::Arguments);
-                }
-            } else {
-                if n >= params && !open {
-                    self.fail(Why::Arguments);
-                }
-                want = self.param_ty[(self.fn_first[i] + n) as usize];
-            }
-            if n == 0 && self.fn_self[i] {
-                // self, which the value before the dot is for
-                self.this_place = false;
-                let e = if open { self.receiver(first, want) } else { self.inside() };
-                self.check_value(e, want);
-                this = self.this_value(e);
-                place = self.this_place;
-                self.top = FIRST - 1;
-                n = 1;
-                if open {
-                    self.expect(Tok::LParen);
-                    open = false;
-                    continue;
-                }
-            } else {
-                if open {
-                    self.fail(Why::Unknown);
-                }
-                if want != NEVER {
-                    self.wants(want);
-                }
-                let e = self.inside();
-                if want == NEVER {
-                    // the argument says what a type parameter stands for
-                    want = self.param_type(i, n, own, this_ty, e.ty);
-                    if want == NEVER {
-                        // or, for a number without a type, what the call should give
-                        self.result_type(i, own, this_ty, result);
-                        want = self.param_type(i, n, own, this_ty, NONE);
-                        if want == NEVER {
-                            self.fail(Why::NoType);
-                        }
-                    }
-                }
-                self.check_value(e, want);
-                let r = self.argument(e);
-                if many {
-                    self.put(r, offset(slots, k));
-                    self.top = FIRST - 1;
-                }
-                n += 1;
-                k += 1;
-            }
-            if !self.take(Tok::Comma) {
-                break;
-            }
-        }
-        self.expect(Tok::RParen);
-        if made {
-            if self.param_type(i, n, own, this_ty, NONE) != NONE {
-                self.fail(Why::Arguments);
-            }
-            i = self.made_fn(i, own, this_ty, result) as usize;
-            self.tps = own;
-            ty = self.fn_result[i];
-            all = self.arguments(i);
-            if all > ARGS {
-                self.fail(Why::TooMany);
-            }
-            wide = self.result_place(ty);
-        } else if n != params {
-            self.fail(Why::Arguments);
-        }
-        if k != all {
-            let r = self.new_reg();
-            self.address_in(r, wide);
-            if many {
-                self.put(r, offset(slots, k));
-            }
-        }
-        let kept = self.frame;
-        if many {
-            // the last ones go where variables are
-            for r in LAST + 1..FIRST + all {
-                if r >= self.vars {
-                    let place = self.new_local(1);
-                    self.put(r, place);
-                }
-            }
-            for j in 0..all {
-                self.fetch(FIRST + j, offset(slots, j));
-            }
-        }
-        // what never comes back doesn't need the way back kept
-        if ty != NEVER {
-            self.calls = true;
-        }
-        self.writes += 1;
-        let mut pushed = false;
-        if this.ty != UNIT {
-            // this fn's own self is there, or a variable
-            pushed = self.fn_self[self.f as usize] || self.vars == LAST && self.last == LAST;
-            if pushed {
-                self.emit(PU | THIS);
-            } else {
-                self.this_used = true;
-            }
-            self.this_in(this, place, pushed);
-        }
-        let place = self.fn_at[i];
-        if place >= PLACED {
-            let distance = self.pc + 1 - (place - PLACED);
-            if distance <= 2048 {
-                self.emit(CL | 4096 - distance);
-            } else {
-                self.emit(CX);
-                self.emit(ORIGIN + place - PLACED);
-            }
-        } else {
-            self.fn_at[i] = self.jump(CX, place);
-        }
-        if pushed {
-            self.emit(PO | THIS);
-        }
-        if many {
-            let mut at = kept;
-            for r in LAST + 1..FIRST + all {
-                if r >= self.vars {
-                    self.fetch(r, Val::Local(at));
-                    at += 1;
-                }
-            }
-        }
-        self.top = base;
-        let mut e = plain(Val::Unit, ty);
-        if k != all {
-            e = self.temporary(wide, ty);
-        } else if ty != UNIT && ty != NEVER {
-            let r = self.new_reg();
-            if r != FIRST {
-                self.emit_bc(MV, r, FIRST);
-            }
-            e.val = Val::Reg(r);
-        }
-        if ty != NEVER {
-            for r in FIRST..base + 1 {
-                self.fetch(r, Val::Local(frame + r - FIRST));
-            }
-        }
-        // what it gives may be in the frame, or point to something there
-        if !self.has_ref[ty as usize] {
-            match wide {
-                Val::Local(at) => self.frame = at + self.size[ty as usize],
-                _ => self.frame = frame,
-            }
-        }
-        e
-    }
-
-    // Where a fn puts what it gives, if that doesn't fit a register.
-    fn result_place(&mut self, ty: u16) -> Val {
-        if !self.one[ty as usize] && ty != UNIT && ty != NEVER {
-            return self.new_place(ty);
-        }
-        Val::Unit
-    }
-
-    // ---- functions with type parameters ----
-
-    // Go and read where a fn with type parameters is, from `at` on. There its type parameters
-    // have a meaning: they are the ones from `base` on.
-    fn enter(&mut self, f: usize, at: u16, base: u16, this: u16) {
-        self.back = self.mark();
-        self.back_file = self.file;
-        self.back_this = self.this;
-        self.back_base = self.tp_base;
-        self.back_end = self.tp_end;
-        self.this = this;
-        self.tp_base = base;
-        self.tp_end = self.tps;
-        self.binding = true;
-        self.go_to(self.fn_name[f] >> 12, at);
-    }
-
-    fn exit(&mut self) {
-        let mark = self.back;
-        self.this = self.back_this;
-        self.tp_base = self.back_base;
-        self.tp_end = self.back_end;
-        self.binding = false;
-        self.come_back(&mark, self.back_file);
-    }
-
-    // Start on a call of one. Its type parameters stand for nothing yet, but for the ones that
-    // `::<` gives, and the ones of its impl that show from `of`, the type it is called on. Gives
-    // the type of the impl, or NEVER if that is not known yet.
-    fn template(&mut self, f: usize, of: u16) -> u16 {
-        let first = self.binds;
-        let base = self.tps;
-        let mut n = 0;
-        if self.take(Tok::PathSep) {
-            self.expect(Tok::Less);
-            n = self.type_list(NONE);
-            for k in 0..n {
-                self.add_bind(self.given_ty[(self.given - n + k) as usize]);
-            }
-            self.given -= n;
-        }
-        let mut this = if of == NONE { UNIT } else { of };
-        if self.fn_first[f] != 0 {
-            self.enter(f, self.fn_first[f], base, UNIT);
-            self.type_params(0, 0);
-            this = self.impl_self(of);
-            self.exit();
-        }
-        self.enter(f, self.fn_result[f], base, UNIT);
-        self.advance();
-        if self.tok == Tok::Less {
-            self.type_params(first, n);
-        } else if n != 0 {
-            self.fail(Why::Arguments);
-        }
-        self.exit();
-        self.binds = first;
-        this
-    }
-
-    // After the type parameters of an impl: the type it is for, as far as `hint` shows what
-    // they stand for.
-    fn impl_self(&mut self, hint: u16) -> u16 {
-        if self.tok == Tok::Name && self.global_ty[self.num as usize] & KIND == IS_TRAIT {
-            self.advance();
-            self.expect(Tok::For);
-        }
-        self.hint = hint;
-        self.read_type()
-    }
-
-    // The type of parameter `n` of a fn with type parameters, read where the fn is. A type
-    // parameter that stands for nothing yet takes its meaning from `hint`, the type of the value
-    // that is given. NEVER if it is still not known, and NONE if there is no such parameter.
-    fn param_type(&mut self, f: usize, n: u16, base: u16, this: u16, hint: u16) -> u16 {
-        self.enter(f, self.fn_result[f], base, this);
-        self.advance();
-        self.skip_angles();
-        self.advance();
-        let mut ty = NONE;
-        let mut k = 0;
-        while self.tok != Tok::RParen && k <= n {
-            let by_ref = self.take(Tok::And);
-            let change = self.take(Tok::Mut);
-            if self.take_name(N_SELF) {
-                ty = this;
-                if by_ref && ty != NEVER {
-                    ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, ty, 0);
-                }
-            } else {
-                self.advance();
-                self.expect(Tok::Colon);
-                if k == n {
-                    self.hint = hint;
-                }
-                ty = self.read_type();
-            }
-            self.take(Tok::Comma);
-            k += 1;
-        }
-        self.exit();
-        if k <= n { NONE } else { ty }
-    }
-
-    // Read what a fn with type parameters gives. A type parameter that stands for nothing yet
-    // takes its meaning from `want`, the type that the call should give.
-    fn result_type(&mut self, f: usize, base: u16, this: u16, want: u16) {
-        self.enter(f, self.fn_result[f], base, this);
-        self.until_brace_or(Tok::Arrow);
-        if self.take(Tok::Arrow) {
-            self.hint = want;
-            self.read_type();
-        }
-        self.exit();
-    }
-
-    // The arguments were read. Find the fn that was made for these types, or make it: note it
-    // again, where it is, with its type parameters standing for them.
-    fn made_fn(&mut self, f: usize, base: u16, this: u16, want: u16) -> u16 {
-        let mut this = this;
-        if this == NEVER {
-            self.enter(f, self.fn_first[f], base, UNIT);
-            self.skip_angles();
-            this = self.impl_self(NONE);
-            self.exit();
-        }
-        let count = self.tps - base;
-        self.result_type(f, base, this, want);
-        let mut known = this != NEVER;
-        for k in 0..count {
-            if self.tp_ty[(base + k) as usize] == NONE {
-                known = false;
-            }
-        }
-        let mut g = 0;
-        while g < self.fns && known {
-            let j = g as usize;
-            if self.fn_taken[j] == MADE | f as u16 {
-                let more = (self.fn_first[j] + self.fn_params[j]) as usize;
-                let mut same = self.param_ty[more] == this;
-                for k in 0..count {
-                    if self.bind[(self.param_ty[more + 1] + k) as usize] != self.tp_ty[(base + k) as usize] {
-                        same = false;
-                    }
-                }
-                if same {
-                    break;
-                }
-            }
-            g += 1;
-        }
-        if !known {
-            self.fail(Why::NoType);
-        }
-        if g == self.fns {
-            self.enter(f, self.fn_result[f], base, this);
-            self.binding = false;
-            self.making = true;
-            self.note_fn(this);
-            self.making = false;
-            self.fn_taken[g as usize] = MADE | f as u16;
-            self.add_param(this);
-            self.add_param(self.binds);
-            for k in 0..count {
-                self.add_bind(self.tp_ty[(base + k) as usize]);
-            }
-            self.keep = self.types;
-            self.exit();
-        }
-        g
-    }
-
-    // A value that is passed by its address. It has to stay the same while the fn runs, as the fn
-    // uses it where it is.
-    fn owned(&mut self, e: Expr) -> Val {
-        if e.owner == Owner::Fresh {
-            return e.val;
-        }
-        if !self.can_copy[e.ty as usize] {
-            self.fail(Why::NotCopy);
-        }
-        if e.owner == Owner::Steady {
-            return e.val;
-        }
-        let place = self.new_place(e.ty);
-        self.copy_words(place, e.val, self.size[e.ty as usize]);
-        // the register with its old address is free again
-        if let Val::At(r, _) = e.val {
-            if self.is_temp(r) {
-                self.top = r - 1;
-            }
-        }
-        place
-    }
-
-    fn argument(&mut self, e: Expr) -> u16 {
-        let ty = self.real(e.ty);
-        if ty == UNIT {
-            self.fail(Why::NotYet);
-        }
-        if ty == NEVER || self.one[ty as usize] {
-            if ty == NEVER {
-                self.drop_value(e);
-                return self.new_reg();
-            }
-            return self.to_reg(e);
-        }
-        let place = self.owned(e);
-        self.address(place)
-    }
-
-    fn return_expr(&mut self) -> Expr {
-        let top = self.top;
-        if ends(self.tok) {
-            self.check(UNIT, self.result);
-        } else {
-            self.wants(self.result);
-            let e = self.expr();
-            self.give(e);
-        }
-        self.returns = self.jump_on(self.returns);
-        self.top = top;
-        plain(Val::Unit, NEVER)
-    }
-
-    // Put a fn's result where its caller looks for it.
-    pub fn give(&mut self, e: Expr) {
-        self.check_value(e, self.result);
-        let ty = self.real(e.ty);
-        if ty == UNIT || ty == NEVER {
-            self.drop_value(e);
-            return;
-        }
-        if self.one[ty as usize] {
-            let r = self.any_reg(e);
-            self.send(FIRST, r);
-            return;
-        }
-        let place = self.result_at;
-        let mut to = 0;
-        if let Val::Var(r) = place {
-            to = r;
-        } else {
-            to = self.new_reg();
-            self.fetch(to, place);
-        }
-        if e.owner != Owner::Fresh && !self.can_copy[ty as usize] {
-            self.fail(Why::NotCopy);
-        }
-        self.copy_words(Val::At(to, 0), e.val, self.size[ty as usize]);
-    }
-
-    // What machine.rs has. On the computer each of these is an instruction or so.
-    fn machine_call(&mut self, name: u16) -> Expr {
-        if self.tok != Tok::LParen || name < N_TEXT || name > N_KEY || self.sees & MACHINE == 0 {
-            self.fail(Why::Unknown);
-        }
-        self.advance();
-        let base = self.top;
-        match name {
-            N_TEXT => {
-                let e = self.word_argument();
-                let from = self.any_reg(e);
-                self.top = base;
-                let r = self.new_reg();
-                self.emit_bc(TX, r, from);
-                self.end_call(Val::Reg(r), U16)
-            }
-            N_LOAD => {
-                let e = self.word_argument();
-                let from = self.any_reg(e);
-                let r = self.load_from(from, 0, base);
-                self.end_call(Val::Reg(r), U16)
-            }
-            N_STORE => {
-                let at = self.word_argument();
-                let at = self.hold(at);
-                self.expect(Tok::Comma);
-                let word = self.word_argument();
-                let r = self.any_reg(word);
-                match at.val {
-                    Val::Const(n) => {
-                        self.number(1, n);
-                        self.put(r, Val::At(1, 0));
-                    }
-                    Val::Reg(a) => self.put(r, Val::At(a, 0)),
-                    Val::Var(a) => self.put(r, Val::At(a, 0)),
-                    _ => self.fail(Why::Mismatch),
-                }
-                self.top = base;
-                self.end_call(Val::Unit, UNIT)
-            }
-            N_TEXT_LEN => {
-                let r = self.new_reg();
-                self.emit(LN | r);
-                self.end_call(Val::Reg(r), U16)
-            }
-            N_TEXT_FILE => {
-                let e = self.word_argument();
-                let r = self.any_reg(e);
-                self.emit(TF | r);
-                self.writes += 1;
-                self.top = base;
-                self.end_call(Val::Unit, UNIT)
-            }
-            N_COPY => {
-                // three numbers, into R1 to R3
-                let from = self.word_argument();
-                let from = self.hold(from);
-                self.expect(Tok::Comma);
-                let to = self.word_argument();
-                let to = self.hold(to);
-                self.expect(Tok::Comma);
-                let count = self.word_argument();
-                let r = self.any_reg(count);
-                self.emit_bc(MV, 3, r);
-                self.simple_to(1, from);
-                self.simple_to(2, to);
-                self.emit(CP);
-                self.writes += 1;
-                self.top = base;
-                self.end_call(Val::Unit, UNIT)
-            }
-            N_HALT => {
-                self.emit(JX);
-                self.emit(ORIGIN + self.halt_at());
-                self.end_call(Val::Unit, NEVER)
-            }
-            N_CALL => {
-                let e = self.word_argument();
-                let from = self.any_reg(e);
-                if base >= FIRST {
-                    self.fail(Why::NotYet);
-                }
-                self.emit(CR | from);
-                self.calls = true;
-                self.writes += 1;
-                self.top = base;
-                let r = self.new_reg();
-                self.end_call(Val::Reg(r), U16)
-            }
-            _ => {
-                let r = self.new_reg();
-                self.emit(KY | r);
-                self.writes += 1;
-                self.end_call(Val::Reg(r), U16)
-            }
-        }
-    }
-
-    // A value from `hold`, in this register, without using another.
-    fn simple_to(&mut self, reg: u16, e: Expr) {
-        if let Val::Const(n) = e.val {
-            self.number(reg, n);
-        } else {
-            self.fetch(reg, e.val);
-        }
-    }
-
-    fn word_argument(&mut self) -> Expr {
-        let e = self.inside();
-        self.check_value(e, U16);
-        e
-    }
-
-    fn end_call(&mut self, val: Val, ty: u16) -> Expr {
-        self.take(Tok::Comma);
-        self.expect(Tok::RParen);
-        plain(val, ty)
     }
 
     // ---- arrays ----
