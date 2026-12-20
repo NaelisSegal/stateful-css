@@ -50,6 +50,9 @@ impl Compiler {
         self.can_copy[t] = true;
         self.can_compare[t] = size == 1;
         self.has_ref[t] = false;
+        self.has_life[t] = false;
+        self.has_mut[t] = false;
+        self.life_count[t] = 0;
         t as u32
     }
 
@@ -59,6 +62,7 @@ impl Compiler {
             self.add_type(Shape::Word, 0, 0, size);
         }
         self.has_ref[STR as usize] = true;
+        self.has_life[STR as usize] = true;
         self.can_compare[STR as usize] = false;
     }
 
@@ -90,11 +94,15 @@ impl Compiler {
             // how big it is isn't known, so there is only a reference to it
             self.add_type(shape, inner, 0, 0);
             self.can_copy[t as usize] = false;
+            self.has_ref[t as usize] = self.has_ref[inner as usize];
         } else {
             self.add_type(shape, inner, 0, if self.shape[inner as usize] == Shape::Slice { 2 } else { 1 });
             self.has_ref[t as usize] = true;
             self.can_compare[t as usize] = false;
+            self.can_copy[t as usize] = shape == Shape::Ref;
         }
+        self.has_life[t as usize] = self.has_life[inner as usize] || shape == Shape::Ref || shape == Shape::RefMut;
+        self.has_mut[t as usize] = self.has_mut[inner as usize] || shape == Shape::RefMut;
         t
     }
 
@@ -120,6 +128,9 @@ impl Compiler {
             let part = self.given_ty[(from + k) as usize];
             self.add_bind(part);
             self.add_part(t, part);
+            if self.has_life[part as usize] {
+                self.has_life[t as usize] = true;
+            }
             size += self.size[part as usize];
         }
         if size == 0 || size > 0x1FFFF {
@@ -240,6 +251,7 @@ impl Compiler {
     // only, and then written knowing them. `n` is for when there are more at one place.
     pub fn unknown(&mut self, n: u32) -> u32 {
         let key = self.at | n + 1 << 24;
+        self.guess = true;
         let old = self.known_type(key);
         if old != NONE {
             return old;
@@ -369,7 +381,26 @@ impl Compiler {
         self.advance();
         self.inner[i] = 0;
         self.count[i] = 0;
+        let only = self.only_lives();
         if self.tok == Tok::Less {
+            // how many lifetimes it has
+            let mark = self.mark();
+            self.advance();
+            self.take_lives();
+            if !only {
+                self.reread(&mark);
+            }
+        }
+        let lives = self.life_end - self.life_base;
+        if lives != 0 {
+            self.has_lives(t, lives);
+            self.has_life[i] = true;
+        } else if self.life_count[i] != 0 {
+            self.fail(Why::Arguments);
+        }
+        if only {
+            self.close_angle();
+        } else if self.tok == Tok::Less {
             // It has type parameters. Keep where it is and what it derives, for when it is used
             // with types for them.
             self.shape[i] = Shape::Template;
@@ -438,19 +469,29 @@ impl Compiler {
             }
             self.fail(Why::NoType);
         }
+        let mut lives = self.type_lives(tmpl);
+        if lives == 0 && self.life_count[tmpl as usize] != 0 {
+            lives = self.no_life();
+        }
         let n = self.type_list(if old { self.bound[hint as usize] } else { NONE });
-        self.made_from(tmpl, n)
+        lives |= self.life_list;
+        let t = self.made_from(tmpl, n);
+        self.life_outer = 0;
+        self.life_inner = lives;
+        t
     }
 
     // Types up to a >. They wait in `given_ty`, and this says how many there are. What each is
     // expected to be can be in `bind`, from `hints` on.
     pub fn type_list(&mut self, hints: u32) -> u32 {
         let mut n = 0;
+        let mut lives = 0;
         loop {
             if hints != NONE {
                 self.hint = self.bind[(hints + n) as usize];
             }
             let ty = self.read_type();
+            lives |= self.life_outer | self.life_inner;
             self.give_type(self.real(ty));
             n += 1;
             if !self.take(Tok::Comma) {
@@ -458,6 +499,7 @@ impl Compiler {
             }
         }
         self.close_angle();
+        self.life_list = lives;
         n
     }
 
@@ -494,9 +536,24 @@ impl Compiler {
         self.add_bind(n);
         let first = self.binds;
         self.bound[t as usize] = first;
+        self.has_life[t as usize] = self.life_count[tmpl as usize] != 0;
         for k in 0..n {
-            self.add_bind(self.given_ty[(from + k) as usize]);
+            let part = self.given_ty[(from + k) as usize];
+            self.add_bind(part);
+            // it may not say that it has one of these in it, like a Vec
+            if self.has_life[part as usize] {
+                self.has_life[t as usize] = true;
+            }
+            if self.has_ref[part as usize] {
+                self.has_ref[t as usize] = true;
+            }
+            if self.has_mut[part as usize] {
+                self.has_mut[t as usize] = true;
+            }
         }
+        let lives = (self.life_base, self.life_end, self.life_named);
+        self.life_base = self.life_end;
+        self.life_named = 0;
         let mark = self.mark();
         let file = self.file;
         let base = self.tp_base;
@@ -517,6 +574,10 @@ impl Compiler {
         } else {
             self.struct_body(t);
         }
+        self.all_named();
+        self.life_base = lives.0;
+        self.life_end = lives.1;
+        self.life_named = lives.2;
         self.is_pub = pub_now;
         self.in_body = in_body;
         self.tps = tps;
@@ -532,8 +593,14 @@ impl Compiler {
     pub fn type_params(&mut self, first: u32, n: u32) -> u32 {
         self.expect(Tok::Less);
         let mut k = 0;
+        if !self.take_lives() {
+            self.close_angle();
+            self.tp_end = self.tps;
+            return 0;
+        }
         loop {
             let name = self.expect_name();
+            self.name_tp(name);
             let i = self.tps as usize;
             if i >= TPS {
                 self.fail(Why::TooMany);
@@ -543,7 +610,7 @@ impl Compiler {
             self.tps += 1;
             k += 1;
             if self.take(Tok::Colon) {
-                self.skip_bound();
+                self.skip_bound(true);
             }
             if !self.take(Tok::Comma) {
                 break;
@@ -556,10 +623,16 @@ impl Compiler {
 
     // Skip what a type parameter has to be able to do, up to the , or > after it. It is not
     // checked: a fn is compiled again for each type, and that shows what the type can't do.
-    fn skip_bound(&mut self) {
+    pub fn skip_bound(&mut self, bound: bool) {
         let mut depth = 0u32;
+        let mut bound = bound;
         loop {
             match self.tok {
+                Tok::Colon => bound = true,
+                Tok::Life | Tok::Static => if bound && depth == 0 {
+                    // how long a type has to last
+                    self.fail(Why::NotYet);
+                },
                 Tok::Less | Tok::LParen => depth += 1,
                 Tok::RParen => depth -= 1,
                 Tok::Comma => if depth == 0 {
@@ -589,7 +662,7 @@ impl Compiler {
     pub fn skip_angles(&mut self) {
         if self.take(Tok::Less) {
             loop {
-                self.skip_bound();
+                self.skip_bound(false);
                 if !self.take(Tok::Comma) {
                     break;
                 }
@@ -628,6 +701,8 @@ impl Compiler {
     pub fn read_type(&mut self) -> u32 {
         let after_ref = self.after_ref;
         self.after_ref = false;
+        self.life_outer = 0;
+        self.life_inner = 0;
         let mut hint = self.hint;
         self.hint = NONE;
         if hint != NONE {
@@ -648,6 +723,7 @@ impl Compiler {
                     if self.this == UNIT {
                         self.fail(Why::Type);
                     }
+                    self.life_inner = self.self_lives();
                     self.this
                 }
                 _ => {
@@ -663,10 +739,9 @@ impl Compiler {
             };
         }
         if self.take(Tok::And) {
-            if !self.take(Tok::Static) {
-                self.is_static = false;
-            }
+            let life = self.read_life();
             if self.take_name(N_STR) {
+                self.life_outer = life;
                 return STR;
             }
             let shape = if self.take(Tok::Mut) { Shape::RefMut } else { Shape::Ref };
@@ -676,6 +751,8 @@ impl Compiler {
             self.after_ref = true;
             let inner = self.read_type();
             self.after_ref = false;
+            self.life_inner |= self.life_outer;
+            self.life_outer = life;
             if inner == NEVER && self.binding {
                 return NEVER;
             }
@@ -688,6 +765,9 @@ impl Compiler {
                 self.hint = self.arg_of(hint, 0);
             }
             let inner = self.read_type();
+            let lives = self.life_outer | self.life_inner;
+            self.life_outer = 0;
+            self.life_inner = lives;
             if self.take(Tok::RBracket) {
                 if inner == NEVER && self.binding {
                     return NEVER;
@@ -699,6 +779,8 @@ impl Compiler {
             }
             self.expect(Tok::Semi);
             let count = self.const_word();
+            self.life_outer = 0;
+            self.life_inner = lives;
             self.expect(Tok::RBracket);
             if inner == NEVER && self.binding {
                 return NEVER;
@@ -708,6 +790,7 @@ impl Compiler {
         if self.take(Tok::LParen) {
             let tuple = hint != NONE && self.shape[hint as usize] == Shape::Tuple;
             let mut n = 0;
+            let mut lives = 0;
             let mut known = true;
             while !self.take(Tok::RParen) {
                 if tuple && n < self.count[hint as usize] {
@@ -720,6 +803,7 @@ impl Compiler {
                 if ty == NEVER {
                     known = false;
                 }
+                lives |= self.life_outer | self.life_inner;
                 self.give_type(ty);
                 n += 1;
                 if !self.take(Tok::Comma) {
@@ -727,6 +811,8 @@ impl Compiler {
                     break;
                 }
             }
+            self.life_outer = 0;
+            self.life_inner = lives;
             if n == 0 {
                 return UNIT;
             }
@@ -751,6 +837,9 @@ impl Compiler {
         while k > self.tp_base as usize {
             k -= 1;
             if self.tp_name[k] == name {
+                // it can be a reference, or have one in it
+                self.life_inner = self.tp_bit(name);
+                self.life_outer = self.life_inner;
                 if self.tp_ty[k] == NONE {
                     // A number without a type says too little about what it stands for.
                     if hint == NONE || hint == NUM || hint == NEG || hint == NEVER {
@@ -772,6 +861,12 @@ impl Compiler {
             }
         }
         let t = self.named_type(name);
+        if self.only_lives() {
+            self.advance();
+            self.life_inner = self.type_lives(t);
+            self.close_angle();
+            return t;
+        }
         // one with type parameters that isn't known may be in the prelude
         if self.shape[t as usize] == Shape::Named && self.tok == Tok::Less && !self.prelude {
             self.load_prelude();
@@ -1098,6 +1193,9 @@ impl Compiler {
         if self.has_ref[p] {
             self.has_ref[t as usize] = true;
         }
+        if self.has_mut[p] {
+            self.has_mut[t as usize] = true;
+        }
         // a made type is Copy, or can be compared, if what it was made with can
         let made = self.is_made(t) || self.shape[t as usize] == Shape::Tuple;
         if self.can_copy[t as usize] && (!self.can_copy[p] || self.shape[p] == Shape::RefMut) {
@@ -1122,17 +1220,18 @@ impl Compiler {
         }
     }
 
-    // The type of a field. A reference in it has to say that it is 'static.
+    // The type of a field. A reference in it has to say its lifetime.
     fn part_type(&mut self) -> u32 {
         self.is_static = true;
         let ty = self.read_type();
-        if !self.is_static {
+        if !self.is_static || self.inner_life(ty) && self.life_inner == 0 {
             self.fail(Why::Expected);
         }
         ty
     }
 
     pub fn struct_item(&mut self) {
+        self.life_named = 0;
         let t = self.new_type(Shape::Struct);
         if t != NONE {
             let braces = self.tok == Tok::LBrace;
@@ -1140,7 +1239,9 @@ impl Compiler {
             if !braces {
                 self.expect(Tok::Semi);
             }
+            self.all_named();
         }
+        self.life_end = self.life_base;
     }
 
     // `{ a: A }`, `(A, B);` or nothing but a ;. In the second, the names are numbers.
@@ -1167,6 +1268,7 @@ impl Compiler {
                     self.expect(Tok::Colon);
                 }
                 let ty = self.part_type();
+                self.member_stays[m as usize] = self.stays();
                 self.add_part(t, ty);
                 self.member_ty[m as usize] = ty | order << 12;
                 self.member_link[m as usize] |= self.home();
@@ -1182,8 +1284,8 @@ impl Compiler {
                 }
             }
         }
-        if close == Tok::RParen && self.tok != Tok::Semi || order > 224 || order != 0 && at == 0 {
-            self.fail(if order > 224 || at == 0 { Why::NotYet } else { Why::Expected });
+        if close == Tok::RParen && self.tok != Tok::Semi || order > 320 || order != 0 && at == 0 {
+            self.fail(if order > 320 || at == 0 { Why::NotYet } else { Why::Expected });
         }
         self.count[t as usize] = order;
         // one without fields still takes a word, so that it is somewhere
@@ -1202,10 +1304,13 @@ impl Compiler {
 
     // The first word says which variant it is. If no variant holds anything, that is all.
     pub fn enum_item(&mut self) {
+        self.life_named = 0;
         let t = self.new_type(Shape::Enum);
         if t != NONE {
             self.enum_body(t);
+            self.all_named();
         }
+        self.life_end = self.life_base;
     }
 
     fn enum_body(&mut self, t: u32) {
@@ -1220,6 +1325,7 @@ impl Compiler {
             // a type in it may be made here, with payloads of its own, so these wait
             let mut parts = [0u32; 6];
             let mut names = [0u32; 6];
+            let mut stay = [false; 6];
             let named = self.take(Tok::LBrace);
             if named || self.take(Tok::LParen) {
                 let close = if named { Tok::RBrace } else { Tok::RParen };
@@ -1235,6 +1341,7 @@ impl Compiler {
                         self.expect(Tok::Colon);
                     }
                     let ty = self.part_type();
+                    let stays = self.stays();
                     self.add_part(t, ty);
                     size += self.size[ty as usize];
                     if count == 6 || size > 100 {
@@ -1242,6 +1349,7 @@ impl Compiler {
                     }
                     parts[count] = ty;
                     names[count] = name;
+                    stay[count] = stays;
                     count += 1;
                     if !self.take(Tok::Comma) {
                         self.expect(close);
@@ -1259,6 +1367,7 @@ impl Compiler {
                 }
                 self.payload_ty[self.payloads as usize] = parts[i];
                 self.payload_name[self.payloads as usize] = names[i];
+                self.payload_stays[self.payloads as usize] = stay[i];
                 self.payloads += 1;
             }
             self.member_link[m] |= (count as u32) << 12;
@@ -1271,7 +1380,7 @@ impl Compiler {
                 break;
             }
         }
-        if n == 0 || n > 224 {
+        if n == 0 || n > 320 {
             self.fail(Why::NotYet);
         }
         let i = t as usize;

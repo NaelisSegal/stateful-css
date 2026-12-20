@@ -51,15 +51,16 @@ impl Compiler {
             let r = self.any_reg(e);
             if let Val::Var(_) = e.val {
             } else {
+                let from = e.from;
                 e = plain(Val::Reg(r), ty);
+                e.from = from;
             }
-            return Subject { e, whole: e, r, by_ref: false, whole_ref: false, own: 0 };
+            return Subject { e, whole: e, r, by_ref: false, whole_ref: false };
         }
         if ty == UNIT || ty == NEVER {
             self.fail(Why::NotYet);
         }
-        let own = if e.owner == Owner::Fresh { FREE } else { self.owner_of(e.val) };
-        let mut s = Subject { e, whole: e, r: 0, by_ref: false, whole_ref: false, own };
+        let mut s = Subject { e, whole: e, r: 0, by_ref: false, whole_ref: false };
         self.first_word(&mut s);
         s
     }
@@ -85,12 +86,12 @@ impl Compiler {
     pub fn look_through(&mut self, s: &mut Subject) {
         while self.is_ref(s.e.ty) {
             let can_set = !s.by_ref || s.e.can_set;
+            s.e.from = self.same_note(s.e.from);
             s.e = self.follow(s.e);
             s.e.ty = self.real(s.e.ty);
             s.e.can_set = s.e.can_set && can_set;
             s.by_ref = true;
             s.r = 0;
-            s.own = 0;
         }
         self.first_word(s);
     }
@@ -376,6 +377,7 @@ impl Compiler {
         let change = self.take(Tok::Mut);
         let mut t = *s;
         t.e = s.whole;
+        t.e.from = self.same_note(t.e.from);
         for k in 0..if two { 2 } else { 1 } {
             let ty = self.real(t.e.ty);
             if !self.is_ref(ty) || (self.shape[ty as usize] == Shape::RefMut) != (change && (!two || k == 1)) {
@@ -387,7 +389,6 @@ impl Compiler {
         t.whole = t.e;
         t.by_ref = false;
         t.whole_ref = false;
-        t.own = 0;
         t.r = 0;
         self.one_pattern(&t)
     }
@@ -539,7 +540,8 @@ impl Compiler {
                     self.fail(Why::NotYet);
                 }
                 let ty = self.part_at(s.e.ty, m as u32, i);
-                let more = self.part(s, ty, at, slots + i);
+                let stays = self.part_stays(s.e.ty, m, i);
+                let more = self.part(s, ty, at, slots + i, stays);
                 no = self.join(more, no);
                 at += self.size[ty as usize];
                 i += 1;
@@ -572,8 +574,8 @@ impl Compiler {
     }
 
     // One of them, which is `at` words in. What it takes goes in this slot.
-    fn part(&mut self, s: &Subject, ty: u32, at: u32, slot: u32) -> u32 {
-        let inner = self.part_of(s, ty, at);
+    fn part(&mut self, s: &Subject, ty: u32, at: u32, slot: u32, stays: bool) -> u32 {
+        let inner = self.part_of(s, ty, at, stays);
         let top = self.top;
         let no = self.inner_pattern(&inner);
         self.top = top;
@@ -581,12 +583,22 @@ impl Compiler {
         no
     }
 
-    fn part_of(&self, s: &Subject, ty: u32, at: u32) -> Subject {
+    // Does this part say 'static?
+    fn part_stays(&self, ty: u32, m: usize, i: u32) -> bool {
+        if m != 0 {
+            return self.payload_stays[(self.member_ty[m] + i) as usize];
+        }
+        self.shape[ty as usize] == Shape::Struct && self.member_stays[self.field_at(ty, i)]
+    }
+
+    fn part_of(&mut self, s: &Subject, ty: u32, at: u32, stays: bool) -> Subject {
         let mut e = s.e;
         e.val = offset(s.e.val, at);
         e.ty = self.real(ty);
         e.owner = Owner::Shared;
-        Subject { e, whole: e, r: 0, by_ref: s.by_ref, whole_ref: s.by_ref, own: s.own }
+        e.from = self.same_note(s.e.from);
+        self.go_part(e, at, self.size[e.ty as usize], e.ty, stays);
+        Subject { e, whole: e, r: 0, by_ref: s.by_ref, whole_ref: s.by_ref }
     }
 
     // `{ a: pattern, b, .. }`, for a struct or for the variant of this member.
@@ -608,11 +620,12 @@ impl Compiler {
             if !seen.add(field.0) {
                 self.fail(Why::Twice);
             }
+            let stays = self.part_stays(s.e.ty, m, field.0);
             if !can_set && self.take(Tok::Colon) {
-                let more = self.part(s, field.2, field.1, slots + field.0);
+                let more = self.part(s, field.2, field.1, slots + field.0, stays);
                 no = self.join(more, no);
             } else {
-                let inner = self.part_of(s, field.2, field.1);
+                let inner = self.part_of(s, field.2, field.1, stays);
                 self.bind(name, &inner, can_set);
             }
             if !self.take(Tok::Comma) {
@@ -668,6 +681,7 @@ impl Compiler {
         }
         let top = self.top;
         let mut e = s.whole;
+        e.from = self.read_again(e.from);
         let mut ty = self.real(e.ty);
         if s.whole_ref {
             ty = self.make_type(if e.can_set { Shape::RefMut } else { Shape::Ref }, ty, 0);
@@ -698,18 +712,11 @@ impl Compiler {
             let r = if let Val::Var(v) = home { v } else { self.new_reg() };
             self.address_in(r, e.val);
             self.put(r, home);
+            e.from = self.lend(e, e.can_set);
         } else {
             e.owner = Owner::Shared;
-            if !self.one[ty as usize] && !self.can_copy[ty as usize] {
-                // it is taken out of what is matched
-                if s.own == 0 {
-                    self.fail(Why::NotCopy);
-                }
-                if s.own != FREE {
-                    self.give_away(s.own);
-                }
-                e.owner = Owner::Fresh;
-            }
+            // it may be taken out of what is matched
+            self.used_up(e);
             if let Val::Reg(r) = e.val {
                 // the register is still wanted if this doesn't match after all
                 if let Val::Var(v) = home {
@@ -723,9 +730,13 @@ impl Compiler {
             }
         }
         self.top = top;
+        e.ty = ty;
         if old == NONE {
-            self.declare(name, ty, home, can_set);
+            self.declare(name, ty, home, can_set, 0);
+            self.first_value(e);
             self.check_names(self.pat_first);
+        } else {
+            self.value_in(self.local_home[old as usize] as usize, e, ty);
         }
     }
 

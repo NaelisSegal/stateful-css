@@ -20,7 +20,7 @@ const model = (code, files) => cpu(code, files.map(f => fs.readFileSync(f)), wor
 function run(v) {
   let count = 0;
   while (!v.halt) {
-    assert.ok(count < 1e8 && v.wait < 0);
+    assert.ok(count < 2e8 && v.wait < 0);
     const start = v.cycles;
     v.run(50000);
     count += (v.cycles - start) & 65535;

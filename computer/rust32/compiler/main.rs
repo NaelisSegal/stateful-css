@@ -12,6 +12,7 @@
 //   call.rs    calls, and functions with type parameters
 //   flow.rs    blocks, statements, if, match and loops
 //   pattern.rs patterns, and whether a match takes everything
+//   borrow.rs  whether what was moved or borrowed is used, and how long references last
 //   items.rs   consts, structs, enums, traits and functions
 //
 // Whatever it accepts should be Rust that means the same to rustc. If it can't do something it
@@ -27,6 +28,7 @@ mod expr;
 mod call;
 mod flow;
 mod pattern;
+mod borrow;
 mod items;
 use machine::*;
 use place::*;
@@ -54,10 +56,17 @@ const CELLS: usize = 2048;
 const LOOPS: usize = 12; // loops inside each other
 const TPS: usize = 12; // type parameters that mean something at one time
 const BINDS: usize = 2048; // the types that all made types and functions were made with
+const NOTES: usize = 2048; // what a fn does with its variables: see borrow.rs
+const PATHS: usize = 640;
+const HOMES: usize = 192;
+const REGIONS: usize = 384; // less than 4096
+const FLOWS: usize = 448;
+const KNOWS: usize = 32;
+const WAITS: usize = 256;
+const LIVES: usize = 48;
 const GIVEN: usize = 16; // types between < and > that are being read
 const NONE: u32 = 0xFFFFFFFF; // no type
 const IS_ENUM: u32 = 8; // with what a struct or enum with type parameters derives: it is an enum
-const FREE: u32 = 0xFFFFFFFF; // in `own` of a Subject: a new value, that a pattern can take anything out of
 const TEMPLATE: u32 = 0xFFFFFFFF; // the place of a fn with type parameters, which has no code of its own
 const PLACED: u32 = 0x80000000; // in fn_at: the rest is where the fn is, and not the calls that wait for that
 const WITH_SELF: u32 = 0x8000; // in fn_params
@@ -215,7 +224,7 @@ enum Tok {
 enum Why {
     None, Character, Number, Expected, Item, Type, Expression, Unknown, Twice, Mismatch, NotMut, NotPlace,
     NotConst, Arguments, Index, Zero, Break, TooDeep, TooManyVariables, TooMuchData, TooLong, TooMany,
-    NoMain, NotYet, Missing, NotCopy, NoType, Order, Moved, Borrowed,
+    NoMain, NotYet, Missing, NotCopy, NoType, Order, Moved, Borrowed, TooShort, Unset,
 }
 
 // Types are numbers. These come first, and the others get a number as they turn up.
@@ -311,6 +320,7 @@ struct Expr {
     owner: Owner,
     yes: u32,
     no: u32,
+    from: u32, // the note of where it is from, or of the lives it has: see borrow.rs
 }
 
 // A point in the source and in the code, to go back to.
@@ -326,20 +336,24 @@ struct Mark {
     data: u32,
     strings: u32,
     fixes: u32,
-    moved: u32,
+    notes: u32,
+    paths: u32,
+    homes: u32,
+    regions: u32,
+    flows: u32,
 }
 
 // Which variants or fields have been seen: a bit for each. `all` is for a pattern that takes
 // anything.
 #[derive(Clone, Copy)]
 struct Seen {
-    bits: [u32; 14],
+    bits: [u32; 10],
     count: u32,
     all: bool,
 }
 
 fn no_mark() -> Mark {
-    Mark { tok: Tok::End, num: 0, at: 0, next: 0, pc: 0, top: 0, frame: 0, data: 0, strings: 0, fixes: 0, moved: 0 }
+    Mark { tok: Tok::End, num: 0, at: 0, next: 0, pc: 0, top: 0, frame: 0, data: 0, strings: 0, fixes: 0, notes: 2, paths: 2, homes: 1, regions: 2, flows: 1 }
 }
 
 // This one takes anything.
@@ -348,13 +362,13 @@ fn no_pat() -> Pat {
 }
 
 fn no_seen() -> Seen {
-    Seen { bits: [0; 14], count: 0, all: false }
+    Seen { bits: [0; 10], count: 0, all: false }
 }
 
 impl Seen {
     fn add(&mut self, n: u32) -> bool {
-        let bit = 1 << (n & 15);
-        let i = (n >> 4) as usize;
+        let bit = 1 << (n & 31);
+        let i = (n >> 5) as usize;
         if self.bits[i] & bit != 0 {
             return false;
         }
@@ -365,7 +379,7 @@ impl Seen {
 }
 
 fn plain(val: Val, ty: u32) -> Expr {
-    Expr { val, ty, can_set: false, owner: Owner::Shared, yes: 0, no: 0 }
+    Expr { val, ty, can_set: false, owner: Owner::Shared, yes: 0, no: 0, from: 0 }
 }
 
 // What a pattern is matched with. `r` has its value, or its first word if that says which variant
@@ -377,7 +391,6 @@ struct Subject {
     r: u32,
     by_ref: bool,
     whole_ref: bool,
-    own: u32, // one more than the variable that it is in, 0 if a value can't be moved out of it, or FREE
 }
 
 // What a pattern takes: see pattern.rs.
@@ -460,6 +473,7 @@ struct Compiler {
     back_this: u32,
     back_base: u32,
     back_end: u32,
+    back_lives: (u32, u32, u32),
     far: bool,       // a short jump in this fn was pointed too far
     bad: [u32; 4],   // the jumps on a test with 0 that have to be two words, as their place is too far
     bads: u32,
@@ -498,13 +512,72 @@ struct Compiler {
     single: bool, // a | isn't part of the pattern that is next
     pat_first: u32, // the variables from this one on need different names
     heaps: u32,      // the places in the code that want the address of the free memory
-    // A variable whose value was given away, as its type isn't Copy, can't be used. It gets a bit
-    // then, which is set here from where it is given away to where it gets a new value. If there
-    // are more such variables than bits, the others are not looked after.
-    moved: u32,
-    owned: u32,      // the bits that variables have
-    revive: u32,     // the bit of the variable that is before an =
-    unmatched: u32,  // `moved` for when the condition that was just read is false
+    // What borrow.rs keeps of the fn being written: see there.
+    notes: u32,
+    note_is: [u32; NOTES], // where it is in the source, and above that its kind
+    note_path: [u32; NOTES],
+    note_outer: [u32; NOTES],
+    note_inner: [u32; NOTES],
+    note_seen: [u32; NOTES],
+    note_live: [u32; NOTES],
+    note_wait: [u32; WAITS],
+    paths: u32,
+    path_up: [u32; PATHS],
+    path_at: [u32; PATHS],
+    path_size: [u32; PATHS],
+    path_home: [u32; PATHS], // the variable it is in
+    homes: u32,
+    home_is: [u32; HOMES],
+    home_deep: [u32; HOMES], // how many blocks and the like it is in
+    home_outer: [u32; HOMES],
+    home_inner: [u32; HOMES],
+    home_path: [u32; HOMES],
+    home_hit: [bool; HOMES],
+    home_guess: [bool; HOMES], // see is_guess
+    guess: bool,
+    gives_up: bool, // a &mut is moved to where it goes
+    by_ref: bool, // the type of the parameter that was read last has an & around it
+    regions: u32,
+    region_is: [u32; REGIONS],
+    region_flow: [u32; REGIONS],
+    region_first: [u32; REGIONS],
+    region_last: [u32; REGIONS],
+    region_seen: [u32; REGIONS],
+    region_into: [u32; REGIONS],
+    reach: [u32; REGIONS],
+    flows: u32,
+    flow_from: [u32; FLOWS],
+    flow_to: [u32; FLOWS],
+    flow_next: [u32; FLOWS],
+    knows: u32,
+    know_long: [u32; KNOWS],
+    know_short: [u32; KNOWS],
+    stamp: u32,
+    region_stamp: u32,
+    why: Why,
+    for_ever: bool,
+    quiet: bool,
+    maybe: bool,
+    extend_at: u32, // a value that is borrowed here is there as long as the variable of this let
+    extend_ref: bool, // and an & is around that
+    extends: bool,
+    longer: bool,
+    soon: bool, // the reference that is made next is for the value before a dot
+    deep: u32,
+    let_deep: u32,
+    out_outer: u32,
+    out_inner: u32,
+    life_region: [u32; 16],
+    // the lifetimes and type parameters that have a name where the source is read now
+    life_name: [u32; LIVES],
+    life_base: u32,
+    life_end: u32,
+    impl_lives: u32, // the ones of the impl are before this
+    life_outer: u32, // what the type that was just read names
+    life_inner: u32,
+    life_named: u32,
+    life_list: u32,
+    elided: u32,
 
     // The loops that are being written, from 1 on, and blocks with a label.
     loops: u32,
@@ -513,9 +586,8 @@ struct Compiler {
     loop_kind: [u32; LOOPS],
     loop_breaks: [u32; LOOPS],
     loop_continues: [u32; LOOPS],
-    loop_left: [u32; LOOPS],   // `moved` at its breaks
-    loop_moved: [u32; LOOPS],  // `moved` where it began
-    loop_locals: [u32; LOOPS], // the variables from outside it
+    loop_deep: [u32; LOOPS],
+    loop_lives: [(u32, u32); LOOPS], // and the lives that those have
     loop_ty: [u32; LOOPS],     // what its breaks give
     loop_want: [u32; LOOPS],
     loop_mark: [Mark; LOOPS],
@@ -560,6 +632,9 @@ struct Compiler {
     can_compare: [bool; TYPES],
     can_clone: [bool; TYPES], // it is Clone and not Copy, and a copy of its words is a clone
     has_ref: [bool; TYPES],  // there is a reference in it
+    has_life: [bool; TYPES], // and not only with 'static
+    has_mut: [bool; TYPES],  // there is a &mut in it
+    life_count: [u32; TYPES], // one more than how many lifetimes it has, if it has any
     bound: [u32; TYPES],     // for a made type or a tuple: where in `bind` its types are
     bind: [u32; BINDS],
     tp_name: [u32; TPS],
@@ -573,6 +648,8 @@ struct Compiler {
     member_ty: [u32; MEMBERS],    // a field's type, or the first of a variant's payloads
     payload_ty: [u32; PAYLOADS],
     payload_name: [u32; PAYLOADS], // 0 for one without a name
+    payload_stays: [bool; PAYLOADS], // it says 'static
+    member_stays: [bool; MEMBERS], // and for a field
 
     // A fn with type parameters has no types here. It keeps where its impl's type parameters are
     // in fn_first, where its name is in the source in fn_result, and its file above its name.
@@ -583,12 +660,14 @@ struct Compiler {
     fn_name: [u32; FNS],
     fn_taken: [u32; FNS],  // the names after & in it, in taken_name. For a made fn, MADE and what it was made from
     param_ty: [u32; PARAMS],
+    param_life: [u32; PARAMS], // which lives its type names: see borrow.rs
+    fn_life: [u32; FNS], // and what the fn gives
     taken_name: [u32; TAKEN],
 
     local_name: [u32; LOCALS],
     local_ty: [u32; LOCALS],
     local_mut: [bool; LOCALS],
-    local_own: [u32; LOCALS], // its bit in `moved`, or 0
+    local_home: [u32; LOCALS],
 
     string_at: [u32; STRINGS], // in the source, first the consts and then the fn's own
     string_file: [u32; STRINGS],
@@ -635,10 +714,17 @@ fn main() {
         strings: 0, const_strings: 0, fixes: 0, this: UNIT, hint: NONE, want: NONE, want_at: NONE, of_type: NONE, binding: false, making: false,
         impl_at: 0, tps: 0, tp_base: 0, tp_end: 0,
         back: no_mark(),
-        back_file: 0, back_this: 0, back_base: 0, back_end: 0, far: false, bad: [0; 4], bads: 0, bad_new: NONE, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_struct: false,
-        moved: 0, owned: 0, revive: 0, unmatched: 0, prelude: false, heaps: 0,
+        back_file: 0, back_this: 0, back_base: 0, back_end: 0, back_lives: (0, 0, 0), far: false, bad: [0; 4], bads: 0, bad_new: NONE, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_struct: false,
+        prelude: false, heaps: 0,
+        notes: 2, note_is: [0; NOTES], note_path: [0; NOTES], note_outer: [0; NOTES], note_inner: [0; NOTES], note_seen: [0; NOTES], note_live: [0; NOTES], note_wait: [0; WAITS],
+        paths: 2, path_up: [0; PATHS], path_at: [0; PATHS], path_size: [0; PATHS], path_home: [0; PATHS],
+        homes: 1, home_is: [0; HOMES], home_deep: [0; HOMES], home_outer: [0; HOMES], home_inner: [0; HOMES], home_path: [0; HOMES], home_hit: [false; HOMES], home_guess: [false; HOMES], guess: false, gives_up: false, by_ref: false,
+        regions: 2, region_is: [0; REGIONS], region_flow: [0; REGIONS], region_first: [0; REGIONS], region_last: [0; REGIONS], region_seen: [0; REGIONS], region_into: [0; REGIONS], reach: [0; REGIONS],
+        flows: 1, flow_from: [0; FLOWS], flow_to: [0; FLOWS], flow_next: [0; FLOWS], knows: 0, know_long: [0; KNOWS], know_short: [0; KNOWS],
+        stamp: 0, region_stamp: 0, why: Why::None, for_ever: false, quiet: false, maybe: false, extend_at: NONE, extend_ref: false, extends: false, longer: false, soon: false, deep: 1, let_deep: 1, out_outer: 0, out_inner: 0,
+        life_region: [0; 16], life_name: [0; LIVES], life_base: 0, life_end: 0, impl_lives: 0, life_outer: 0, life_inner: 0, life_named: 0, life_list: 0, elided: 0,
         pat: no_pat(), pats: [no_pat(); PATS], pats_used: 1, row: [0; ROWS], rows_used: 0, cell_item: [0; CELLS], cell_next: [0; CELLS], cells_used: 0, alt: 0, alt_end: 0, alt_names: 0, draft: false, draft_fns: 0, draft_params: 0, draft_prelude: false, pass_types: 0, in_body: false, after_ref: false, single: false, pat_first: 0,
-        loops: 0, label: 0, loop_label: [0; LOOPS], loop_kind: [0; LOOPS], loop_breaks: [0; LOOPS], loop_continues: [0; LOOPS], loop_left: [0; LOOPS], loop_moved: [0; LOOPS], loop_locals: [0; LOOPS],
+        loops: 0, label: 0, loop_label: [0; LOOPS], loop_kind: [0; LOOPS], loop_breaks: [0; LOOPS], loop_continues: [0; LOOPS], loop_deep: [0; LOOPS], loop_lives: [(0, 0); LOOPS],
         loop_ty: [0; LOOPS], loop_want: [0; LOOPS], loop_mark: [no_mark(); LOOPS],
         noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],
         sees: 0, is_pub: false, traits: false, is_static: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u32, names: 0, types: 0, members: 0, payloads: 0,
@@ -647,15 +733,15 @@ fn main() {
         buckets: [0; BUCKETS], global_val: [0; NAMES],
         global_ty: [0; NAMES], name_member: [0; NAMES],
         shape: [Shape::Word; TYPES], inner: [0; TYPES], count: [0; TYPES], size: [0; TYPES],
-        one: [false; TYPES], can_copy: [false; TYPES], can_compare: [false; TYPES], can_clone: [false; TYPES], has_ref: [false; TYPES],
+        one: [false; TYPES], can_copy: [false; TYPES], can_compare: [false; TYPES], can_clone: [false; TYPES], has_ref: [false; TYPES], has_life: [false; TYPES], has_mut: [false; TYPES], life_count: [0; TYPES],
         bound: [0; TYPES], bind: [0; BINDS], tp_name: [0; TPS], tp_ty: [0; TPS], given_ty: [0; GIVEN],
         member_of: [0; MEMBERS], member_link: [0; MEMBERS],
         member_at: [0; MEMBERS], member_ty: [0; MEMBERS],
-        payload_ty: [0; PAYLOADS], payload_name: [0; PAYLOADS],
+        payload_ty: [0; PAYLOADS], payload_name: [0; PAYLOADS], payload_stays: [false; PAYLOADS], member_stays: [false; MEMBERS],
         fn_first: [0; FNS], fn_params: [0; FNS], fn_result: [0; FNS], fn_at: [0; FNS],
         fn_name: [0; FNS],
-        fn_taken: [0; FNS], param_ty: [0; PARAMS], taken_name: [0; TAKEN],
-        local_name: [0; LOCALS], local_ty: [0; LOCALS], local_mut: [false; LOCALS], local_own: [0; LOCALS],
+        fn_taken: [0; FNS], param_ty: [0; PARAMS], param_life: [0; PARAMS], fn_life: [0; FNS], taken_name: [0; TAKEN],
+        local_name: [0; LOCALS], local_ty: [0; LOCALS], local_mut: [false; LOCALS], local_home: [0; LOCALS],
         string_at: [0; STRINGS], string_file: [0; STRINGS], string_use: [0; STRINGS], fix: [0; FIXES], copies: [0; 17], ends: [0; 32], saves: [0; 25], moves: 0,
         local_val: [Val::Unit; LOCALS], checked_at: [0; CHECKED], checked_below: [0; CHECKED], checked_pc: [0; CHECKED],
         filled_from: 0, filled_to: 0, filled_fixes: 0, filled_at: Val::Unit, filled_words: 0, filled_with: 0,

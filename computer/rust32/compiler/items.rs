@@ -2,6 +2,7 @@
 // second time, write the code.
 use super::*;
 use read::*;
+use borrow::*;
 
 const PATH: u32 = 1; // what was before an item
 const DERIVE: u32 = 2;
@@ -56,6 +57,7 @@ impl Compiler {
     }
 
     pub fn compile(&mut self) {
+        self.clear_notes();
         // the first file says which others there are
         let mut file = 0;
         while file < self.files {
@@ -69,6 +71,11 @@ impl Compiler {
             self.fail(Why::NoMain);
         }
         self.fn_taken[self.fns as usize] = self.taken;
+        for f in 0..self.fns as usize {
+            if self.fn_at[f] != TEMPLATE {
+                self.settle_lives(f);
+            }
+        }
         self.const_strings = self.strings;
         let main = self.way_in();
         let mut f = 0;
@@ -138,6 +145,10 @@ impl Compiler {
         let want = self.want;
         let want_at = self.want_at;
         let hint = self.hint;
+        let lives = (self.life_base, self.life_end, self.impl_lives);
+        let read = (self.life_outer, self.life_inner, self.life_named);
+        self.life_base = self.life_end;
+        self.impl_lives = self.life_end;
         let is_pub = self.is_pub;
         let is_static = self.is_static;
         let derives = self.derives;
@@ -148,6 +159,12 @@ impl Compiler {
         self.making = false;
         self.go_to(PRELUDE, 0);
         self.note_items();
+        self.life_base = lives.0;
+        self.life_end = lives.1;
+        self.impl_lives = lives.2;
+        self.life_outer = read.0;
+        self.life_inner = read.1;
+        self.life_named = read.2;
         self.this = this;
         self.tps = tps;
         self.tp_base = base;
@@ -506,6 +523,9 @@ impl Compiler {
         }
         self.expect(Tok::Colon);
         let ty = self.read_type();
+        if self.file != PRELUDE {
+            self.clear_notes();
+        }
         self.expect(Tok::Assign);
         let array = self.is_array(ty);
         if ty == STR && self.tok == Tok::Str || array {
@@ -578,10 +598,15 @@ impl Compiler {
     // `impl A {`, or `impl Trait for A {`. With `impl<T> A<T> {`, its functions belong to every
     // type that is made from A, and each is made when it is used.
     fn impl_item(&mut self) {
-        if self.tok == Tok::Less {
+        let lives = self.life_base;
+        self.life_base = self.life_end;
+        if self.only_lives() {
+            self.life_params();
+        } else if self.tok == Tok::Less {
             self.impl_at = self.at;
             self.skip_angles();
         }
+        self.impl_lives = self.life_end;
         let name = self.num;
         let mut from = 0;
         let mut to = 0;
@@ -637,6 +662,9 @@ impl Compiler {
         }
         self.this = UNIT;
         self.impl_at = 0;
+        self.life_end = self.life_base;
+        self.life_base = lives;
+        self.impl_lives = self.life_end;
     }
 
     // Is this fn of an impl like the one with its name in the trait?
@@ -655,6 +683,13 @@ impl Compiler {
                     if !self.like(a, b, this) {
                         return false;
                     }
+                    // and the same lifetimes
+                    if self.param_life[(self.fn_first[t] + i) as usize] >> 16 != self.param_life[(self.fn_first[f] + i) as usize] >> 16 {
+                        self.fail(Why::NotYet);
+                    }
+                }
+                if self.fn_life[t] >> 16 != self.fn_life[f] >> 16 {
+                    self.fail(Why::NotYet);
                 }
                 return true;
             }
@@ -697,7 +732,7 @@ impl Compiler {
         self.fn_name[f] = name;
         self.fn_params[f] = 0;
         self.fn_taken[f] = self.taken;
-        if !self.making && (self.tok == Tok::Less || self.impl_at != 0 || self.file == PRELUDE) {
+        if !self.making && (self.tok == Tok::Less && !self.only_lives() || self.impl_at != 0 || self.file == PRELUDE) {
             // It has type parameters, or its impl has. Only where it is gets noted: it is made
             // when it is called, for the types it is called with.
             self.fn_at[f] = TEMPLATE;
@@ -706,7 +741,9 @@ impl Compiler {
             self.fn_name[f] = name | self.file << 12;
             self.skip_angles();
             self.expect(Tok::LParen);
-            self.take(Tok::And);
+            if self.take(Tok::And) && (self.tok == Tok::Life || self.tok == Tok::Static) {
+                self.advance();
+            }
             self.take(Tok::Mut);
             if self.is(N_SELF) {
                 self.fn_params[f] = WITH_SELF;
@@ -714,7 +751,9 @@ impl Compiler {
             self.until_brace();
             return f as u32;
         }
-        self.skip_angles();
+        let lives = self.life_end;
+        self.life_params();
+        self.fn_life[f] = 0;
         self.fn_first[f] = self.params;
         self.expect(Tok::LParen);
         if self.this != UNIT {
@@ -751,11 +790,13 @@ impl Compiler {
                 self.check_names(0);
             }
             self.expect(Tok::Colon);
+            let before = self.elided;
             let ty = self.read_type();
             if ty == UNIT || ty == NEVER {
                 self.fail(Why::NotYet);
             }
             self.add_param(ty);
+            self.param_life[self.params as usize - 1] = self.read_lives(before);
             if !self.take(Tok::Comma) {
                 break;
             }
@@ -764,28 +805,34 @@ impl Compiler {
         self.fn_params[f] |= self.params - self.fn_first[f];
         let mut ty = UNIT;
         if self.take(Tok::Arrow) {
-            self.is_static = true;
+            let before = self.elided;
             ty = self.read_type();
-            // without a lifetime it is the one of the only reference that goes in, or of &self
-            if !self.is_static {
-                let mut refs = 0u32;
-                for i in 0..self.takes(f) {
-                    if self.has_ref[self.param_ty[(self.fn_first[f] + i) as usize] as usize] {
-                        refs += 1;
-                    }
-                }
-                if refs != 1 && !(refs > 0 && self.has_self(f) && self.has_ref[self.param_ty[self.fn_first[f] as usize] as usize]) {
-                    self.fail(Why::Expected);
-                }
-            }
+            self.fn_life[f] = self.read_lives(before);
         }
+        self.life_end = lives;
         self.fn_result[f] = ty;
         // the last register for arguments is the last one for values and variables
         // a fn without self can have an argument in THIS too
         if self.arguments(f) > THIS - FIRST + if self.has_self(f) { 0 } else { 1 } {
             self.fail(Why::TooMany);
         }
+        // a struct that isn't there yet can have lifetimes too
+        let mut known = !self.is_new(ty);
+        for k in self.fn_first[f]..self.params {
+            known &= !self.is_new(self.param_ty[k as usize]);
+        }
+        if known {
+            self.settle_lives(f);
+        }
         f as u32
+    }
+
+    fn is_new(&self, ty: u32) -> bool {
+        match self.shape[ty as usize] {
+            Shape::Array | Shape::Ref | Shape::RefMut | Shape::Slice => self.is_new(self.inner[ty as usize]),
+            Shape::Named => true,
+            _ => false,
+        }
     }
 
     // How many parameters a fn has, self too.
@@ -802,6 +849,7 @@ impl Compiler {
             self.fail(Why::TooMany);
         }
         self.param_ty[self.params as usize] = ty;
+        self.param_life[self.params as usize] = 0;
         self.params += 1;
     }
 
@@ -809,16 +857,20 @@ impl Compiler {
     fn self_param(&mut self, f: usize) {
         let mark = self.mark();
         let by_ref = self.take(Tok::And);
+        let before = self.elided;
+        self.life_outer = if by_ref { self.read_life() } else { 0 };
         let change = self.take(Tok::Mut);
         if !self.take_name(N_SELF) {
             self.reread(&mark);
             return;
         }
         let mut ty = self.this;
+        self.life_inner = self.self_lives();
         if by_ref {
             ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, ty, 0);
         }
         self.add_param(ty);
+        self.param_life[self.params as usize - 1] = self.read_lives(before);
         self.fn_params[f] = WITH_SELF;
         self.take(Tok::Comma);
     }
@@ -848,6 +900,13 @@ impl Compiler {
                 Tok::Hash => self.skip_to(Tok::RBracket),
                 Tok::Use | Tok::Mod => self.skip_to(Tok::Semi),
                 Tok::Impl => {
+                    let only = self.only_lives();
+                    self.life_base = 0;
+                    self.life_end = 0;
+                    if only {
+                        self.life_params();
+                    }
+                    self.impl_lives = self.life_end;
                     if self.tok == Tok::Less {
                         // these are made when they are used
                         self.until_brace();
@@ -863,6 +922,8 @@ impl Compiler {
                         self.expect(Tok::Fn);
                         f = self.write_next(f);
                     }
+                    self.life_end = 0;
+                    self.impl_lives = 0;
                     self.this = UNIT;
                 }
                 _ => {}
@@ -906,11 +967,14 @@ impl Compiler {
         self.this = self.param_ty[more];
         self.tps = 0;
         self.tp_base = 0;
+        self.life_base = 0;
+        self.life_end = 0;
         if self.fn_first[f] != 0 {
             self.go_to(file, self.fn_first[f]);
             first += self.type_params(first, TPS as u32);
         }
         self.impl_tps = self.tps;
+        self.impl_lives = self.life_end;
         self.made_first = first;
         self.go_to(file, self.fn_result[f]);
         self.write_fn(g);
@@ -918,6 +982,8 @@ impl Compiler {
         self.tps = 0;
         self.tp_end = 0;
         self.impl_tps = 0;
+        self.life_end = 0;
+        self.impl_lives = 0;
     }
 
     // Write the next fn of the source. The prelude's can be in between, when it was read in the
@@ -969,6 +1035,7 @@ impl Compiler {
         self.knowns = 0;
         self.redo = false;
         self.write_body(i, types, &mark);
+        self.check_notes();
         // If it calls nothing, and has few variables, do it again with its variables in the
         // registers for values that it has no use for. Then it has none to save.
         let vars = VARS + 1 - self.vars_most;
@@ -984,6 +1051,7 @@ impl Compiler {
                 self.fail(Why::TooDeep);
             }
         }
+        self.quiet = true;
         self.end_of_fn(light);
         self.write_strings();
         // only now is it known what has to be saved, so that comes last
@@ -1007,9 +1075,7 @@ impl Compiler {
             } else {
                 self.save(count, self.moves);
             }
-            if self.frame_most != 0 {
-                self.emit_a(AI, SP, 256 - self.frame_most);
-            }
+            self.add_number(SP, 0u32.wrapping_sub(self.frame_most));
             self.jump_back(start);
         }
         self.point(self.fn_at[i], place);
@@ -1086,8 +1152,9 @@ impl Compiler {
         self.moves = 0;
         self.checked = 0;
         self.locals = 0;
-        self.moved = 0;
-        self.owned = 0;
+        self.clear_notes();
+        self.life_end = self.impl_lives;
+        self.settle_lives(i);
         self.loops = 0;
         self.label = 0;
         self.pats_used = 1;
@@ -1103,6 +1170,7 @@ impl Compiler {
         }
         self.expect(Tok::LParen);
         self.params_in(i);
+        self.result_lives(i);
         if self.take(Tok::Arrow) {
             self.read_type();
         }
@@ -1110,6 +1178,8 @@ impl Compiler {
         self.wants(self.result);
         let e = self.block();
         self.give(e);
+        self.note(LEAVE, 0, 0, 0);
+        self.quiet = true;
         self.land(self.returns);
     }
 
@@ -1167,12 +1237,18 @@ impl Compiler {
             self.reread(&mark);
             if !simple && self.tok == Tok::And {
                 self.advance();
+                if self.tok == Tok::Life || self.tok == Tok::Static {
+                    self.advance();
+                }
                 self.take(Tok::Mut);
                 simple = self.is(N_SELF);
                 self.reread(&mark);
             }
             if simple {
                 by_ref = self.take(Tok::And);
+                if self.tok == Tok::Life || self.tok == Tok::Static {
+                    self.advance();
+                }
                 can_set = self.take(Tok::Mut);
                 name = if self.take_name(N_SELF) { N_SELF } else { self.new_name() };
             } else {
@@ -1203,7 +1279,8 @@ impl Compiler {
                         self.copy_words(place, Val::At(THIS, 0), self.size[ty as usize]);
                     }
                 }
-                self.declare(name, ty, place, can_set && !by_ref);
+                self.declare(name, ty, place, can_set && !by_ref, 0);
+                self.param_lives(i, n - 1);
                 self.take(Tok::Comma);
                 continue;
             }
@@ -1220,7 +1297,8 @@ impl Compiler {
                     self.put_argument(from, pointer);
                 }
                 if let Val::Var(r) = pointer {
-                    self.declare(name, ty, Val::At(r, 0), false);
+                    self.declare(name, ty, Val::At(r, 0), false, 0);
+                    self.param_lives(i, n - 1);
                     self.check_names(0);
                     self.take(Tok::Comma);
                     continue;
@@ -1228,7 +1306,8 @@ impl Compiler {
                 place = self.new_place(ty);
                 self.copy_words(place, Val::At(from, 0), self.size[ty as usize]);
             }
-            self.declare(name, ty, place, can_set && !by_ref);
+            self.declare(name, ty, place, can_set && !by_ref, 0);
+            self.param_lives(i, n - 1);
             self.check_names(0);
             self.take(Tok::Comma);
         }
@@ -1242,6 +1321,7 @@ impl Compiler {
             self.reread(&patterns[k]);
             let mut e = plain(self.local_val[i], self.local_ty[i]);
             e.owner = Owner::Fresh;
+            e.from = self.mention(i, self.at);
             let s = self.matched(e);
             self.pat_first = 0;
             let no = self.one_pattern(&s);

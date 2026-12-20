@@ -555,7 +555,8 @@ impl Compiler {
         Mark {
             tok: self.tok, num: self.num, at: self.at, next: self.next,
             pc: self.pc, top: self.top, frame: self.frame, data: self.data,
-            strings: self.strings, fixes: self.fixes, moved: self.moved,
+            strings: self.strings, fixes: self.fixes,
+            notes: self.notes, paths: self.paths, homes: self.homes, regions: self.regions, flows: self.flows,
         }
     }
 

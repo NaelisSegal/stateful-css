@@ -176,6 +176,15 @@ impl Compiler {
 
     // Write a jump and add it to a list. Gives the new list.
     pub fn jump(&mut self, w: u32, list: u32) -> u32 {
+        let at = self.write_jump(w, list);
+        // calls, and places that want an address, are in lists like these too
+        if w != CX && w & 0xFFF0 != LW {
+            self.note_jump(at, w == JX);
+        }
+        at
+    }
+
+    fn write_jump(&mut self, w: u32, list: u32) -> u32 {
         // To compare with 0 and jump a little way is one word. Like jump_on, it holds the distance
         // to the jump before it for now. One that turned out to be too far is in `bad`.
         let back = self.pc - list;
@@ -204,11 +213,12 @@ impl Compiler {
             return self.jump(JX, list);
         }
         self.emit(SHORT | JP | if list == 0 { 0 } else { back });
+        self.note_jump(self.pc - 1, true);
         self.pc - 1
     }
 
     // The jump before this one in its list.
-    fn next_in(&self, at: u32) -> u32 {
+    pub fn next_in(&self, at: u32) -> u32 {
         let w = load(OUT + at);
         if w < SHORT {
             return w;
@@ -229,6 +239,10 @@ impl Compiler {
         let mut list = list;
         if list == 0 {
             return;
+        }
+        if !self.quiet {
+            let here = self.note_head();
+            self.lead(list, here);
         }
         // a jump to the next instruction isn't needed
         if list + 1 == self.pc && self.landed != self.pc {
@@ -320,7 +334,11 @@ impl Compiler {
         self.data = mark.data;
         self.strings = mark.strings;
         self.fixes = mark.fixes;
-        self.moved = mark.moved;
+        self.notes = mark.notes;
+        self.paths = mark.paths;
+        self.homes = mark.homes;
+        self.regions = mark.regions;
+        self.flows = mark.flows;
         self.renamed = 0;
         self.landed = mark.pc;
         self.forget(mark.pc);
@@ -576,8 +594,7 @@ impl Compiler {
     }
 
     pub fn new_local(&mut self, size: u32) -> Val {
-        // the frame is made and dropped with AI, which can add up to 127
-        if size > 127 - self.frame {
+        if size > 999 - self.frame {
             self.fail(Why::TooManyVariables);
         }
         self.frame += size;
@@ -614,7 +631,8 @@ impl Compiler {
         Val::Var(self.vars)
     }
 
-    pub fn declare(&mut self, name: u32, ty: u32, val: Val, can_set: bool) {
+    // `late` is LATE for one without a value.
+    pub fn declare(&mut self, name: u32, ty: u32, val: Val, can_set: bool, late: u32) {
         let n = self.locals as usize;
         if n >= LOCALS {
             self.fail(Why::TooManyVariables);
@@ -627,59 +645,8 @@ impl Compiler {
         self.local_ty[n] = ty;
         self.local_val[n] = val;
         self.local_mut[n] = can_set;
-        self.local_own[n] = 0;
+        self.local_home[n] = self.named_home(ty, late);
         self.locals += 1;
-    }
-
-    // A value is given away here. If it isn't Copy it has to be a new one, or be in a variable
-    // that it can be moved out of, and all of that variable is used up then.
-    pub fn used_up(&mut self, e: Expr) {
-        if e.owner == Owner::Fresh || self.can_copy[e.ty as usize] {
-            return;
-        }
-        let own = self.owner_of(e.val);
-        if own == 0 {
-            self.fail(Why::NotCopy);
-        }
-        self.give_away(own);
-    }
-
-    // The variable with this number less one has no value from here on.
-    pub fn give_away(&mut self, own: u32) {
-        let i = own as usize - 1;
-        if self.local_own[i] == 0 {
-            let free = !self.owned;
-            if free == 0 {
-                return;
-            }
-            // the lowest bit that is free
-            self.local_own[i] = free & (!free).wrapping_add(1);
-            self.owned |= self.local_own[i];
-        }
-        self.moved |= self.local_own[i];
-    }
-
-    // One more than the number of the variable that has this place in it, or 0.
-    pub fn owner_of(&self, val: Val) -> u32 {
-        let mut i = self.locals;
-        while i > 0 {
-            i -= 1;
-            let size = self.size[self.local_ty[i as usize] as usize];
-            match self.local_val[i as usize] {
-                Val::Local(a) => if let Val::Local(b) = val {
-                    if b >= a && b - a < size {
-                        return i + 1;
-                    }
-                },
-                Val::At(r, a) => if let Val::At(q, b) = val {
-                    if r == q && b >= a && b - a < size {
-                        return i + 1;
-                    }
-                },
-                _ => {}
-            }
-        }
-        0
     }
 
     // ---- values ----
@@ -763,8 +730,8 @@ impl Compiler {
             self.drop_value(e);
             return;
         }
+        self.used_up(e);
         if !self.one[ty as usize] {
-            self.used_up(e);
             self.copy_words(place, e.val, self.size[ty as usize]);
             return;
         }
@@ -815,7 +782,7 @@ impl Compiler {
         let e = self.test(e);
         let no = match e.val {
             Val::Test(w) => self.jump(not_jump(w), e.no),
-            Val::Const(0) => self.jump(JX, e.no),
+            Val::Const(0) => self.jump_known(e.no),
             _ => e.no,
         };
         self.land(e.yes);
@@ -826,11 +793,19 @@ impl Compiler {
         let e = self.test(e);
         let yes = match e.val {
             Val::Test(w) => self.jump(w, e.yes),
-            Val::Const(1) => self.jump(JX, e.yes),
+            Val::Const(1) => self.jump_known(e.yes),
             _ => e.yes,
         };
         self.land(e.no);
         yes
+    }
+
+    // A jump that is always taken, as a number says so. rustc doesn't count on that.
+    fn jump_known(&mut self, list: u32) -> u32 {
+        self.maybe = true;
+        let at = self.jump(JX, list);
+        self.maybe = false;
+        at
     }
 
     // Jump to a list if a register is not this number, or if it is.

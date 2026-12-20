@@ -2,6 +2,7 @@
 use super::*;
 use code::*;
 use expr::*;
+use borrow::*;
 
 impl Compiler {
     // `e.name(`, with the arguments still to come.
@@ -37,19 +38,27 @@ impl Compiler {
             let e = self.follow_all(e);
             let r = self.any_reg(e);
             let of = self.make_type(Shape::Slice, U8, 0);
-            return self.after_length(r, of, false, base);
+            let has = self.lives_of(e);
+            let mut bytes = self.after_length(r, of, false, base);
+            bytes.from = self.carry(has);
+            return bytes;
         }
         if name == N_CLONE_FN && self.has_method(ty, name) == 0 && (self.can_copy[ty as usize] || self.can_clone[ty as usize]) {
             // one more of the same words
             self.no_arguments();
             let e = self.follow_all(e);
+            let mut to = plain(Val::Unit, ty);
             if self.one[ty as usize] {
-                return plain(Val::Reg(self.to_reg(e)), ty);
+                to.val = Val::Reg(self.to_reg(e));
+            } else {
+                to.val = self.new_place(ty);
+                to = self.temporary(to.val, ty);
+                self.copy_words(to.val, e.val, self.size[ty as usize]);
+                self.top = base;
             }
-            let place = self.new_place(ty);
-            self.copy_words(place, e.val, self.size[ty as usize]);
-            self.top = base;
-            return self.temporary(place, ty);
+            let has = self.lives_of(e);
+            to.from = self.carry(has);
+            return to;
         }
         if self.is_number(ty) && !self.is_ref(ty) {
             // rustc wants to know which type it is here
@@ -95,6 +104,21 @@ impl Compiler {
         e
     }
 
+    // The last value of a block, or the like. If it is known what is wanted, it can turn into that
+    // there, and a &mut is lent again.
+    pub fn at_end(&mut self, e: Expr, want: u32) -> Expr {
+        if want == NONE {
+            return e;
+        }
+        let to = self.real(want);
+        let ty = self.real(e.ty);
+        let mut e = e;
+        if ty != to && self.is_ref(ty) && (to == STR || self.is_ref(to)) {
+            e = self.other_ref(e, ty, to);
+        }
+        self.lend_again(e, want, false)
+    }
+
     // A &Vec<T> or a & of an array can be a &[T], a &String a &str, and a &&T or &Box<T> a &T.
     fn other_ref(&mut self, e: Expr, ty: u32, want: u32) -> Expr {
         let mut of = self.real(self.inner[ty as usize]);
@@ -103,8 +127,11 @@ impl Compiler {
                 return e;
             }
             let mut text = self.follow(e);
+            let from = self.lend(text, false);
             text.ty = STR;
-            return plain(Val::Reg(self.to_reg(text)), STR);
+            text = plain(Val::Reg(self.to_reg(text)), STR);
+            text.from = from;
+            return text;
         }
         let target = self.real(self.inner[want as usize]);
         let change = self.shape[want as usize] == Shape::RefMut;
@@ -147,6 +174,7 @@ impl Compiler {
                 base = r - 1;
             }
         }
+        let from = self.lend(e, change);
         if self.is_array(ty) {
             let of = self.make_type(Shape::Slice, self.inner[ty as usize], 0);
             let place = self.new_local(2);
@@ -156,7 +184,9 @@ impl Compiler {
             self.put(2, offset(place, 1));
             self.top = base;
             let ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, of, 0);
-            return self.temporary(place, ty);
+            let mut all = self.temporary(place, ty);
+            all.from = from;
+            return all;
         }
         if !self.is_from(ty, N_VEC) {
             self.fail(Why::Mismatch);
@@ -165,7 +195,9 @@ impl Compiler {
         let mut first = e;
         first.ty = USIZE;
         let r = self.any_reg(first);
-        self.after_length(r, of, change, base)
+        let mut all = self.after_length(r, of, change, base);
+        all.from = from;
+        all
     }
 
     // A slice of what comes after its length. The address of that is in a register.
@@ -200,21 +232,22 @@ impl Compiler {
         self.this_place = false;
         if !self.is_ref(want) {
             let e = self.follow_all(e);
-            if !self.one[e.ty as usize] {
-                self.used_up(e);
-            }
+            self.used_up(e);
             return e;
         }
         let mut e = e;
         e.ty = ty;
         if self.shape[self.inner[want as usize] as usize] == Shape::Slice {
-            return self.slice_of(e, self.shape[want as usize] == Shape::RefMut);
+            self.soon = true;
+            e = self.slice_of(e, self.shape[want as usize] == Shape::RefMut);
+            self.soon = false;
+            return e;
         }
         while self.is_ref(e.ty) && self.is_ref(self.inner[e.ty as usize]) {
             e = self.follow(e);
         }
         if self.is_ref(e.ty) {
-            return e;
+            return self.lend_again(e, want, true);
         }
         let change = self.shape[want as usize] == Shape::RefMut;
         if change && !e.can_set {
@@ -222,9 +255,11 @@ impl Compiler {
         }
         if self.waits(e.val) {
             self.this_place = true;
+            e.from = self.lend_soon(e, change);
             e.ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, e.ty, 0);
             return e;
         }
+        self.soon = true;
         self.reference(e, change)
     }
 
@@ -382,10 +417,13 @@ impl Compiler {
         let mut this = plain(Val::Unit, UNIT);
         let mut place = false;
         let mut open = first.ty != UNIT;
+        let mut given = [0u32; 12]; // the notes of what it is given
         if !open {
             self.expect(Tok::LParen);
         }
         self.top = FIRST - 1;
+        let moves = self.gives_up;
+        self.gives_up = false;
         while self.tok != Tok::RParen || open {
             let mut want = 0;
             if made {
@@ -402,8 +440,13 @@ impl Compiler {
             if n == 0 && self.has_self(i) {
                 // self, which the value before the dot is for
                 self.this_place = false;
-                let e = if open { self.receiver(first, want) } else { self.inside() };
-                let e = self.suit(e, want);
+                let mut e = if open { self.receiver(first, want) } else { self.inside() };
+                e = self.suit(e, want);
+                if !open {
+                    e = self.lend_again(e, want, true);
+                }
+                given[0] = e.from;
+                self.gives_up = self.is_guess(e.from);
                 this = self.this_value(e);
                 place = self.this_place;
                 self.top = FIRST - 1;
@@ -421,9 +464,14 @@ impl Compiler {
                     self.wants(want);
                 }
                 let e = self.inside();
+                let mut said = want != NEVER;
                 if want == NEVER {
                     // the argument says what a type parameter stands for
+                    if self.shape[self.real(e.ty) as usize] == Shape::RefMut {
+                        said = self.said_by(i, n, own, this_ty, result);
+                    }
                     want = self.param_type(i, n, own, this_ty, e.ty);
+                    said |= self.by_ref;
                     if want == NEVER {
                         // or, for a number without a type, what the call should give
                         self.result_type(i, own, this_ty, result);
@@ -437,7 +485,14 @@ impl Compiler {
                         }
                     }
                 }
-                let e = self.suit(e, want);
+                let mut e = self.suit(e, want);
+                if said {
+                    e = self.lend_again(e, want, true);
+                }
+                if n < 12 {
+                    given[n as usize] = e.from;
+                }
+                self.gives_up |= self.is_guess(e.from);
                 let r = self.argument(e);
                 if many {
                     self.put(r, offset(slots, k));
@@ -451,6 +506,7 @@ impl Compiler {
             }
         }
         self.expect(Tok::RParen);
+        self.gives_up = moves;
         if made {
             if self.param_type(i, n, own, this_ty, NONE) != NONE {
                 self.fail(Why::Arguments);
@@ -530,6 +586,10 @@ impl Compiler {
             }
         }
         self.top = base;
+        let from = self.called(i, &given, ty);
+        if ty == NEVER {
+            self.note(STOP, 0, 0, 0);
+        }
         let mut e = plain(Val::Unit, ty);
         if k != all {
             e = self.temporary(wide, ty);
@@ -545,6 +605,7 @@ impl Compiler {
                 self.fetch(r, Val::Local(frame + r - FIRST));
             }
         }
+        e.from = from;
         // what it gives may be in the frame, or point to something there
         if !self.has_ref[ty as usize] {
             match wide {
@@ -577,6 +638,9 @@ impl Compiler {
         self.back_this = self.this;
         self.back_base = self.tp_base;
         self.back_end = self.tp_end;
+        self.back_lives = (self.life_base, self.life_end, self.impl_lives);
+        self.life_base = self.life_end;
+        self.impl_lives = self.life_end;
         self.this = this;
         self.tp_base = base;
         self.tp_end = self.tps;
@@ -589,6 +653,9 @@ impl Compiler {
         self.this = self.back_this;
         self.tp_base = self.back_base;
         self.tp_end = self.back_end;
+        self.life_base = self.back_lives.0;
+        self.life_end = self.back_lives.1;
+        self.impl_lives = self.back_lives.2;
         self.binding = false;
         self.come_back(&mark, self.back_file);
     }
@@ -653,6 +720,9 @@ impl Compiler {
         let mut k = 0;
         while self.tok != Tok::RParen && k <= n {
             let by_ref = self.take(Tok::And);
+            if by_ref && (self.tok == Tok::Life || self.tok == Tok::Static) {
+                self.advance();
+            }
             let change = self.take(Tok::Mut);
             if self.take_name(N_SELF) {
                 ty = this;
@@ -665,6 +735,7 @@ impl Compiler {
                 if k == n {
                     self.hint = hint;
                 }
+                self.by_ref = self.tok == Tok::And;
                 ty = self.read_type();
             }
             self.take(Tok::Comma);
@@ -672,6 +743,23 @@ impl Compiler {
         }
         self.exit();
         if k <= n { NONE } else { ty }
+    }
+
+    // Would the type of parameter `n` be known from what the call should give?
+    fn said_by(&mut self, f: usize, n: u32, base: u32, this: u32, want: u32) -> bool {
+        if want == NONE {
+            return false;
+        }
+        let mut old = [0u32; TPS];
+        for k in base..self.tps {
+            old[k as usize] = self.tp_ty[k as usize];
+        }
+        self.result_type(f, base, this, want);
+        let ty = self.param_type(f, n, base, this, NONE);
+        for k in base..self.tps {
+            self.tp_ty[k as usize] = old[k as usize];
+        }
+        ty != NEVER
     }
 
     // Read what a fn with type parameters gives. A type parameter that stands for nothing yet
@@ -727,7 +815,14 @@ impl Compiler {
             g += 1;
         }
         if g == self.fns {
-            self.enter(f, self.fn_result[f], base, this);
+            if self.fn_first[f] != 0 {
+                self.enter(f, self.fn_first[f], base, this);
+                self.life_params();
+                self.impl_lives = self.life_end;
+                self.go_to(self.fn_name[f] >> 12, self.fn_result[f]);
+            } else {
+                self.enter(f, self.fn_result[f], base, this);
+            }
             self.binding = false;
             self.making = true;
             self.note_fn(this);
@@ -747,10 +842,10 @@ impl Compiler {
     // A value that is passed by its address. It has to stay the same while the fn runs, as the fn
     // uses it where it is.
     pub fn owned(&mut self, e: Expr) -> Val {
+        self.used_up(e);
         if e.owner == Owner::Fresh {
             return e.val;
         }
-        self.used_up(e);
         if e.owner == Owner::Steady {
             return e.val;
         }
@@ -775,6 +870,7 @@ impl Compiler {
                 self.drop_value(e);
                 return self.new_reg();
             }
+            self.used_up(e);
             return self.to_reg(e);
         }
         let place = self.owned(e);
@@ -791,6 +887,7 @@ impl Compiler {
             self.give(e);
         }
         self.returns = self.jump_on(self.returns);
+        self.leaves();
         self.top = top;
         plain(Val::Unit, NEVER)
     }
@@ -803,6 +900,9 @@ impl Compiler {
             self.drop_value(e);
             return;
         }
+        let e = self.lend_again(e, self.result, false);
+        self.used_up(e);
+        self.gave(e);
         if self.one[ty as usize] {
             let r = self.any_reg(e);
             self.send(FIRST, r);
@@ -816,7 +916,6 @@ impl Compiler {
             to = self.new_reg();
             self.fetch(to, place);
         }
-        self.used_up(e);
         self.copy_words(Val::At(to, 0), e.val, self.size[ty as usize]);
     }
 
@@ -929,6 +1028,7 @@ impl Compiler {
             N_HALT => {
                 self.emit(JX);
                 self.emit(ORIGIN + self.halt_at());
+                self.note(STOP, 0, 0, 0);
                 self.end_call(Val::Unit, NEVER)
             }
             N_CALL => {

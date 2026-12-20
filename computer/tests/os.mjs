@@ -122,7 +122,7 @@ const suites = {
   reasons() {
     const read = f => fs.readFileSync(new URL(f, import.meta.url), 'utf8');
     const why = read(wide ? '../rust32/compiler/main.rs' : '../rust/compiler/main.rs').match(/enum Why \{([^}]*)\}/)[1].split(',').map(t => t.trim()).filter(Boolean);
-    const arms = [...read('../os/main.rs').match(/fn reason[^]*?\n\}/)[0].matchAll(/^ +(\d+) => /gm)].map(m => +m[1]);
+    const arms = [...(wide ? c32.source('main.rs') : read('../os/main.rs')).match(/fn reason[^]*?\n\}/)[0].matchAll(/^ +(\d+) => /gm)].map(m => +m[1]);
     assert.deepEqual(arms, Array.from({ length: why.length - 1 }, (_, i) => i + 1), `enum Why has ${why.length - 1} reasons`);
     return `${arms.length} messages for ${why.length - 1} reasons`;
   },

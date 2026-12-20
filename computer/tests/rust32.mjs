@@ -4,7 +4,7 @@
 // down here too, and what this compiler can't do it has to say.
 //
 //   node computer/tests/rust32.mjs                            everything, with 80 random programs
-//   node computer/tests/rust32.mjs programs wrong strict random patterns large        some of it
+//   node computer/tests/rust32.mjs programs wrong strict borrows random patterns large        some of it
 //   FUZZ=1000 SEED=5000 node computer/tests/rust32.mjs random
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -15,6 +15,7 @@ import { cpu } from './processor.mjs';
 import { compile, home, rustcArgs, wasm32, tmp, words, withPrelude, sources, result, build } from '../rust32/build.mjs';
 import { program } from './rust32-random.mjs';
 import { patterns } from './rust32-patterns.mjs';
+import { helpers, start, programs as borrowing, later, borrows as borrower } from './rust32-borrows.mjs';
 import { single, modules, right, borrows } from './rust-strict.mjs';
 import { wrong, notYet } from './rust-wrong.mjs';
 
@@ -101,11 +102,39 @@ if (part('wrong')) {
 }
 if (part('strict')) {
   const all = [...single.map(main => ({ main })), ...modules, ...right, ...borrows.map(main => ({ main }))].map(f => Object.fromEntries(Object.entries(f).filter(([, t]) => typeof t === 'string').map(([k, t]) => [k, (k === 'main' ? head : '') + wide(t)])));
-  // finding these takes a borrow checker
-  const known = new Set(borrows.map(b => head + wide(b)));
-  const before = odd.length, got = await each(all, f => judge(f, false));
-  for (let i = odd.length - 1; i >= before; i--) if ([...known].some(k => odd[i].startsWith(JSON.stringify(k.replace(head, ''))))) odd.splice(i, 1);
+  const got = await each(all, f => judge(f, false));
   console.log('strict:', count(got));
+}
+
+if (part('borrows')) {
+  const got = await each(borrowing, t => judge({ main: head + start + t }, false));
+  const not = await each(later, async t => { const file = write({ main: head + start + t }), [r, c] = await Promise.all([native(file), here(file)]); tidy(file); if (r.status || !c.error) odd.push(`${t}: ${r.status ? 'rustc turns it down' : 'this can be done now'}`); });
+  // Many random functions in one file for rustc, which says what is wrong in each, and one by one here
+  const first = +(process.env.SEED ?? 1), n = +(process.env.FUZZ ?? 80) * 10, per = 100, seen = {}; let strict = 0;
+  const note = k => { seen[k] = (seen[k] ?? 0) + 1; };
+  await each(Array.from({ length: Math.ceil(n / per) }, (_, i) => first + i * per), async at => {
+    const texts = new Map(Array.from({ length: per }, (_, i) => { const b = borrower(at + i); return [at + i, `fn f${at + i}${b.before}${b.body}`]; }));
+    let bad, types = 1;
+    while (types) {
+      types = 0; bad = new Map(); let text = head + helpers, line = text.split('\n').length; const where = [];
+      for (const [k, t] of texts) { where.push([line, k]); text += t; line += t.split('\n').length - 1; }
+      const file = write({ main: text + 'fn main() {}\n' }), r = await run('rustc', ['--edition', '2021', '-A', 'warnings', '--error-format=json', '--emit=metadata', '-o', file + '.m', file]); tidy(file);
+      for (const l of r.stderr.split('\n')) if (l.startsWith('{')) {
+        const m = JSON.parse(l), at = m.spans.find(s => s.is_primary)?.line_start; if (m.level !== 'error' || !at) continue;
+        const k = where.findLast(w => w[0] <= at)[1]; bad.set(k, m.rendered);
+        // it wants to know a type: without that one it looks at the borrows
+        if (m.code && !/^E0(38|49|50|51|59|62|71)/.test(m.code.code)) { if (texts.delete(k)) { types++; note('rustc wants a type'); } }
+      }
+    }
+    for (const [k, t] of texts) {
+      const file = write({ main: head + helpers + t + 'fn main() {}\n' }), c = await here(file); tidy(file);
+      const wrong = what => odd.push(`borrows ${k}: ${what}\n${t}`);
+      if (c.error?.startsWith('the compiler broke')) wrong(c.error);
+      else if (bad.has(k)) { if (c.error) note('turned down by both'); else wrong('rustc turns it down and this does not: ' + bad.get(k)); }
+      else if (!c.error) note('right'); else if (cant.test(c.error)) note(c.error); else { note(`too strict (${k})`); if (++strict > 1 + n / 1000) wrong(`${c.error}, and rustc takes it`); }
+    }
+  });
+  console.log(`borrows: ${count(got)}, ${not.length} for later; ${n} random:`, seen);
 }
 
 if (part('random')) {
@@ -114,7 +143,7 @@ if (part('random')) {
   await each(Array.from({ length: n }, (_, i) => first + i), async seed => {
     const text = program(seed), wasm = /\b[ui]size\b/.test(text.slice(text.indexOf('struct P'), text.indexOf('struct Q'))), file = write({ main: text }), keep = what => { odd.push(`random ${seed}: ${what}`); if (process.env.KEEP) fs.copyFileSync(file, path.join(process.env.KEEP, seed + '.rs')); };
     const [built, c] = await Promise.all([native(file, false, wasm), here(file)]);
-    if (built.status) { if (/error\[E0(499|50\d|38\d|59\d)\]/.test(built.stderr)) note('borrowed'); else if (/error\[E0(689|28\d)\]/.test(built.stderr)) { if (c.error) note('type left out'); else keep('rustc wants a type'); } else if (/literal out of range/.test(built.stderr) && c.error === 'Number') note('too big'); else keep('rustc: ' + built.stderr.slice(0, 500)); }
+    if (built.status) { if (/error\[E0(499|50\d|38\d|59\d|7\d\d)\]/.test(built.stderr)) { if (c.error) note('borrowed'); else keep('a borrow that is wrong: ' + built.stderr.slice(0, 500)); } else if (/error\[E0(689|28\d)\]/.test(built.stderr)) { if (c.error) note('type left out'); else keep('rustc wants a type'); } else if (/literal out of range/.test(built.stderr) && c.error === 'Number') note('too big'); else keep('rustc: ' + built.stderr.slice(0, 500)); }
     else if (c.error) { if (cant.test(c.error)) { note(c.error); if (process.env.FIND === c.error) keep(`${c.error} on line ${c.line}`); } else if (/^(Zero|Number|Index)$/.test(c.error) && (!wasm && (await run(file + '.exe', [], { MACHINE_OUT: file + '.mem' })).status === 101 || (await native(file, true)).status)) note('known to panic'); else keep(`${c.error} on line ${c.line}`); }
     else { const r = await same(file, c, 2e6, wasm); if (r.odd) keep(r.odd); else if (r.long) note('too long'); else { note('same'); panics += r.panics; steps += r.steps; } }
     tidy(file);
