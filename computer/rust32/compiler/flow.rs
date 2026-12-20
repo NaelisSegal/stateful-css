@@ -268,7 +268,7 @@ impl Compiler {
             self.home_guess[self.homes as usize - 1] = guess;
             return false;
         }
-        if !can_set {
+        if !can_set && !self.is_caught(name) {
             // a number, or a variable that doesn't change either: it is one more name for it
             let same = if let Val::Const(_) = e.val { true } else { e.owner == Owner::Steady && e.in_var() };
             if same {
@@ -438,7 +438,7 @@ impl Compiler {
         plain(Val::Unit, if e.ty == NEVER { NEVER } else { UNIT })
     }
 
-    fn assign_or_expr(&mut self) -> Expr {
+    pub fn assign_or_expr(&mut self) -> Expr {
         let start = self.mark();
         let writes = self.writes + self.var_writes;
         let mut place = self.expr();
@@ -793,10 +793,10 @@ impl Compiler {
             self.advance();
         }
         let mut i = self.loops as usize;
-        while i != 0 && if labelled { self.loop_label[i] != label } else { self.loop_kind[i] == BLOCK } {
+        while i != self.loop_base as usize && if labelled { self.loop_label[i] != label } else { self.loop_kind[i] == BLOCK } {
             i -= 1;
         }
-        if i == 0 {
+        if i == self.loop_base as usize {
             self.fail(Why::Break);
         }
         i

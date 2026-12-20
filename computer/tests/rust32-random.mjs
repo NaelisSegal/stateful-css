@@ -33,7 +33,15 @@ impl<A, B> Two<A, B> { fn swap(self) -> Two<B, A> { Two { a: self.b, b: self.a }
 fn pick<T>(a: T, b: T, first: bool) -> T { if first { a } else { b } }
 `;
 export const numbers = ['u32', 'i32', 'u16', 'i16', 'u8', 'i8', 'usize', 'isize'];
-export function program(seed, type = numbers[seed % 8]) {
+// Only with closures
+const uses = `fn twice<F: FnMut(u16) -> u16>(mut f: F, a: u16) -> u16 { let b = f(a); f(b) }
+fn once<A, B, F: FnOnce(A) -> B>(a: A, f: F) -> B { f(a) }
+fn look(f: impl Fn(&P, bool) -> u16, p: P) -> u16 { f(&p, true) ^ f(&P { x: p.y, y: p.x }, false) }
+fn deeper<F>(n: u16, f: &mut F) where F: FnMut(u16) { if n & 7 != 0 { f(n); deeper((n & 7) - 1, f); } }
+struct Held<F> { n: u16, f: F }
+impl<F: Fn(u16) -> u16> Held<F> { fn go(&self, a: u16) -> u16 { (self.f)(a ^ self.n) } }
+`;
+export function program(seed, type = numbers[seed % 8], closures = false) {
   const bits = { 8: 8, 16: 16 }[type.slice(1)] ?? 32, signed = type[0] === 'i', most = 2 ** (bits - signed) - 1, least = signed ? -most - 1 : 0;
   let s = seed * 2654435761 >>> 0 || 1;
   const rnd = n => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s % n; };
@@ -49,9 +57,36 @@ export function program(seed, type = numbers[seed % 8]) {
   let scope, calls, banned, inner, names = 0, result, budget;
   const vars = (ty, set = false) => scope.filter(v => v.ty === ty && (!set || v.mut) && !banned.includes(v.name));
   const label = () => `'l${names++}`;
+  // A closure with these parameters. `set` is whether it can change what it captures.
+  let deep = 0;
+  const closure = (params, ty, d, set = true, typed = maybe(5)) => {
+    const old = { scope, banned, result, calls, budget }, names = params.map(() => hidden());
+    scope = [...scope.map(v => set ? v : { ...v, mut: false }), ...params.map((p, i) => ({ name: names[i], ty: p.replace('&', ''), mut: false, ref: p[0] === '&' }))];
+    result = ty; calls = 1; budget = 3; deep++;
+    const last = () => ty ? value(ty, d) : '', lines = maybe(6) || !ty ? Array.from({ length: 1 + rnd(2) }, () => statement(1, false)) : [];
+    const body = lines.length ? `{ ${lines.join(' ')} ${last()} }` : last(), move = maybe(3) ? 'move ' : '';
+    const t = `${move}|${names.map((n, i) => typed ? `${n}: ${tys[params[i]]}` : n).join(', ')}| ${body}`; deep--;
+    ({ scope, banned, result, calls, budget } = old); return t;
+  };
+  const withClosure = d => pick([
+    () => `twice(${closure(['u16'], 'u16', d)}, ${u16(d)})`,
+    () => { const a = pick(['u16', 'P', 'bool', 'Q', 'T', 'E']); return `once(${value(a, d)}, ${closure([a], 'u16', d, true, true)})`; },
+    () => `once((${bool(d)}, ${u16(d)}), |(y, z)| if y { z } else { ${u16(d)} })`,
+    () => `look(${closure(['&P', 'bool'], 'u16', d, false)}, ${p(d)})`,
+    () => `Held { n: ${u16(d)}, f: ${closure(['u16'], 'u16', d, false)} }.go(${u16(d)})`,
+    () => `({ let y = ${closure([], 'u16', d, false)}; y() })`,
+    () => { const a = [u16(d), p(d)]; return `({ let z = (${a}); let mut y = ${closure(['u16', 'P'], 'u16', d, true, true)}; y(z.0, z.1) ^ y(7, z.1) })`; },
+  ])();
+  const closing = d => {
+    const ty = pick(['u16', 'P', 'K', 'E', 'Q', 'u8', 'T', 'bool']), a = pick(['u16', 'P', 'u8', 'K']), [x, y, z] = [hidden(), hidden(), hidden()];
+    if (maybe(4)) return `deeper(${u16(1)}, &mut ${closure(['u16'], '', 1)});`;
+    const t = `let ${x} = (${value(a, 1)}, ${value(a, 1)}); let mut ${y} = ${closure([a], ty, 2, true, true)}; let mut ${z} = ${y}(${x}.0);${maybe(5) ? ` ${z} = ${y}(${x}.1);` : ''}`;
+    scope.push({ name: z, ty, mut: true }); return t;
+  };
   const u16 = d => {
     const v = vars('u16'), leaf = () => v.length ? read(pick(v)) : `(load(${0xd000 + rnd(64)}) as u16)`;
     if (d <= 0) return leaf();
+    if (closures && deep < 2 && maybe(1, 12)) return withClosure(d - 1);
     const e = u16(d - 1);                         // never a constant
     switch (rnd(24)) {
       case 20: return `pick(${maybe(5) ? e : lit()}, ${e}, ${bool(d - 1)})`;
@@ -189,6 +224,7 @@ export function program(seed, type = numbers[seed % 8]) {
     return u.length ? write(pick(u)) : undefined;
   };
   const statement = (d, loop) => {
+    if (closures && deep < 2 && maybe(1, 8)) return closing(d);
     const name = `v${names++}`, e = 1 + rnd(3);
     switch (rnd(29)) {
       case 24: case 25: { const n = rnd(3) ? 1 + rnd(3) : 0, add = () => maybe(5) ? u16(1) : `${rnd(100)}`; let l = `let mut ${name} = Vec::new(); `; for (let i = 0; i <= n; i++) l += `${name}.push(${add()}); `; if (maybe(3)) l += `for z in 0..3 { ${name}.push(z); } `; scope.push({ name, ty: 'vec', mut: true }); return l; }
@@ -235,5 +271,5 @@ export function program(seed, type = numbers[seed % 8]) {
   scope = []; banned = []; calls = 12; budget = 30; result = '';
   scope.push({ name: 'a', ty: 'arr', mut: true }, { name: 'g', ty: 'grid', mut: true }, { name: 'x', ty: 'u16', mut: true }, { name: 'pp', ty: 'P', mut: true }, { name: 'qq', ty: 'Q', mut: true }, { name: 'ee', ty: 'E', mut: true });
   const main = Array.from({ length: 12 }, () => statement(2, false)).join('\n');
-  return `#[path = "${import.meta.dirname.replace(/tests$/, 'rust32')}/machine.rs"]\nmod machine;\nuse machine::*;\n${types}${out.join('\n')}\nfn main() {\nlet mut a = [${Array.from({ length: 8 }, typed)}];\nlet mut g = [[${typed()}; 8]; 4];\nlet mut x = ${typed()};\nlet mut pp = P { x: 3, y: ${lit()} };\nlet mut qq = Q { n: 1, p: pp, k: K::B, b: true, a: [1, 2, ${lit()}, 4] };\nlet mut ee = E::Two(pp, false);\n${main}\nfor i in 0..8 { store(0xD080 + i, a[i as usize] as u32); for j in 0..4 { store(0xD088 + j * 8 + i, g[j as usize][i as usize] as u32); } }\nstore(0xD0F0, x as u32);\nstore(0xD0F1, pp.width(3) as u32);\nstore(0xD0F2, qq.width(5) as u32);\nif let E::Big(b) = ee { store(0xD0F3, b.width(7) as u32); }\nhalt();\n}\n`.replaceAll('u16', type);
+  return `#[path = "${import.meta.dirname.replace(/tests$/, 'rust32')}/machine.rs"]\nmod machine;\nuse machine::*;\n${types}${closures ? uses : ''}${out.join('\n')}\nfn main() {\nlet mut a = [${Array.from({ length: 8 }, typed)}];\nlet mut g = [[${typed()}; 8]; 4];\nlet mut x = ${typed()};\nlet mut pp = P { x: 3, y: ${lit()} };\nlet mut qq = Q { n: 1, p: pp, k: K::B, b: true, a: [1, 2, ${lit()}, 4] };\nlet mut ee = E::Two(pp, false);\n${main}\nfor i in 0..8 { store(0xD080 + i, a[i as usize] as u32); for j in 0..4 { store(0xD088 + j * 8 + i, g[j as usize][i as usize] as u32); } }\nstore(0xD0F0, x as u32);\nstore(0xD0F1, pp.width(3) as u32);\nstore(0xD0F2, qq.width(5) as u32);\nif let E::Big(b) = ee { store(0xD0F3, b.width(7) as u32); }\nhalt();\n}\n`.replaceAll('u16', type);
 }

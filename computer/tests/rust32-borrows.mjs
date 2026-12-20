@@ -300,9 +300,12 @@ impl<T> G<T> {
 }
 fn within(a: &N) -> &u32 { &a.0 }
 fn inner(a: &mut N) -> &mut u32 { &mut a.0 }
+fn run_Fn<F: Fn()>(f: F) { f(); f(); }
+fn run_FnMut<F: FnMut()>(mut f: F) { f(); f(); }
+fn run_FnOnce<F: FnOnce()>(f: F) { f(); }
 `;
 const texts = { u: 'u32', N: 'N', P: 'P', r: '&u32', m: '&mut u32', S: 'S', M: 'M', O: 'Option<N>', Q: 'Option<&u32>', R: '&P', X: '&mut P', V: 'Vec<u32>', W: 'Vec<&u32>', n: '&N', T: '(N, u32)', U: '(&u32, &u32)', A: '[u32; 3]', B: 'Box<N>', L: '&[u32]', K: '&mut [u32]', D: 'Vec<N>', F: '&mut Option<N>', G: 'G<&u32>', H: 'G<N>', J: 'Box<&u32>', E: '[N; 2]', Z: '&str', Y: 'String' };
-export function borrows(seed) {
+export function borrows(seed, closures) {
   let s = Math.imul(seed, 2654435761) >>> 0;
   const rnd = n => { s = Math.imul(s ^ s >>> 15, 2246822519) + 0x9E3779B9 >>> 0; const t = Math.imul(s ^ s >>> 13, 3266489917) >>> 0; return ((t ^ t >>> 16) >>> 0) % n; };
   const pick = list => list[rnd(list.length)], often = n => rnd(100) < n;
@@ -364,6 +367,18 @@ export function borrows(seed) {
   const add = (t, name) => { vars.push({ t, name }); return name; };
   const fresh = () => often(8) && vars.length ? pick(vars).name : 'v' + count++;
   function some(n, depth) { const before = vars; vars = [...vars]; let t = ''; for (let i = 0; i < n; i++) t += statement(depth) + ' '; vars = before; return t; }
+  // a closure, which is called and passed on
+  function closure(depth) {
+    const old = { vars, loops, result }, name = 'v' + count++, takes = pick(['', '', 'u', 'r', 'm']), x = 'v' + count++, gives = pick(['', '', 'u', 'N', 'r']);
+    loops = []; result = null; if (takes) vars = [...vars, { t: takes, name: x }];
+    const inside = gives && often(50) ? value(gives, 2) : `{ ${some(1 + rnd(2), depth - 1).replaceAll('return;', 'return RETURN;')}${gives ? value(gives, 1) : ''} }`.replaceAll('return RETURN;', gives ? 'eat(1);' : 'return;');
+    ({ vars, loops, result } = old); const call = () => `${name}(${takes ? value(takes, 1) : ''})`, sort = pick(['Fn', 'FnMut', 'FnMut', 'FnOnce']);
+    const written = `${often(25) ? 'move ' : ''}|${takes ? `${x}: ${texts[takes]}` : ''}| ${inside}`;
+    if (!takes && !gives && often(40)) return `run_${sort}(${written});`;
+    let t = `let ${often(80) ? 'mut ' : ''}${name} = ${written}; `;
+    for (let i = rnd(3); i >= 0; i--) { if (often(30)) t += statement(depth - 1) + ' '; t += often(80) ? `eat(${call()}); ` : !takes && !gives ? `run_${sort}(${pick(['', '', '&mut '])}${name}); ` : `eat(${name}); `; }
+    return t;
+  }
   function statement(depth) {
     const k = rnd(100);
     if (k < 34 || vars.length < 2) {
@@ -381,6 +396,7 @@ export function borrows(seed) {
     if (depth <= 0) return `eat(&${pick(vars).name});`;
     if (k < 79) return `if c() { ${some(1 + rnd(3), depth - 1)}} ${often(50) ? `else { ${some(1 + rnd(2), depth - 1)}}` : ''}`;
     if (k < 85) { loops.push(1); const t = pick([() => have('V').length ? `for x in &${pick(['', 'mut '])}${pick(have('V')).name} { eat(x); ${some(1, depth - 1)}}` : 'while c() { }', () => have('O').length ? `while let Some(q) = ${pick(have('O')).name}.take() { ${pick(['eat(q);', 'eat(&q);'])} ${some(1, depth - 1)}}` : 'while c() { }', () => have('E').length ? `for q in ${pick(['', '&', '&mut '])}${pick(have('E')).name} { eat(q); ${some(1, depth - 1)}}` : 'while c() { }', () => `while c() { ${some(1 + rnd(3), depth - 1)}}`, () => `loop { ${some(1 + rnd(2), depth - 1)}if c() { break; } ${some(rnd(2), depth - 1)}}`, () => `for i in 0..3u32 { ${some(1 + rnd(3), depth - 1)}}`])(); loops.pop(); return t; }
+    if (k < 89 && closures && often(70)) return closure(depth);
     if (k < 89) return `{ ${some(1 + rnd(3), depth - 1)}}`;
     if (k < 96) {
       const before = vars, o = pick(['O', 'Q']), name = 'v' + count++, from = have(o).length ? pick(have(o)).name : value(o, 1), how = pick(o === 'O' ? ['', '&', '&mut '] : ['']);

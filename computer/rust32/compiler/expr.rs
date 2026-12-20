@@ -185,6 +185,7 @@ impl Compiler {
     }
 
     fn number_type(&self, ty: u32) {
+        self.known_by_now(ty);
         if !self.is_number(ty) && ty != NEVER {
             self.fail(Why::Mismatch);
         }
@@ -236,6 +237,13 @@ impl Compiler {
         self.check_value(left, ty);
         self.check_value(right, ty);
         let shape = self.shape[ty as usize];
+        if shape == Shape::Open && self.count[ty as usize] & ANY_TYPE != 0 {
+            // what they are comes later, and then this is written again
+            self.used_up(left);
+            self.used_up(right);
+            self.top = base;
+            return plain(Val::Reg(self.new_reg()), BOOL);
+        }
         if shape == Shape::Tuple && (!self.can_compare[ty as usize] || op != Tok::Same && op != Tok::NotSame) || self.is_ref(ty) {
             self.fail(Why::NotYet);
         }
@@ -612,6 +620,12 @@ impl Compiler {
             self.advance();
             let from = self.real(e.ty);
             let to = self.read_type();
+            if self.shape[from as usize] == Shape::Open && self.count[from as usize] & ANY_TYPE != 0 {
+                // what that is comes later, and then this is written again
+                self.used_up(e);
+                e = plain(Val::Reg(self.new_reg()), to);
+                continue;
+            }
             let number = from == NUM || from == NEG;
             let small = self.one[from as usize] && !self.is_ref(from) && from != STR && !self.is_made(from);
             if !small || !self.is_number(to) && !(to == CHAR && (from == U8 || number)) && to != from {
@@ -887,6 +901,7 @@ impl Compiler {
     }
 
     fn not(&mut self, e: Expr, hint: u32) -> Expr {
+        self.known_by_now(e.ty);
         let mut ty = self.real(e.ty);
         if self.is_number(ty) {
             // what it is depends on how many bits there are
@@ -970,7 +985,7 @@ impl Compiler {
         let homes = self.homes;
         let mut e = self.primary();
         loop {
-            if self.tok == Tok::LBracket || self.tok == Tok::Dot || self.tok == Tok::Question {
+            if self.tok == Tok::LBracket || self.tok == Tok::Dot || self.tok == Tok::Question || self.tok == Tok::LParen {
                 self.shorten(homes);
             }
             if self.tok == Tok::LBracket {
@@ -979,6 +994,8 @@ impl Compiler {
             } else if self.tok == Tok::Question {
                 self.advance();
                 e = self.try_value(e);
+            } else if self.tok == Tok::LParen {
+                e = self.call_value(e, base);
             } else if self.tok == Tok::Dot {
                 self.advance();
                 let mut name = self.num;
@@ -1029,8 +1046,17 @@ impl Compiler {
     // `e?`: what is in a Some or an Ok. For a None or an Err the fn ends here and gives that.
     fn try_value(&mut self, e: Expr) -> Expr {
         let ty = self.real(e.ty);
-        let out = self.real(self.result);
         let of = self.inner[ty as usize];
+        if self.result == NONE {
+            // a closure that doesn't say what it gives
+            if !self.is_made(ty) || of != self.global_val[N_OPTION as usize] {
+                self.fail(Why::NoType);
+            }
+            let some = self.unknown(0);
+            self.give_type(some);
+            self.result = self.made_from(of, 1);
+        }
+        let out = self.real(self.result);
         let is_result = of == self.global_val[N_RESULT as usize];
         if !self.is_made(ty) || !self.is_made(out) || self.inner[out as usize] != of || !is_result && of != self.global_val[N_OPTION as usize] {
             self.fail(Why::Mismatch);
@@ -1297,6 +1323,7 @@ impl Compiler {
         let at = self.at;
         match tok {
             Tok::LBrace => return self.block(),
+            Tok::Or | Tok::OrOr => return self.closure(false, at),
             Tok::If | Tok::Match | Tok::While | Tok::Loop | Tok::For | Tok::Life => return self.flow(),
             _ => self.advance(),
         }
@@ -1460,6 +1487,18 @@ impl Compiler {
         LOCALS as u32
     }
 
+    // Where a variable is.
+    pub fn local_place(&mut self, i: usize) -> Expr {
+        let mut e = plain(self.local_val[i], self.real(self.local_ty[i]));
+        e.can_set = self.local_mut[i];
+        if self.local_far[i] {
+            let r = self.new_reg();
+            self.fetch(r, e.val);
+            e.val = Val::At(r, 0);
+        }
+        e
+    }
+
     // The expression that comes next is wanted as this type. That says what a type parameter
     // stands for, where nothing else does.
     pub fn wants(&mut self, ty: u32) {
@@ -1474,10 +1513,8 @@ impl Compiler {
         self.longer = at == self.extend_at;
         let i = self.find_local(name) as usize;
         if i < LOCALS {
-            let ty = self.real(self.local_ty[i]);
-            let mut e = plain(self.local_val[i], ty);
+            let mut e = self.local_place(i);
             e.from = self.mention(i, at);
-            e.can_set = self.local_mut[i];
             if !e.can_set {
                 e.owner = Owner::Steady;
                 // `let a;` can get its value further on
@@ -1487,6 +1524,9 @@ impl Compiler {
         }
         if self.tok == Tok::Not {
             return self.macro_call(name);
+        }
+        if name == N_MOVE {
+            return self.closure(true, at);
         }
         if at != self.want_at {
             self.want = NONE;
@@ -1525,7 +1565,7 @@ impl Compiler {
                 }
                 plain(Val::Const(val), ty)
             }
-            IS_FN => self.call(val, plain(Val::Unit, UNIT), self.top),
+            IS_FN => if self.tok == Tok::LParen || self.tok == Tok::PathSep { self.call(val, plain(Val::Unit, UNIT), self.top) } else { self.fn_value(val) },
             IS_TYPE => self.in_type(val, 0),
             IS_VARIANT => self.in_type(val, name),
             _ => {

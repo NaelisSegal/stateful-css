@@ -12,17 +12,17 @@
 use super::*;
 
 // Notes.
-const NOTHING_YET: u32 = 0; // only there for the lives that go with a value
+pub const NOTHING_YET: u32 = 0; // only there for the lives that go with a value
 pub const READ: u32 = 1;
-const COPIED: u32 = 2; // a read that has lives of its own
-const SEEN: u32 = 3; // a reference was made from another one that was read
-const MOVE: u32 = 4;
+pub const COPIED: u32 = 2; // a read that has lives of its own
+pub const SEEN: u32 = 3; // a reference was made from another one that was read
+pub const MOVE: u32 = 4;
 pub const WRITE: u32 = 5;
-const LEND: u32 = 6;
-const LEND_MUT: u32 = 7;
-const RESERVE: u32 = 8; // a &mut that only counts as one from its ACTIVATE on, as in v.push(v.len())
-const ACTIVATE: u32 = 9;
-const GIVES: u32 = 10; // a new value with these lives
+pub const LEND: u32 = 6;
+pub const LEND_MUT: u32 = 7;
+pub const RESERVE: u32 = 8; // a &mut that only counts as one from its ACTIVATE on, as in v.push(v.len())
+pub const ACTIVATE: u32 = 9;
+pub const GIVES: u32 = 10; // a new value with these lives
 pub const USES: u32 = 11; // a value with these lives is used
 pub const BEGINS: u32 = 12; // a variable without a value
 pub const ENDS: u32 = 13; // the variables from this one on are gone, if they are this deep
@@ -54,14 +54,14 @@ pub const LATE: u32 = 4; // `let a;`
 
 // The lives that a type in a signature names are bits: one for each lifetime and each type
 // parameter. Those of the reference itself are HALF higher than those further in.
-const HALF: u32 = 16;
+pub const HALF: u32 = 16;
 const STATIC_BIT: u32 = 1;
-const ELIDED: u32 = 2; // it isn't named
+pub const ELIDED: u32 = 2; // it isn't named
 const FIRST_LIFE: u32 = 2; // lifetimes from this bit on, up to six, and type parameters after them
 const FIRST_TP: u32 = 8;
 const LAST_TP: u32 = 13; // the rest of those share this one
 const MANY: u32 = 0x4000; // more than one isn't named further in
-const DONE: u32 = 0x8000; // in fn_life: ELIDED is settled
+pub const DONE: u32 = 0x8000; // in fn_life: ELIDED is settled
 const TP_NAME: u32 = 0x1000; // in life_name: it is a type parameter
 
 impl Compiler {
@@ -131,7 +131,7 @@ impl Compiler {
         n
     }
 
-    fn kind_of(&self, n: u32) -> u32 {
+    pub fn kind_of(&self, n: u32) -> u32 {
         self.note_is[n as usize] >> 24
     }
 
@@ -140,7 +140,7 @@ impl Compiler {
         self.note_path[n as usize] != 0 && self.kind_of(n) <= READ
     }
 
-    fn set_kind(&mut self, n: u32, kind: u32) {
+    pub fn set_kind(&mut self, n: u32, kind: u32) {
         let i = n as usize;
         self.note_is[i] = self.note_is[i] & 0xFFFFFF | kind << 24;
     }
@@ -156,7 +156,7 @@ impl Compiler {
     }
 
     // What has the first life can get to something that has the second.
-    fn flow_on(&mut self, from: u32, to: u32) {
+    pub fn flow_on(&mut self, from: u32, to: u32) {
         if from < 2 || to == 0 || from == to {
             return;
         }
@@ -169,7 +169,7 @@ impl Compiler {
         self.flows += 1;
     }
 
-    fn new_path(&mut self, up: u32, kind: u32, at: u32, size: u32) -> u32 {
+    pub fn new_path(&mut self, up: u32, kind: u32, at: u32, size: u32) -> u32 {
         let p = self.paths;
         let i = p as usize;
         if i >= PATHS {
@@ -179,6 +179,7 @@ impl Compiler {
         self.path_at[i] = at;
         self.path_size[i] = size;
         self.path_home[i] = self.path_home[up as usize];
+        self.path_ty[i] = UNIT;
         self.paths += 1;
         p
     }
@@ -209,7 +210,9 @@ impl Compiler {
         let of = OF_HOME | self.homes << 8;
         let outer = if self.outer_life(ty) { self.new_region(of) } else { 0 };
         let inner = if self.inner_life(ty) { self.new_region(of) } else { 0 };
-        self.add_home(is, outer, inner)
+        let h = self.add_home(is, outer, inner);
+        self.path_ty[self.home_path[h as usize] as usize] = ty;
+        h
     }
 
     // A variable is read here, or something is done with it that shows further on.
@@ -276,7 +279,7 @@ impl Compiler {
 
     // A value with these lives goes where the lives are `outer` and `inner`. What is behind a &mut
     // can be changed on both sides.
-    fn flow_both(&mut self, has: (u32, u32), outer: u32, inner: u32, ty: u32) {
+    pub fn flow_both(&mut self, has: (u32, u32), outer: u32, inner: u32, ty: u32) {
         self.flow_on(has.0, outer);
         self.flow_on(has.1, inner);
         if has.1 > 1 && self.has_mut[self.real(ty) as usize] {
@@ -313,6 +316,7 @@ impl Compiler {
         let inner = self.note_inner[n];
         if self.is_place(e.from) {
             self.note_path[n] = self.new_path(self.note_path[n], kind, at, size);
+            self.path_ty[self.note_path[n] as usize] = ty;
         }
         self.note_outer[n] = if self.outer_life(ty) { inner } else { 0 };
         self.note_inner[n] = if self.inner_life(ty) { inner } else { 0 };
@@ -420,7 +424,7 @@ impl Compiler {
 
     // It was read from a variable, and is kept while other things are done. If the variable gets
     // another value then, this one goes on with lives of its own.
-    fn own_lives(&mut self, n: u32, always: bool) {
+    pub fn own_lives(&mut self, n: u32, always: bool) {
         let i = n as usize;
         let mut change = always;
         let kind = self.kind_of(n);
@@ -516,15 +520,21 @@ impl Compiler {
             self.flow_on(has.1, 1);
             return;
         }
+        let to = self.begins_with(whole, has);
+        self.flow_both(has, to, to, e.ty);
+        self.closure_into(e.ty, to);
+    }
+
+    // The lifetime of what is in it. It begins with the first that has one, which is still there
+    // then.
+    pub fn begins_with(&mut self, whole: u32, has: (u32, u32)) -> u32 {
         let i = whole as usize;
         if self.note_inner[i] == 0 {
-            // it begins with the first that has a life, which is still there then
             self.note_inner[i] = self.new_region(0);
             self.note(GIVES, 0, 0, self.note_inner[i]);
             self.note(USES, 0, has.0, has.1);
         }
-        let to = self.note_inner[i];
-        self.flow_both(has, to, to, e.ty);
+        self.note_inner[i]
     }
 
     // What goes with it when it is done. One that only has constants in it is one too.
@@ -547,7 +557,8 @@ impl Compiler {
 
     // The same for the value before a dot, or an argument.
     pub fn lend_soon(&mut self, e: Expr, change: bool) -> u32 {
-        self.lend_as(e, change, if change { RESERVE } else { LEND })
+        let kind = if !change { LEND } else if self.at_once { LEND_MUT } else { RESERVE };
+        self.lend_as(e, change, kind)
     }
 
     fn lend_as(&mut self, e: Expr, change: bool, kind: u32) -> u32 {
@@ -698,6 +709,11 @@ impl Compiler {
         if !any {
             return n;
         }
+        if self.fn_taken[f] == CLOSURE | self.f {
+            self.called_closure(f, given, gives);
+            return n;
+        }
+        self.called_with(f, given, gives);
         twice &= 0x3FFF;
         for bit in 0..14 {
             if (twice | STATIC_BIT) >> bit & 1 == 0 {
@@ -1026,7 +1042,7 @@ impl Compiler {
     // ---- the fn that is written ----
 
     // The life of a bit in its signature. Nothing in the fn says how long that is.
-    fn outside(&mut self, bit: u32) -> u32 {
+    pub fn outside(&mut self, bit: u32) -> u32 {
         if bit == 0 {
             return 1;
         }
@@ -1603,7 +1619,12 @@ impl Compiler {
         if kind == GIVES || kind == COPIED {
             return self.note_outer[i] == life || self.note_inner[i] == life;
         }
-        (kind == LEND || kind == LEND_MUT || kind == RESERVE) && self.note_outer[i] == life
+        if kind == LEND || kind == LEND_MUT || kind == RESERVE {
+            // and what is in it, if that isn't what the variable has
+            let h = self.path_home[self.note_path[i] as usize] as usize;
+            return self.note_outer[i] == life || self.note_inner[i] == life && self.home_outer[h] != life && self.home_inner[h] != life;
+        }
+        false
     }
 
     // Something is borrowed by the note `loan`. Is what is done here all right, and does the

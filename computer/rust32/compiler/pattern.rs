@@ -183,6 +183,7 @@ impl Compiler {
             } else {
                 self.look_through(&mut t);
                 let ty = t.e.ty;
+                self.known_by_now(ty);
                 let shape = self.shape[ty as usize];
                 if shape == Shape::Tuple {
                     self.expect(Tok::LParen);
@@ -372,6 +373,7 @@ impl Compiler {
 
     // `&a`: what the reference points to. A name in it gets a copy.
     fn ref_pattern(&mut self, s: &Subject) -> u32 {
+        self.known_by_now(s.e.ty);
         let two = self.tok == Tok::AndAnd;
         self.advance();
         let change = self.take(Tok::Mut);

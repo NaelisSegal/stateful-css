@@ -9,6 +9,11 @@ const DERIVE: u32 = 2;
 const OTHER: u32 = 4;
 const PUBLIC: u32 = 8;
 
+// What the type parameters stand for that aren't named, in fn_type_params.
+pub const NAMED: u32 = 0; // only their lives are wanted
+pub const NOT_KNOWN: u32 = 1;
+pub const KNOWN_NOW: u32 = 2; // it is in `bind`
+
 impl Compiler {
     // The words before the first fn start main, and are where a panic and halt() go. Alone, that
     // is the end. A program at another place was called, so it goes back, with 1 in R4 if it
@@ -86,7 +91,7 @@ impl Compiler {
         // the ones that were made for the types they are used with, which can make more
         f = 0;
         while f < self.fns {
-            if self.fn_taken[f as usize] >= MADE {
+            if self.fn_taken[f as usize] >= MADE && self.fn_taken[f as usize] < CLOSURE {
                 self.write_made(f);
             }
             f += 1;
@@ -632,6 +637,9 @@ impl Compiler {
                 self.fail(Why::NotYet);
             }
             self.skip_angles();
+            if self.is(N_WHERE) {
+                self.until_brace();
+            }
         } else {
             ty = self.read_type();
         }
@@ -724,7 +732,7 @@ impl Compiler {
             self.fail(Why::TooMany);
         }
         self.fns += 1;
-        let at = self.at;
+        let start = self.mark();
         let name = self.expect_name();
         if name < N_MAIN && of == UNIT {
             self.fail(Why::Expected);
@@ -733,26 +741,14 @@ impl Compiler {
         self.fn_params[f] = 0;
         self.fn_taken[f] = self.taken;
         if !self.making && (self.tok == Tok::Less && !self.only_lives() || self.impl_at != 0 || self.file == PRELUDE) {
-            // It has type parameters, or its impl has. Only where it is gets noted: it is made
-            // when it is called, for the types it is called with.
-            self.fn_at[f] = TEMPLATE;
-            self.fn_first[f] = self.impl_at;
-            self.fn_result[f] = at;
-            self.fn_name[f] = name | self.file << 12;
-            self.skip_angles();
-            self.expect(Tok::LParen);
-            if self.take(Tok::And) && (self.tok == Tok::Life || self.tok == Tok::Static) {
-                self.advance();
-            }
-            self.take(Tok::Mut);
-            if self.is(N_SELF) {
-                self.fn_params[f] = WITH_SELF;
-            }
-            self.until_brace();
+            self.note_template(f, start.at);
             return f as u32;
         }
         let lives = self.life_end;
         self.life_params();
+        if self.making {
+            self.implied_params(0, NAMED);
+        }
         self.fn_life[f] = 0;
         self.fn_first[f] = self.params;
         self.expect(Tok::LParen);
@@ -791,7 +787,19 @@ impl Compiler {
             }
             self.expect(Tok::Colon);
             let before = self.elided;
+            self.implied = if self.making || self.this == SELF { 0 } else { 1 };
             let ty = self.read_type();
+            let implied = self.implied;
+            self.implied = 0;
+            if implied == 2 {
+                // it has type parameters after all
+                self.params = self.fn_first[f];
+                self.life_end = lives;
+                self.reread(&start);
+                self.advance();
+                self.note_template(f, start.at);
+                return f as u32;
+            }
             if ty == UNIT || ty == NEVER {
                 self.fail(Why::NotYet);
             }
@@ -825,6 +833,101 @@ impl Compiler {
             self.settle_lives(f);
         }
         f as u32
+    }
+
+    // It has type parameters, or its impl has. Only where it is gets noted: it is made when it is
+    // called, for the types it is called with. This is after its name, which is at `at`.
+    fn note_template(&mut self, f: usize, at: u32) {
+        self.fn_at[f] = TEMPLATE;
+        self.fn_first[f] = self.impl_at;
+        self.fn_result[f] = at;
+        self.fn_name[f] |= self.file << 12;
+        self.fn_params[f] = 0;
+        self.skip_angles();
+        self.expect(Tok::LParen);
+        if self.take(Tok::And) && (self.tok == Tok::Life || self.tok == Tok::Static) {
+            self.advance();
+        }
+        self.take(Tok::Mut);
+        if self.is(N_SELF) {
+            self.fn_params[f] = WITH_SELF;
+        }
+        self.until_brace();
+    }
+
+    // The type parameters of a fn, after its name: those in <...>, and one for each `impl Fn()`
+    // in its parameters. `how` says what the last ones stand for.
+    pub fn fn_type_params(&mut self, first: u32, n: u32, how: u32) {
+        let mut k = 0;
+        if self.tok == Tok::Less {
+            k = self.type_params(first, n);
+        }
+        self.implied_params(first + k, how);
+        self.tp_end = self.tps;
+    }
+
+    fn implied_params(&mut self, first: u32, how: u32) {
+        let mark = self.mark();
+        let mut depth = 0u32;
+        let mut k = 0;
+        loop {
+            match self.tok {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                Tok::Impl => {
+                    let name = IMPLIED | self.at;
+                    self.name_tp(name);
+                    self.advance();
+                    if how != NAMED {
+                        let i = self.tps as usize;
+                        if i >= TPS {
+                            self.fail(Why::TooMany);
+                        }
+                        self.tp_name[i] = name;
+                        self.tp_ty[i] = if how == KNOWN_NOW { self.bind[(first + k) as usize] } else { NONE };
+                        self.tp_bound[i] = self.at;
+                        self.tp_file[i] = self.file;
+                        self.tps += 1;
+                    }
+                    k += 1;
+                    continue;
+                }
+                Tok::End => self.fail(Why::Expected),
+                _ => {}
+            }
+            self.advance();
+        }
+        self.reread(&mark);
+    }
+
+    // What a `where` before the { says of the type parameters from `base` on.
+    pub fn find_where(&mut self, base: u32) {
+        while self.tok != Tok::LBrace && self.tok != Tok::Semi && !self.is(N_WHERE) {
+            if self.tok == Tok::End {
+                self.fail(Why::Expected);
+            }
+            self.advance();
+        }
+        if !self.take_name(N_WHERE) {
+            return;
+        }
+        while self.tok != Tok::LBrace && self.tok != Tok::Semi {
+            let name = self.num;
+            if self.take(Tok::Name) && self.take(Tok::Colon) {
+                for k in base..self.tps {
+                    if self.tp_name[k as usize] == name && (self.tp_bound[k as usize] == 0 || self.is_fn_trait()) {
+                        self.tp_bound[k as usize] = self.at;
+                        self.tp_file[k as usize] = self.file;
+                    }
+                }
+            }
+            self.skip_to_comma();
+        }
     }
 
     fn is_new(&self, ty: u32) -> bool {
@@ -972,6 +1075,7 @@ impl Compiler {
         if self.fn_first[f] != 0 {
             self.go_to(file, self.fn_first[f]);
             first += self.type_params(first, TPS as u32);
+            self.find_where(0);
         }
         self.impl_tps = self.tps;
         self.impl_lives = self.life_end;
@@ -997,7 +1101,7 @@ impl Compiler {
         f + 1
     }
 
-    fn write_fn(&mut self, f: u32) {
+    pub fn write_fn(&mut self, f: u32) {
         let i = f as usize;
         if self.fn_at[i] == TEMPLATE {
             self.until_brace();
@@ -1005,10 +1109,12 @@ impl Compiler {
             return;
         }
         let types = self.types;
+        let closure = self.fn_taken[i] >= CLOSURE;
         let mut from = i;
-        if self.fn_taken[i] >= MADE {
+        if self.fn_taken[i] >= MADE && !closure {
             from = (self.fn_taken[i] - MADE) as usize;
         }
+        let taken = (self.taken_from, self.taken_to);
         self.taken_from = self.fn_taken[from];
         // They go on to where those of the next fn start. The prelude's functions can come in
         // between, and have none. The one after the last fn of the source can be a made one.
@@ -1020,9 +1126,14 @@ impl Compiler {
         if next >= self.fns as usize || self.taken_to >= MADE {
             self.taken_to = self.taken;
         }
-        if self.fn_name[from] >> 12 == PRELUDE {
+        if closure {
+            // the names are those of the fn it is in
+            self.taken_from = taken.0;
+            self.taken_to = taken.1;
+        } else if self.fn_name[from] >> 12 == PRELUDE {
             self.taken_to = self.taken_from;
         }
+        self.caught_count = 0;
         self.f = f;
         self.in_main = f == self.main;
         self.result = self.fn_result[i];
@@ -1080,6 +1191,13 @@ impl Compiler {
         }
         self.point(self.fn_at[i], place);
         self.fn_at[i] = PLACED | (ORIGIN + place);
+        if self.closures != 0 {
+            self.write_closures(f);
+        }
+        if !closure {
+            self.caps = 0;
+            self.closures = 0;
+        }
         self.drop_types(types);
     }
 
@@ -1104,8 +1222,10 @@ impl Compiler {
     // Write the body, and again while a jump in it turns out to be too far for one word.
     fn write_body(&mut self, i: usize, types: u32, mark: &Mark) {
         let vars = self.vars;
+        let caps = self.caps;
         self.bads = 0;
         loop {
+            self.caps = caps;
             self.far = false;
             self.bad_new = NONE;
             self.pass_types = self.types;
@@ -1117,6 +1237,7 @@ impl Compiler {
             }
             if self.redo {
                 self.redo = false;
+                self.renew_types();
                 self.bads = 0;
                 self.vars = vars;
                 self.types = if self.keep > types { self.keep } else { types };
@@ -1153,30 +1274,48 @@ impl Compiler {
         self.checked = 0;
         self.locals = 0;
         self.clear_notes();
-        self.life_end = self.impl_lives;
+        let closure = self.fn_taken[i] >= CLOSURE;
+        if !closure {
+            self.life_end = self.impl_lives;
+        }
         self.settle_lives(i);
         self.loops = 0;
+        self.loop_base = 0;
         self.label = 0;
         self.pats_used = 1;
         self.rows_used = 0;
         self.cells_used = 0;
         self.alt = 0;
         self.no_struct = false;
-        self.expect_name();
-        self.tps = self.impl_tps;
-        self.tp_end = self.tps;
-        if self.tok == Tok::Less {
-            self.type_params(self.made_first, TPS as u32);
+        if closure {
+            self.in_body = true;
+            self.closure_params(i);
+        } else {
+            self.expect_name();
+            self.tps = self.impl_tps;
+            self.tp_end = self.tps;
+            if self.fn_taken[i] >= MADE {
+                let mark = self.mark();
+                self.fn_type_params(self.made_first, TPS as u32, KNOWN_NOW);
+                self.find_where(0);
+                self.reread(&mark);
+                self.skip_angles();
+            } else if self.tok == Tok::Less {
+                self.type_params(self.made_first, TPS as u32);
+            }
+            self.expect(Tok::LParen);
+            self.params_in(i, 0, Tok::RParen);
         }
-        self.expect(Tok::LParen);
-        self.params_in(i);
         self.result_lives(i);
         if self.take(Tok::Arrow) {
             self.read_type();
         }
+        if !closure && self.is(N_WHERE) {
+            self.until_brace();
+        }
         self.in_body = true;
         self.wants(self.result);
-        let e = self.block();
+        let e = if closure { self.assign_or_expr() } else { self.block() };
         self.give(e);
         self.note(LEAVE, 0, 0, 0);
         self.quiet = true;
@@ -1219,23 +1358,23 @@ impl Compiler {
         self.takes(i) + if wide { 1 } else { 0 } - if self.has_self(i) { 1 } else { 0 }
     }
 
-    // Take the arguments out of the registers they came in.
-    fn params_in(&mut self, i: usize) {
+    // Take the arguments out of the registers they came in. This one is the first, and after the
+    // last is `end`.
+    pub fn params_in(&mut self, i: usize, first: u32, end: Tok) {
         let all = self.arguments(i);
-        let mut n = 0;
+        let mut n = first;
         let mut from = FIRST;
         // the ones that are patterns, for when all are out of the registers
         let mut patterns = [no_mark(); 3];
         let mut their = [0u32; 3];
         let mut many = 0;
-        while !self.take(Tok::RParen) {
+        while end != Tok::End && !self.take(end) {
             let mark = self.mark();
             let mut by_ref = false;
             let mut can_set = false;
             let mut name = N_ANY;
-            let mut simple = self.tok == Tok::Mut || self.is(N_SELF) || self.is_any() || self.is_new_name() && { self.advance(); self.tok == Tok::Colon || self.tok == Tok::Comma || self.tok == Tok::RParen };
-            self.reread(&mark);
-            if !simple && self.tok == Tok::And {
+            let mut simple = self.tok == Tok::Mut || self.is(N_SELF) || self.is_simple(end);
+            if !simple && end == Tok::RParen && self.tok == Tok::And {
                 self.advance();
                 if self.tok == Tok::Life || self.tok == Tok::Static {
                     self.advance();
@@ -1258,7 +1397,7 @@ impl Compiler {
                 patterns[many] = mark;
                 their[many] = self.locals;
                 many += 1;
-                self.skip_pattern();
+                if end == Tok::Or { self.skip_parameter() } else { self.skip_pattern() }
             }
             if self.take(Tok::Colon) {
                 self.read_type();
@@ -1315,26 +1454,43 @@ impl Compiler {
             self.result_at = if all > ARGS { self.new_local(1) } else { self.new_home(0, U32) };
             self.put_argument(from, self.result_at);
         }
-        let end = self.mark();
+        let mark = self.mark();
         for k in 0..many {
-            let i = their[k] as usize;
-            self.reread(&patterns[k]);
-            let mut e = plain(self.local_val[i], self.local_ty[i]);
-            e.owner = Owner::Fresh;
-            e.from = self.mention(i, self.at);
-            let s = self.matched(e);
-            self.pat_first = 0;
-            let no = self.one_pattern(&s);
-            if self.tok != Tok::Colon {
+            self.take_apart(&patterns[k], their[k] as usize, 0);
+            if end == Tok::RParen && self.tok != Tok::Colon {
                 self.fail(Why::Expected);
             }
-            if !self.always(e.ty) {
-                self.fail(Why::Missing);
-            }
-            self.land(no);
-            self.top = FIRST - 1;
         }
-        self.reread(&end);
+        self.reread(&mark);
+    }
+
+    // Is a parameter only a name?
+    pub fn is_simple(&mut self, end: Tok) -> bool {
+        let mark = self.mark();
+        let simple = self.is_any() || self.is_new_name() && { self.advance(); self.tok == Tok::Colon || self.tok == Tok::Comma || self.tok == end };
+        self.reread(&mark);
+        simple
+    }
+
+    // A parameter that is a pattern, which is at `mark`: variable `i` has its value. The names of
+    // the variables from `first` on have to be different.
+    pub fn take_apart(&mut self, mark: &Mark, i: usize, first: u32) {
+        let top = self.top;
+        self.reread(mark);
+        let mut e = plain(self.local_val[i], self.real(self.local_ty[i]));
+        e.owner = Owner::Fresh;
+        e.from = self.mention(i, self.at);
+        let s = self.matched(e);
+        self.pat_first = first;
+        let no = self.one_pattern(&s);
+        if self.tok != Tok::Colon && self.tok != Tok::Comma && self.tok != Tok::Or {
+            self.fail(Why::Expected);
+        }
+        if !self.always(e.ty) {
+            self.fail(Why::Missing);
+        }
+        self.land(no);
+        self.top = top;
     }
 
     fn put_argument(&mut self, from: u32, place: Val) {

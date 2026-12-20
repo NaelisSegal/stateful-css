@@ -36,7 +36,7 @@ pub fn number_name(name: u32) -> u32 {
 }
 
 impl Compiler {
-    fn add_type(&mut self, shape: Shape, inner: u32, count: u32, size: u32) -> u32 {
+    pub fn add_type(&mut self, shape: Shape, inner: u32, count: u32, size: u32) -> u32 {
         let t = self.types as usize;
         if t >= TYPES {
             self.fail(Why::TooMany);
@@ -71,7 +71,7 @@ impl Compiler {
         let mut t = FIRST_TYPE;
         while t < self.types {
             let i = t as usize;
-            if self.inner[i] == inner && self.shape[i] == shape && self.count[i] == count {
+            if self.inner[i] == inner && self.shape[i] == shape && self.count[i] == count && self.size[i] != STALE {
                 return t;
             }
             t += 1;
@@ -113,7 +113,7 @@ impl Compiler {
         let mut t = FIRST_TYPE;
         while t < self.types {
             let i = t as usize;
-            if self.shape[i] == Shape::Tuple && self.count[i] == n && self.same_types(self.bound[i], from, n) {
+            if self.shape[i] == Shape::Tuple && self.count[i] == n && self.size[i] != STALE && self.same_types(self.bound[i], from, n) {
                 return t;
             }
             t += 1;
@@ -169,16 +169,17 @@ impl Compiler {
     }
 
     // How many type parameters a made type has.
-    fn args(&self, ty: u32) -> u32 {
+    pub fn args(&self, ty: u32) -> u32 {
         self.bind[self.bound[ty as usize] as usize - 1]
     }
 
     // Is there a type in this that isn't known yet, or one that only stands for another?
-    fn has_open(&self, ty: u32) -> bool {
+    pub fn has_open(&self, ty: u32) -> bool {
         let i = ty as usize;
         let mut n = 0;
         match self.shape[i] {
             Shape::Open | Shape::Same => return true,
+            Shape::Closure => return ty == self.renewed,
             Shape::Array | Shape::Ref | Shape::RefMut | Shape::Slice => return self.has_open(self.inner[i]),
             Shape::Tuple => n = self.count[i],
             _ => if self.is_made(ty) { n = self.args(ty) },
@@ -192,12 +193,12 @@ impl Compiler {
     }
 
     // Is this type in that one?
-    fn is_in(&self, open: u32, ty: u32) -> bool {
+    pub fn is_in(&self, open: u32, ty: u32) -> bool {
         let ty = self.real(ty);
         let i = ty as usize;
         let mut n = 0;
         match self.shape[i] {
-            Shape::Open => return ty == open,
+            Shape::Open | Shape::Closure => return ty == open,
             Shape::Array | Shape::Ref | Shape::RefMut | Shape::Slice => return self.is_in(open, self.inner[i]),
             Shape::Tuple => n = self.count[i],
             _ => if self.is_made(ty) { n = self.args(ty) },
@@ -212,7 +213,7 @@ impl Compiler {
 
     // The same type without open types in it, at the end of a fn. A number that nothing settled
     // is an i32.
-    fn close(&mut self, ty: u32) -> u32 {
+    pub fn close(&mut self, ty: u32) -> u32 {
         let ty = self.real(ty);
         let i = ty as usize;
         if !self.has_open(ty) {
@@ -220,6 +221,7 @@ impl Compiler {
         }
         let shape = self.shape[i];
         match shape {
+            Shape::Closure => ty,
             Shape::Open => {
                 if self.count[i] & ANY_TYPE != 0 {
                     self.fail_at(Why::NoType, self.bound[i] & 0xFFFFFF);
@@ -304,14 +306,19 @@ impl Compiler {
             }
         }
         self.keep = self.types;
-        if self.draft_prelude == self.prelude {
-            for f in self.draft_fns..self.fns {
+        self.forget_fns(self.draft_fns, self.draft_params, self.draft_prelude);
+    }
+
+    // Forget the functions from this one on. Those of the prelude stay if that was new.
+    pub fn forget_fns(&mut self, fns: u32, params: u32, prelude: bool) {
+        if prelude == self.prelude {
+            for f in fns..self.fns {
                 self.fn_at[f as usize] = 0;
             }
-            self.fns = self.draft_fns;
-            self.params = self.draft_params;
+            self.fns = fns;
+            self.params = params;
         } else {
-            for f in self.draft_fns..self.fns {
+            for f in fns..self.fns {
                 if self.fn_taken[f as usize] >= MADE {
                     self.fn_taken[f as usize] = 0;
                 }
@@ -524,7 +531,7 @@ impl Compiler {
         let mut t = FIRST_TYPE;
         while t < self.types {
             let i = t as usize;
-            if self.inner[i] == tmpl && self.is_made(t) && self.same_types(self.bound[i], from, n) {
+            if self.inner[i] == tmpl && self.is_made(t) && self.size[i] != STALE && self.same_types(self.bound[i], from, n) {
                 return t;
             }
             t += 1;
@@ -607,9 +614,12 @@ impl Compiler {
             }
             self.tp_name[i] = name;
             self.tp_ty[i] = if k < n { self.bind[(first + k) as usize] } else { NONE };
+            self.tp_bound[i] = 0;
             self.tps += 1;
             k += 1;
             if self.take(Tok::Colon) {
+                self.tp_bound[i] = self.at;
+                self.tp_file[i] = self.file;
                 self.skip_bound(true);
             }
             if !self.take(Tok::Comma) {
@@ -627,8 +637,8 @@ impl Compiler {
         let mut depth = 0u32;
         let mut bound = bound;
         loop {
+            let next = self.tok == Tok::Colon || self.tok == Tok::Plus;
             match self.tok {
-                Tok::Colon => bound = true,
                 Tok::Life | Tok::Static => if bound && depth == 0 {
                     // how long a type has to last
                     self.fail(Why::NotYet);
@@ -654,6 +664,7 @@ impl Compiler {
                 Tok::LBrace | Tok::Semi | Tok::End => self.fail(Why::Expected),
                 _ => {}
             }
+            bound = next;
             self.advance();
         }
     }
@@ -828,6 +839,13 @@ impl Compiler {
         if self.take(Tok::Not) {
             return NEVER;
         }
+        if self.tok == Tok::Impl {
+            // a type parameter without a name
+            let name = IMPLIED | self.at;
+            self.advance();
+            self.skip_implied();
+            return self.other_type(name, hint);
+        }
         self.fail(Why::Type)
     }
 
@@ -859,6 +877,13 @@ impl Compiler {
                 }
                 return self.real(self.tp_ty[k]);
             }
+        }
+        if name >= IMPLIED {
+            if self.implied == 0 {
+                self.fail(Why::NotYet);
+            }
+            self.implied = 2;
+            return NEVER;
         }
         let t = self.named_type(name);
         if self.only_lives() {
@@ -994,6 +1019,14 @@ impl Compiler {
         }
     }
 
+    // Here it isn't enough that something further on says what this type is.
+    pub fn known_by_now(&self, ty: u32) {
+        let ty = self.real(ty) as usize;
+        if self.shape[ty] == Shape::Open && self.count[ty] & ANY_TYPE != 0 {
+            self.fail(Why::NoType);
+        }
+    }
+
     pub fn is_number(&self, ty: u32) -> bool {
         let ty = self.real(ty);
         match ty {
@@ -1063,7 +1096,7 @@ impl Compiler {
     }
 
     // Further in, they have to be the same.
-    fn fits_in(&mut self, is: u32, want: u32) -> bool {
+    pub fn fits_in(&mut self, is: u32, want: u32) -> bool {
         if self.is_ref(is) && self.shape[is as usize] != self.shape[want as usize] {
             return false;
         }

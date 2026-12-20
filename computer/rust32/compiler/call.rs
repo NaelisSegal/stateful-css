@@ -3,6 +3,7 @@ use super::*;
 use code::*;
 use expr::*;
 use borrow::*;
+use items::*;
 
 impl Compiler {
     // `e.name(`, with the arguments still to come.
@@ -390,6 +391,10 @@ impl Compiler {
         let result = self.want;
         let mut this_ty = self.of_type;
         self.of_type = NONE;
+        let by_bound = self.by_bound;
+        self.by_bound = 0;
+        let at_once = self.at_once;
+        self.at_once = false;
         if made {
             this_ty = self.template(i, this_ty);
         }
@@ -397,6 +402,11 @@ impl Compiler {
         for r in FIRST..base + 1 {
             let place = self.new_local(1);
             self.put(r, place);
+        }
+        let mut result = result;
+        if made && result != NONE && !self.is_last_call() {
+            // what is wanted is said of more than this call
+            result = NONE;
         }
         let params = self.takes(i);
         let mut ty = self.fn_result[i];
@@ -440,7 +450,9 @@ impl Compiler {
             if n == 0 && self.has_self(i) {
                 // self, which the value before the dot is for
                 self.this_place = false;
+                self.at_once = at_once;
                 let mut e = if open { self.receiver(first, want) } else { self.inside() };
+                self.at_once = false;
                 e = self.suit(e, want);
                 if !open {
                     e = self.lend_again(e, want, true);
@@ -462,6 +474,8 @@ impl Compiler {
                 }
                 if want != NEVER {
                     self.wants(want);
+                } else {
+                    self.wants_closure(i, n, own, this_ty);
                 }
                 let e = self.inside();
                 let mut said = want != NEVER;
@@ -484,6 +498,7 @@ impl Compiler {
                             self.fail(Why::NoType);
                         }
                     }
+                    self.solve_bounds(own, this_ty);
                 }
                 let mut e = self.suit(e, want);
                 if said {
@@ -586,7 +601,7 @@ impl Compiler {
             }
         }
         self.top = base;
-        let from = self.called(i, &given, ty);
+        let from = if by_bound != 0 { self.called_by_bound(by_bound - 1, &given, params, ty) } else { self.called(i, &given, ty) };
         if ty == NEVER {
             self.note(STOP, 0, 0, 0);
         }
@@ -614,6 +629,17 @@ impl Compiler {
             }
         }
         e
+    }
+
+    // Before the ( of a call: is that all of the expression?
+    fn is_last_call(&mut self) -> bool {
+        let mark = self.mark();
+        if self.tok == Tok::LParen {
+            self.skip_round();
+        }
+        let last = ends(self.tok) || self.tok == Tok::LBrace || self.tok == Tok::Else || self.tok == Tok::End;
+        self.reread(&mark);
+        last
     }
 
     // Where a fn puts what it gives, if that doesn't fit a register.
@@ -680,15 +706,17 @@ impl Compiler {
             self.enter(f, self.fn_first[f], base, UNIT);
             self.type_params(0, 0);
             this = self.impl_self(of);
+            self.find_where(base);
             self.exit();
         }
         self.enter(f, self.fn_result[f], base, UNIT);
         self.advance();
-        if self.tok == Tok::Less {
-            self.type_params(first, n);
-        } else if n != 0 {
+        if self.tok != Tok::Less && n != 0 {
             self.fail(Why::Arguments);
         }
+        let own = self.tps;
+        self.fn_type_params(first, n, NOT_KNOWN);
+        self.find_where(own);
         self.exit();
         // a type that was made just now has its own after these
         if self.binds == first + n {
@@ -785,7 +813,9 @@ impl Compiler {
             self.exit();
         }
         let count = self.tps - base;
+        self.solve_bounds(base, this);
         self.result_type(f, base, this, want);
+        self.solve_bounds(base, this);
         for k in 0..count {
             if self.tp_ty[(base + k) as usize] == NONE {
                 self.tp_ty[(base + k) as usize] = self.unknown(k);
@@ -880,6 +910,9 @@ impl Compiler {
     pub fn return_expr(&mut self) -> Expr {
         let top = self.top;
         if ends(self.tok) {
+            if self.result == NONE {
+                self.result = UNIT;
+            }
             self.check(UNIT, self.result);
         } else {
             self.wants(self.result);
@@ -894,6 +927,13 @@ impl Compiler {
 
     // Put a fn's result where its caller looks for it.
     pub fn give(&mut self, e: Expr) {
+        if self.result == NONE {
+            self.first_result(e);
+            if self.result == NONE {
+                self.drop_value(e);
+                return;
+            }
+        }
         let e = self.suit(e, self.result);
         let ty = self.real(e.ty);
         if ty == UNIT || ty == NEVER {

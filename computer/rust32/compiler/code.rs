@@ -620,6 +620,9 @@ impl Compiler {
                 return self.new_local(1);
             }
         }
+        if self.is_caught(name) {
+            return self.new_local(1);
+        }
         self.vars -= 1;
         if spare && self.vars == LAST {
             self.this_used = true;
@@ -646,6 +649,7 @@ impl Compiler {
         self.local_val[n] = val;
         self.local_mut[n] = can_set;
         self.local_home[n] = self.named_home(ty, late);
+        self.local_far[n] = false;
         self.locals += 1;
     }
 

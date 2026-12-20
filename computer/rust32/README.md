@@ -43,6 +43,14 @@ It adds what people who write Rust would miss first:
   and the rules for leaving them out.
 * **`let x;`**, with a value further on, on every way to where it is used.
 
+* **Closures**: `|x| x + n`, `move`, `F: Fn(A) -> B`, `FnMut`, `FnOnce`, `where`, `impl Fn(A)` as
+  the type of a parameter, closures in structs and in each other, and the name of a fn where a
+  closure is wanted. A closure captures single fields, as in Rust 2021. See
+  [closure.rs](compiler/closure.rs).
+
+A closure can't give another closure yet, and `dyn Fn`, `-> impl Fn` and `fn(A) -> B` as a type
+are not there. Its parameters need a type if they are patterns and nothing says what they are.
+
 The [borrow checker](compiler/borrow.rs) is stricter than rustc in one way. A reference has a
 lifetime of its own, and everything further in a value has one together. So after
 `let t = (&a, &b);` both references are taken to last as long as the shorter one. Bounds on
@@ -58,15 +66,15 @@ gives a number type a method that numbers have already, the compiler says it can
 
 | Hex words | Use |
 | --- | --- |
-| 00000–1FFFF | compiler A and its tables, up to 131,072 words together |
-| 20000–20004 | error, offset, file, code length, data length |
-| 20005 | input file number or in-memory text address |
-| 20010–37FFF | compiler B, up to 98,288 code words |
+| 00000–23FFF | compiler A and its tables, up to 147,456 words together |
+| 24000–24004 | error, offset, file, code length, data length |
+| 24005 | input file number or in-memory text address |
+| 24010–37FFF | compiler B, up to 81,904 code words |
 | 38000–3FFFE | stack |
 | 3FFFF | output panel |
 
-The [layout](compiler/place.rs) leaves about 8,000 words free below the report
-with the current 47,914 words of code and 75,039 words of tables. The
+The [layout](compiler/place.rs) leaves about 15,000 words free below the report
+with the current 55,843 words of code and 76,027 words of tables. The
 compiler can grow until either the first region or the output region fills.
 The OS has a [separate layout](../c32/os-image.mjs).
 
@@ -82,7 +90,7 @@ allow 2,048 slots each, 600 functions and 1,024 types. A type's number can have
 
 * `node computer/tests/c32.mjs model` builds A with the host version,
   executes A on the model using the same source files and compares B with A.
-  The model reproduced all 47,914 words in 126,337,816 instructions.
+  The model reproduced all 55,843 words in 158,554,816 instructions.
 * `node computer/tests/c32.mjs compiler` boots A in Chrome with a short Rust
   program as input. It compares the result to the host compiler and checks
   the CSS machine against the model, including all 262,144 memory words.
@@ -107,9 +115,7 @@ These changes are future work. Keep testing each addition both with rustc
 and with the compiler compiling itself. An unsupported case should produce
 a diagnostic before a program runs.
 
-1. **Closures and iterators.** Lower a closure to a capture struct and
-   a function with an environment argument. Infer shared, mutable and
-   by-value captures with the same place analysis. Specialize iterator
+1. **Iterators.** Specialize iterator
    state and `next` for concrete types, then implement adapters in the
    prelude. Measure code growth per specialization. Start with borrowed
    slice traversal, map and filter, including early exit and mutable captures.

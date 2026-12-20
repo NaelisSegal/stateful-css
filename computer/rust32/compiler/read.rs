@@ -208,14 +208,13 @@ impl Compiler {
             100 => "do dyn ",
             101 => "extern ",
             102 => "final ",
-            109 => "macro move ",
+            109 => "macro ",
             111 => "override ",
             112 => "priv ",
             114 => "ref ",
             116 => "try type typeof ",
             117 => "unsafe unsized ",
             118 => "virtual ",
-            119 => "where ",
             121 => "yield ",
             _ => return false,
         };
@@ -523,7 +522,7 @@ impl Compiler {
 
     pub fn expect_name(&mut self) -> u32 {
         let name = self.num;
-        if name >= N_SELF && name <= N_ANY && self.tok == Tok::Name {
+        if (name >= N_SELF && name <= N_ANY || name == N_MOVE || name == N_WHERE) && self.tok == Tok::Name {
             self.fail(Why::Expected);
         }
         self.expect(Tok::Name);

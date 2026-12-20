@@ -10,6 +10,7 @@
 //   code.rs    instructions, jumps, registers and places in memory
 //   expr.rs    operators, and everything else that gives a value
 //   call.rs    calls, and functions with type parameters
+//   closure.rs closures, and what type parameters like F: Fn(A) -> B say
 //   flow.rs    blocks, statements, if, match and loops
 //   pattern.rs patterns, and whether a match takes everything
 //   borrow.rs  whether what was moved or borrowed is used, and how long references last
@@ -29,7 +30,9 @@ mod call;
 mod flow;
 mod pattern;
 mod borrow;
+mod closure;
 mod items;
+use closure::*;
 use machine::*;
 use place::*;
 
@@ -64,13 +67,17 @@ const FLOWS: usize = 448;
 const KNOWS: usize = 32;
 const WAITS: usize = 256;
 const LIVES: usize = 48;
+const CAPS: usize = 64; // what closures captured
 const GIVEN: usize = 16; // types between < and > that are being read
 const NONE: u32 = 0xFFFFFFFF; // no type
 const IS_ENUM: u32 = 8; // with what a struct or enum with type parameters derives: it is an enum
+const STALE: u32 = 0xFFFFFFFF; // the size of a type that was made from something that has changed
 const TEMPLATE: u32 = 0xFFFFFFFF; // the place of a fn with type parameters, which has no code of its own
 const PLACED: u32 = 0x80000000; // in fn_at: the rest is where the fn is, and not the calls that wait for that
 const WITH_SELF: u32 = 0x8000; // in fn_params
 const MADE: u32 = 0x8000; // in fn_taken: the fn was made from the one whose number is the rest
+const CLOSURE: u32 = 0x10000; // and then it is the one of a closure, and the rest is the fn around that
+const IMPLIED: u32 = 0x10000000; // the name of a type parameter written as `impl Fn()`, with its place
 const HOME: u32 = 12; // with a name or member: from this bit on there are four for its file
 const PUB: u32 = 0x10000; // and then one that says it is pub
 const MACHINE: u32 = 0x8000; // the bit of the machine in `sees`
@@ -176,36 +183,41 @@ const N_KEY: u32 = 58;
 const N_INT: u32 = 59; // what the methods of all number types belong to, in the prelude
 const N_SIGNED_INT: u32 = 60; // and of those with a sign, and those without
 const N_UNSIGNED_INT: u32 = 61;
-const N_OS: u32 = 62;
-const N_LAST: u32 = 62; // a program can't give these names to its own things
-const N_ALLOW: u32 = 63;
-const N_PATH: u32 = 64;
-const N_CLONE_FN: u32 = 65;
-const N_OPTION: u32 = 66;
-const N_RESULT: u32 = 67;
-const N_VEC: u32 = 68;
-const N_BOX: u32 = 69;
-const N_STRING: u32 = 70;
-const N_HEAP: u32 = 71; // from here on: what only the prelude can ask for
-const N_SIZE_OF: u32 = 72;
-const N_CAST: u32 = 73;
-const N_TAKE: u32 = 74;
-const N_PANIC: u32 = 75;
-const N_ASSERT: u32 = 76;
-const N_WRAPPING_ADD: u32 = 77;
-const N_WRAPPING_SUB: u32 = 78;
-const N_WRAPPING_MUL: u32 = 79;
-const N_WRAPPING_NEG: u32 = 80;
-const N_WRAPPING_DIV: u32 = 81;
-const N_WRAPPING_REM: u32 = 82;
-const N_WRAPPING_SHL: u32 = 83;
-const N_WRAPPING_SHR: u32 = 84;
-const N_MIN: u32 = 85;
-const N_MAX: u32 = 86;
-const N_BITS: u32 = 87;
-const N_SLICE: u32 = 88; // what the methods of slices belong to, in the prelude
-const N_0: u32 = 89; // from here on the names of the fields of `struct A(u32, u32)`
-const N_WORDS: u32 = 100; // how many there are
+const N_MOVE: u32 = 62;
+const N_WHERE: u32 = 63;
+const N_FN: u32 = 64; // these three in this order
+const N_FN_MUT: u32 = 65;
+const N_FN_ONCE: u32 = 66;
+const N_OS: u32 = 67;
+const N_LAST: u32 = 67; // a program can't give these names to its own things
+const N_ALLOW: u32 = 68;
+const N_PATH: u32 = 69;
+const N_CLONE_FN: u32 = 70;
+const N_OPTION: u32 = 71;
+const N_RESULT: u32 = 72;
+const N_VEC: u32 = 73;
+const N_BOX: u32 = 74;
+const N_STRING: u32 = 75;
+const N_HEAP: u32 = 76; // from here on: what only the prelude can ask for
+const N_SIZE_OF: u32 = 77;
+const N_CAST: u32 = 78;
+const N_TAKE: u32 = 79;
+const N_PANIC: u32 = 80;
+const N_ASSERT: u32 = 81;
+const N_WRAPPING_ADD: u32 = 82;
+const N_WRAPPING_SUB: u32 = 83;
+const N_WRAPPING_MUL: u32 = 84;
+const N_WRAPPING_NEG: u32 = 85;
+const N_WRAPPING_DIV: u32 = 86;
+const N_WRAPPING_REM: u32 = 87;
+const N_WRAPPING_SHL: u32 = 88;
+const N_WRAPPING_SHR: u32 = 89;
+const N_MIN: u32 = 90;
+const N_MAX: u32 = 91;
+const N_BITS: u32 = 92;
+const N_SLICE: u32 = 93; // what the methods of slices belong to, in the prelude
+const N_0: u32 = 94; // from here on the names of the fields of `struct A(u32, u32)`
+const N_WORDS: u32 = 105; // how many there are
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tok {
@@ -269,6 +281,7 @@ enum Shape {
     Tuple,  // of `count` types, from `bound` on in `bind`
     Struct, // with `count` fields. `inner` is what it was made from, if it was
     Enum,   // with `count` variants
+    Closure, // `inner` is its place in the source and `count` its fn
     Template, // a struct or enum with type parameters: `inner` is its file and `count` its place
     Open,   // a number type that is still to be settled. `count` is what is known of it, `inner` where it is from
     Same,   // it was settled: the same as `inner`
@@ -402,6 +415,18 @@ struct Pat {
     of: u32,
 }
 
+// A trait that closures have, as it stands after a type parameter. What isn't known yet is NEVER.
+#[derive(Clone, Copy)]
+struct Signature {
+    at: u32, // the closure in the source that it is for
+    count: u32,
+    kind: u32,
+    ty: [u32; 6],
+    life: [u32; 6],
+    result: u32,
+    result_life: u32,
+}
+
 struct Compiler {
     // The sixteen that are used most come first: reaching those takes one word of code, and the
     // others three.
@@ -448,7 +473,8 @@ struct Compiler {
     vars_most: u32,
     writes: u32,     // how often something was written to memory or a fn was called
     returns: u32, // jumps to its end
-    result: u32,
+    result: u32,     // NONE in a closure until something says it
+    result_from: u32, // where that closure is
     result_at: Val, // the address for a result that doesn't fit a register
     in_main: bool,
     calls: bool,
@@ -526,6 +552,7 @@ struct Compiler {
     path_at: [u32; PATHS],
     path_size: [u32; PATHS],
     path_home: [u32; PATHS], // the variable it is in
+    path_ty: [u32; PATHS],
     homes: u32,
     home_is: [u32; HOMES],
     home_deep: [u32; HOMES], // how many blocks and the like it is in
@@ -579,8 +606,25 @@ struct Compiler {
     life_list: u32,
     elided: u32,
 
+    // What closures captured: see closure.rs.
+    caps: u32,
+    cap_name: [u32; CAPS],
+    cap_ty: [u32; CAPS],
+    cap_is: [u32; CAPS],
+    signature: Signature, // what the closure that is next should be like
+    caught: [u32; 16], // the variables of the fn being written that a closure wants the address of
+    caught_count: u32,
+    closures: u32, // how many there are whose fn wasn't written yet
+    stale: [u32; 8], // closures that are another size now
+    stale_count: u32,
+    renewed: u32,
+    at_once: bool, // a &mut for the value before a ( is one from the start
+    implied: u32, // 1 where `impl Fn()` can stand for a type parameter, and 2 if it did
+    by_bound: u32, // this type parameter, less one, says what the fn that is called gives
+
     // The loops that are being written, from 1 on, and blocks with a label.
     loops: u32,
+    loop_base: u32, // the ones up to this are outside the closure that is being read
     label: u32,      // the label of the one that is next, or 0
     loop_label: [u32; LOOPS],
     loop_kind: [u32; LOOPS],
@@ -639,6 +683,8 @@ struct Compiler {
     bind: [u32; BINDS],
     tp_name: [u32; TPS],
     tp_ty: [u32; TPS], // NONE until it is known
+    tp_bound: [u32; TPS], // where in which file it says what that has to be able to do, or 0
+    tp_file: [u32; TPS],
     given_ty: [u32; GIVEN],
 
     member_of: [u32; MEMBERS],   // the type it belongs to, and above that which kind it is
@@ -668,6 +714,7 @@ struct Compiler {
     local_ty: [u32; LOCALS],
     local_mut: [bool; LOCALS],
     local_home: [u32; LOCALS],
+    local_far: [bool; LOCALS], // a closure has its address
 
     string_at: [u32; STRINGS], // in the source, first the consts and then the fn's own
     string_file: [u32; STRINGS],
@@ -710,21 +757,22 @@ fn main() {
         pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, stored: 0, oldest: 0, checked: 0, renamed: 0, made_at: 0, minus_at: NONE, halved: false,
         known_at: [0; KNOWN], known_ty: [0; KNOWN], knowns: 0, redo: false,
         frame: 0, frame_most: 0, vars_most: VARS + 1, writes: 0, var_writes: 0, locals: 0, returns: 0,
-        result: UNIT, result_at: Val::Unit, in_main: false, calls: false, this_used: false, this_place: false, f: 0, data: 0, data_most: 0,
+        result: UNIT, result_from: 0, result_at: Val::Unit, in_main: false, calls: false, this_used: false, this_place: false, f: 0, data: 0, data_most: 0,
         strings: 0, const_strings: 0, fixes: 0, this: UNIT, hint: NONE, want: NONE, want_at: NONE, of_type: NONE, binding: false, making: false,
         impl_at: 0, tps: 0, tp_base: 0, tp_end: 0,
         back: no_mark(),
         back_file: 0, back_this: 0, back_base: 0, back_end: 0, back_lives: (0, 0, 0), far: false, bad: [0; 4], bads: 0, bad_new: NONE, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_struct: false,
         prelude: false, heaps: 0,
         notes: 2, note_is: [0; NOTES], note_path: [0; NOTES], note_outer: [0; NOTES], note_inner: [0; NOTES], note_seen: [0; NOTES], note_live: [0; NOTES], note_wait: [0; WAITS],
-        paths: 2, path_up: [0; PATHS], path_at: [0; PATHS], path_size: [0; PATHS], path_home: [0; PATHS],
+        paths: 2, path_up: [0; PATHS], path_at: [0; PATHS], path_size: [0; PATHS], path_home: [0; PATHS], path_ty: [0; PATHS],
         homes: 1, home_is: [0; HOMES], home_deep: [0; HOMES], home_outer: [0; HOMES], home_inner: [0; HOMES], home_path: [0; HOMES], home_hit: [false; HOMES], home_guess: [false; HOMES], guess: false, gives_up: false, by_ref: false,
         regions: 2, region_is: [0; REGIONS], region_flow: [0; REGIONS], region_first: [0; REGIONS], region_last: [0; REGIONS], region_seen: [0; REGIONS], region_into: [0; REGIONS], reach: [0; REGIONS],
         flows: 1, flow_from: [0; FLOWS], flow_to: [0; FLOWS], flow_next: [0; FLOWS], knows: 0, know_long: [0; KNOWS], know_short: [0; KNOWS],
         stamp: 0, region_stamp: 0, why: Why::None, for_ever: false, quiet: false, maybe: false, extend_at: NONE, extend_ref: false, extends: false, longer: false, soon: false, deep: 1, let_deep: 1, out_outer: 0, out_inner: 0,
         life_region: [0; 16], life_name: [0; LIVES], life_base: 0, life_end: 0, impl_lives: 0, life_outer: 0, life_inner: 0, life_named: 0, life_list: 0, elided: 0,
         pat: no_pat(), pats: [no_pat(); PATS], pats_used: 1, row: [0; ROWS], rows_used: 0, cell_item: [0; CELLS], cell_next: [0; CELLS], cells_used: 0, alt: 0, alt_end: 0, alt_names: 0, draft: false, draft_fns: 0, draft_params: 0, draft_prelude: false, pass_types: 0, in_body: false, after_ref: false, single: false, pat_first: 0,
-        loops: 0, label: 0, loop_label: [0; LOOPS], loop_kind: [0; LOOPS], loop_breaks: [0; LOOPS], loop_continues: [0; LOOPS], loop_deep: [0; LOOPS], loop_lives: [(0, 0); LOOPS],
+        caps: 0, cap_name: [0; CAPS], cap_ty: [0; CAPS], cap_is: [0; CAPS], signature: no_signature(), caught: [0; 16], caught_count: 0, closures: 0, stale: [0; 8], stale_count: 0, renewed: NONE, at_once: false, implied: 0, by_bound: 0,
+        loops: 0, loop_base: 0, label: 0, loop_label: [0; LOOPS], loop_kind: [0; LOOPS], loop_breaks: [0; LOOPS], loop_continues: [0; LOOPS], loop_deep: [0; LOOPS], loop_lives: [(0, 0); LOOPS],
         loop_ty: [0; LOOPS], loop_want: [0; LOOPS], loop_mark: [no_mark(); LOOPS],
         noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],
         sees: 0, is_pub: false, traits: false, is_static: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u32, names: 0, types: 0, members: 0, payloads: 0,
@@ -734,14 +782,14 @@ fn main() {
         global_ty: [0; NAMES], name_member: [0; NAMES],
         shape: [Shape::Word; TYPES], inner: [0; TYPES], count: [0; TYPES], size: [0; TYPES],
         one: [false; TYPES], can_copy: [false; TYPES], can_compare: [false; TYPES], can_clone: [false; TYPES], has_ref: [false; TYPES], has_life: [false; TYPES], has_mut: [false; TYPES], life_count: [0; TYPES],
-        bound: [0; TYPES], bind: [0; BINDS], tp_name: [0; TPS], tp_ty: [0; TPS], given_ty: [0; GIVEN],
+        bound: [0; TYPES], bind: [0; BINDS], tp_name: [0; TPS], tp_ty: [0; TPS], tp_bound: [0; TPS], tp_file: [0; TPS], given_ty: [0; GIVEN],
         member_of: [0; MEMBERS], member_link: [0; MEMBERS],
         member_at: [0; MEMBERS], member_ty: [0; MEMBERS],
         payload_ty: [0; PAYLOADS], payload_name: [0; PAYLOADS], payload_stays: [false; PAYLOADS], member_stays: [false; MEMBERS],
         fn_first: [0; FNS], fn_params: [0; FNS], fn_result: [0; FNS], fn_at: [0; FNS],
         fn_name: [0; FNS],
         fn_taken: [0; FNS], param_ty: [0; PARAMS], param_life: [0; PARAMS], fn_life: [0; FNS], taken_name: [0; TAKEN],
-        local_name: [0; LOCALS], local_ty: [0; LOCALS], local_mut: [false; LOCALS], local_home: [0; LOCALS],
+        local_name: [0; LOCALS], local_ty: [0; LOCALS], local_mut: [false; LOCALS], local_home: [0; LOCALS], local_far: [false; LOCALS],
         string_at: [0; STRINGS], string_file: [0; STRINGS], string_use: [0; STRINGS], fix: [0; FIXES], copies: [0; 17], ends: [0; 32], saves: [0; 25], moves: 0,
         local_val: [Val::Unit; LOCALS], checked_at: [0; CHECKED], checked_below: [0; CHECKED], checked_pc: [0; CHECKED],
         filled_from: 0, filled_to: 0, filled_fixes: 0, filled_at: Val::Unit, filled_words: 0, filled_with: 0,
