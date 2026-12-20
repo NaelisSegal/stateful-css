@@ -6,10 +6,10 @@ use super::*;
 const SHORT: u32 = 0x10000000;
 
 pub fn not_jump(w: u32) -> u32 {
-    if w >= IE {
+    if w & 0xF000 == IE {
         return w ^ NOT;
     }
-    let regs = w & 0xFF;
+    let regs = w & 0xFFFF00FF;
     match w & 0xFF00 {
         BE => BN | regs,
         BN => BE | regs,
@@ -75,7 +75,21 @@ impl Compiler {
     // Like AD: a = b op c. Its result can still be sent to another register.
     pub fn emit_abc(&mut self, op: u32, a: u32, b: u32, c: u32) {
         self.emit(op | a << 8 | b << 4 | c);
+        self.made_at = self.pc - 1;
         self.renamed = self.pc;
+    }
+
+    // An instruction that knows the type of its numbers. With `check` it goes to the panic if
+    // the result isn't one of them. Without, the result is cut to fit.
+    pub fn emit_typed(&mut self, w: u32, kind: u32, check: bool) {
+        if check {
+            self.emit(w | kind << KIND_AT);
+            self.emit(ORIGIN + self.panic_at());
+        } else if kind == 5 {
+            self.emit(w);
+        } else {
+            self.emit(w | (kind + FREE_KIND) << KIND_AT);
+        }
     }
 
     pub fn number(&mut self, reg: u32, n: u32) {
@@ -111,9 +125,9 @@ impl Compiler {
             return;
         }
         if self.is_temp(from) && self.renamed == self.pc && self.landed != self.pc {
-            let w = load(OUT + self.pc - 1);
+            let w = load(OUT + self.made_at);
             if w >> 8 & 15 == from {
-                store(OUT + self.pc - 1, w & 0xF0FF | to << 8);
+                store(OUT + self.made_at, w & 0xFFFFF0FF | to << 8);
                 return;
             }
         }
@@ -240,7 +254,7 @@ impl Compiler {
         while at != 0 {
             let next = self.next_in(at);
             let w = load(OUT + at);
-            let distance = place - at - 1;
+            let distance = place.wrapping_sub(at + 1);
             if w >= SHORT + JP {
                 if distance > 2047 && distance < 0xFFFFF800 {
                     self.far = true;
@@ -274,7 +288,7 @@ impl Compiler {
         }
         // a jump of one word can only say how far before it the next one is
         let w = load(OUT + at);
-        let back = at - b;
+        let back = at.wrapping_sub(b);
         if w < SHORT {
             store(OUT + at, b);
         } else if b != 0 {
@@ -637,7 +651,7 @@ impl Compiler {
                 return;
             }
             // the lowest bit that is free
-            self.local_own[i] = free & (!free + 1);
+            self.local_own[i] = free & (!free).wrapping_add(1);
             self.owned |= self.local_own[i];
         }
         self.moved |= self.local_own[i];
@@ -651,12 +665,12 @@ impl Compiler {
             let size = self.size[self.local_ty[i as usize] as usize];
             match self.local_val[i as usize] {
                 Val::Local(a) => if let Val::Local(b) = val {
-                    if b - a < size {
+                    if b >= a && b - a < size {
                         return i + 1;
                     }
                 },
                 Val::At(r, a) => if let Val::At(q, b) = val {
-                    if r == q && b - a < size {
+                    if r == q && b >= a && b - a < size {
                         return i + 1;
                     }
                 },
@@ -715,8 +729,8 @@ impl Compiler {
         let mut b = w >> 4 & 15;
         let mut c = w & 15;
         let mut not = w & 0xFF00 == BN || w & 0xFF00 == BA;
-        let mut op = if w & 0xFF00 == BL || w & 0xFF00 == BA { LT } else { EQ };
-        if w >= IE {
+        let mut op = if w & 0xFF00 == BL || w & 0xFF00 == BA { if w >> KIND_AT != 0 { SL } else { LT } } else { EQ };
+        if w & 0xF000 == IE {
             b = w >> 8 & 15;
             // R2 may be what is tested
             c = 1;

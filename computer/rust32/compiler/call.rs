@@ -44,6 +44,19 @@ impl Compiler {
             self.top = base;
             return self.temporary(place, ty);
         }
+        if self.is_number(ty) && !self.is_ref(ty) {
+            // rustc wants to know which type it is here
+            if ty == NUM || ty == NEG || self.shape[ty as usize] == Shape::Open {
+                self.fail(Why::NoType);
+            }
+            if name >= N_WRAPPING_ADD && name <= N_WRAPPING_SHR {
+                let e = self.follow_all(e);
+                return self.wrapping(e, name, base);
+            }
+            if !self.prelude {
+                self.load_prelude();
+            }
+        }
         let f = self.find_method(ty, name);
         if !self.has_self(f as usize) {
             self.fail(Why::Unknown);
@@ -297,6 +310,11 @@ impl Compiler {
                         // or, for a number without a type, what the call should give
                         self.result_type(i, own, this_ty, result);
                         want = self.param_type(i, n, own, this_ty, NONE);
+                        if want == NEVER {
+                            self.any_number = true;
+                            want = self.param_type(i, n, own, this_ty, e.ty);
+                            self.any_number = false;
+                        }
                         if want == NEVER {
                             self.fail(Why::NoType);
                         }

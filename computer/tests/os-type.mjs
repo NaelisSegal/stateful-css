@@ -1,6 +1,11 @@
 // The operating system on the model, for typing at it.
+import fs from 'node:fs';
+// With C32=1 it is the one of C32.
 process.env.C12_OS = '1';
-const { boot, files, codes, SCREEN } = await import('../c12-clock/machine.mjs');
+export const wide = process.env.C32 === '1';
+const { boot: own, files: read, codes, SCREEN: screen } = await import('../c12-clock/machine.mjs');
+export const c32 = wide && await import('../c32/os-image.mjs');
+const boot = wide ? c32.image : own, files = wide ? c32.files.map(f => fs.readFileSync(f)) : read, SCREEN = wide ? { at: c32.map.SCREEN, across: 40, down: 20 } : screen;
 const { cpu } = await import('./processor.mjs');
 export { boot, files, codes, SCREEN };
 
@@ -19,7 +24,7 @@ export function presses(text) {
   return out;
 }
 export function start() {
-  const vm = cpu(Uint16Array.from(boot, w => w ?? 0), files);
+  const vm = wide ? cpu(boot, files, 262144, true) : cpu(Uint16Array.from(boot, w => w ?? 0), files);
   vm.steps = [];
   // Run until it waits for a key. Gives the number of instructions.
   vm.go = () => { let n = 0; while (!vm.halt && vm.wait < 0) { const from = vm.cycles; vm.run(500); n += vm.cycles - from & 65535; } return n; };

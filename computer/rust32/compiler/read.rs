@@ -135,10 +135,10 @@ impl Compiler {
         let mut c = first;
         let start = self.next;
         let mut at = start;
-        let mut hash = 0;
+        let mut hash = 0u32;
         loop {
             self.word[(at - start & 31) as usize] = c;
-            hash = hash * 31 + c;
+            hash = hash.wrapping_mul(31).wrapping_add(c);
             at += 1;
             c = text(at);
             // small letters are tried first, as most are
@@ -315,7 +315,7 @@ impl Compiler {
     // Number the words that mean something to the compiler.
     pub fn add_words(&mut self) {
         self.choose(PRELUDE);
-        let mut hash = 0;
+        let mut hash = 0u32;
         let mut at = 3;
         for i in 3..text_len() {
             let c = text(i);
@@ -328,7 +328,7 @@ impl Compiler {
                 at = i + 1;
                 hash = 0;
             } else {
-                hash = hash * 31 + c;
+                hash = hash.wrapping_mul(31).wrapping_add(c);
             }
         }
     }
@@ -365,7 +365,7 @@ impl Compiler {
         }
         // a type can come straight after it, and is left for the next token
         let c = text(self.next);
-        if digits == 0 || is_letter(c) && c != 117 || is_digit(c) {
+        if digits == 0 || is_letter(c) && c != 117 && c != 105 || is_digit(c) {
             self.fail(Why::Number);
         }
         self.tok = Tok::Num;

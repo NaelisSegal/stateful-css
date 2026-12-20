@@ -5,6 +5,7 @@
 // register at all.
 use super::*;
 use code::*;
+use types::*;
 
 // No more to come from the expression before this token.
 pub fn ends(tok: Tok) -> bool {
@@ -111,7 +112,7 @@ impl Compiler {
                         self.fail(Why::Expression);
                     }
                 } else {
-                    left = self.arithmetic(op, left, right, base);
+                    left = self.arithmetic(op, left, right, base, true);
                 }
             }
         }
@@ -146,7 +147,7 @@ impl Compiler {
 
     // Get a value out of memory, so that nothing can change it while something else is worked
     // out. A variable in a register is left there, and `can_set` says if it could change.
-    fn park(&mut self, e: Expr) -> Expr {
+    pub fn park(&mut self, e: Expr) -> Expr {
         match e.val {
             Val::Const(_) | Val::Var(_) | Val::Unit => return e,
             _ => {}
@@ -254,15 +255,21 @@ impl Compiler {
         if let Val::Const(a) = left.val {
             if let Val::Const(b) = right.val {
                 if ty == NUM {
-                    self.fail(Why::NoType);
+                    // these are i32s
+                    self.check_value(left, I32);
+                    self.check_value(right, I32);
+                }
+                let mut less = a < b;
+                if self.kind(ty) & 1 == 0 {
+                    less = (a as i32) < b as i32;
                 }
                 let yes = match op {
                     Tok::Same => a == b,
                     Tok::NotSame => a != b,
-                    Tok::Less => a < b,
-                    Tok::LessSame => a <= b,
-                    Tok::More => a > b,
-                    _ => a >= b,
+                    Tok::Less => less,
+                    Tok::LessSame => less || a == b,
+                    Tok::More => !less && a != b,
+                    _ => !less,
                 };
                 return plain(Val::Const(yes as u32), BOOL);
             }
@@ -296,7 +303,8 @@ impl Compiler {
             Tok::More => BL | b << 4 | a,
             _ => BA | b << 4 | a,
         };
-        plain(Val::Test(w), BOOL)
+        let sign = if !equal && self.kind(ty) & 1 == 0 { 6 << KIND_AT } else { 0 };
+        plain(Val::Test(w | sign), BOOL)
     }
 
     // For loops: is the count still below the limit?
@@ -309,9 +317,13 @@ impl Compiler {
         e
     }
 
-    pub fn arithmetic(&mut self, op: Tok, left: Expr, right: Expr, base: u32) -> Expr {
+    // `check` is what + does: it is a panic if the result doesn't fit. wrapping_add doesn't.
+    pub fn arithmetic(&mut self, op: Tok, left: Expr, right: Expr, base: u32, check: bool) -> Expr {
         let shift = op == Tok::Shl || op == Tok::Shr;
         let bits = op == Tok::And || op == Tok::Or || op == Tok::Xor;
+        let divides = op == Tok::Slash || op == Tok::Percent;
+        let mut left = left;
+        let mut right = right;
         let mut ty = self.real(left.ty);
         if shift {
             self.number_type(right.ty);
@@ -326,77 +338,115 @@ impl Compiler {
         }
         self.used(ty);
         if let Val::Const(b) = right.val {
-            if b == 0 && (op == Tok::Slash || op == Tok::Percent) {
+            if b == 0 && divides {
                 self.fail(Why::Zero);
             }
-            if shift && (b > 31 || b > 15 && ty == U16 || b > 7 && ty == U8) {
+            if shift && check && b >= 8 << (self.kind(ty) - 1 >> 1) {
                 self.fail(Why::Number);
             }
             if let Val::Const(a) = left.val {
-                let n = self.fold(op, a, b);
-                if ty == U8 && n > 255 || ty == U16 && n > 65535 {
-                    self.fail(Why::Number);
+                if ty == NUM && op == Tok::Minus && a < b {
+                    if b - a > 0x80000000 {
+                        self.fail(Why::Number);
+                    }
+                    return plain(Val::Const(a.wrapping_sub(b)), NEG);
                 }
-                return plain(Val::Const(n), ty);
-            }
-            if op == Tok::Plus || op == Tok::Minus {
-                let r = self.left_reg(left);
-                self.top = base;
-                let to = self.new_reg();
-                let n = if op == Tok::Plus || b == 0 { b } else { 4294967295 - b + 1 };
-                if r == to {
-                    self.add_number(to, n);
-                } else {
-                    self.sum(to, r, 0, n);
-                }
-                return self.narrow(to, ty);
+                return plain(Val::Const(self.fold(op, a, b, self.kind(ty), check)), ty);
             }
         }
-        if let Val::Const(a) = left.val {
-            if op == Tok::Plus {
-                let r = self.to_reg(right);
-                self.add_number(r, a);
-                return self.narrow(r, ty);
+        if ty == NUM || ty == NEG {
+            // a number in the source is shifted by something
+            let number = plain(left.val, ty);
+            ty = self.open_value(number);
+            self.used(ty);
+        }
+        let kind = self.kind(ty);
+        if op == Tok::Plus {
+            if let Val::Const(_) = left.val {
+                let number = left;
+                left = right;
+                right = number;
+            }
+        }
+        let mut known = false;
+        let mut minus_one = false;
+        if let Val::Const(n) = right.val {
+            known = true;
+            minus_one = n == 0xFFFFFFFF;
+            if (op == Tok::Plus || op == Tok::Minus) && is_small(n, kind) {
+                let from = left.val;
+                if let Val::Var(_) = from {
+                    // the usual way, as its result can go to another variable
+                } else {
+                    self.top = base;
+                    let to = self.new_reg();
+                    match from {
+                        Val::Reg(r) => self.send(to, r),
+                        _ => self.fetch(to, from),
+                    }
+                    self.step(to, op, n, kind, check);
+                    return plain(Val::Reg(to), ty);
+                }
             }
         }
         let a = self.left_reg(left);
-        let mut b = self.right_reg(right);
-        if op == Tok::Slash || op == Tok::Percent {
-            if let Val::Const(_) = right.val {
-            } else {
-                self.emit_a(IE, b, 0);
-                self.emit(ORIGIN + self.panic_at());
-            }
-        }
-        if shift && (ty == U8 || ty == U16) && b != 1 {
-            // rustc keeps only as many bits of the count as there can be
-            self.emit_bc(MV, 3, b);
-            self.number(1, if ty == U8 { 7 } else { 15 });
-            self.emit_bc(AN, 3, 1);
-            b = 3;
+        let b = self.right_reg(right);
+        if divides && !check && !known {
+            self.emit_a(IE, b, 0);
+            self.emit(ORIGIN + self.panic_at());
         }
         self.top = base;
         let to = self.new_reg();
-        match op {
-            Tok::Plus => self.emit_abc(AD, to, a, b),
-            Tok::Minus => self.emit_abc(SU, to, a, b),
-            Tok::Star => self.emit_abc(MU, to, a, b),
-            Tok::Slash => self.emit_abc(DV, to, a, b),
-            Tok::Percent => self.emit_abc(MD, to, a, b),
-            Tok::And => self.two(AN, to, a, b),
-            Tok::Or => self.two(OR, to, a, b),
-            Tok::Xor => self.two(XR, to, a, b),
-            Tok::Shl => self.shift(SH, to, a, b),
-            _ => self.shift(SR, to, a, b),
-        }
-        self.narrow(to, ty)
+        // can it go wrong?
+        let can = check && if divides { !known || minus_one && kind & 1 == 0 } else { !shift || !known };
+        let w = match op {
+            Tok::Plus => AD,
+            Tok::Minus => SU,
+            Tok::Star => MU,
+            Tok::Slash => DV,
+            Tok::Percent => MD,
+            Tok::And => {
+                self.two(AN, to, a, b);
+                return plain(Val::Reg(to), ty);
+            }
+            Tok::Or => {
+                self.two(OR, to, a, b);
+                return plain(Val::Reg(to), ty);
+            }
+            Tok::Xor => {
+                self.two(XR, to, a, b);
+                return plain(Val::Reg(to), ty);
+            }
+            _ => {
+                let mut by = b;
+                if to == b && to != a {
+                    self.emit_bc(MV, 3, b);
+                    by = 3;
+                }
+                self.send(to, a);
+                self.emit_typed(if op == Tok::Shl { SH } else { SR } | to << 4 | by, kind, can);
+                return plain(Val::Reg(to), ty);
+            }
+        };
+        self.made_at = self.pc;
+        self.emit_typed(w | to << 8 | a << 4 | b, kind, can);
+        self.renamed = self.pc;
+        plain(Val::Reg(to), ty)
     }
 
-    // Keep a narrow result within its declared width.
+    // Add a small number to a register, or take it away.
+    pub fn step(&mut self, r: u32, op: Tok, n: u32, kind: u32, check: bool) {
+        if n != 0 {
+            let n = if op == Tok::Plus { n } else { 0u32.wrapping_sub(n) };
+            self.emit_typed(AI | r << 8 | n & 0xFF, kind, check);
+        }
+    }
+
+    // Cut what is in a register to a type.
     fn narrow(&mut self, r: u32, ty: u32) -> Expr {
-        if ty == U8 || ty == U16 {
-            self.number(1, if ty == U8 { 255 } else { 65535 });
-            self.emit_bc(AN, r, 1);
+        let kind = self.kind(ty);
+        if kind < 5 {
+            self.emit_typed(MV | r << 4 | r, kind, false);
         }
         plain(Val::Reg(r), ty)
     }
@@ -411,40 +461,130 @@ impl Compiler {
         }
     }
 
-    fn shift(&mut self, op: u32, to: u32, a: u32, b: u32) {
-        if to == b && to != a {
-            self.emit_bc(MV, 3, b);
-            self.emit_bc(MV, to, a);
-            self.emit_bc(op, to, 3);
+    // Two numbers that are known now. Overflow is an error in Rust then, so it is here.
+    fn fold(&self, op: Tok, a: u32, b: u32, kind: u32, check: bool) -> u32 {
+        let mut n = 0;
+        let mut wrong = false;
+        let by = b & (8 << (kind - 1 >> 1)) - 1;
+        if kind & 1 == 0 {
+            let x = a as i32;
+            let y = b as i32;
+            let mut r = 0i32;
+            match op {
+                Tok::Plus => {
+                    r = x.wrapping_add(y);
+                    wrong = (y < 0) != (r < x);
+                }
+                Tok::Minus => {
+                    r = x.wrapping_sub(y);
+                    wrong = (y < 0) != (r > x) && y != 0;
+                }
+                Tok::Star => {
+                    r = x.wrapping_mul(y);
+                    wrong = x != 0 && (x == -1 && y == i32::MIN || r.wrapping_div(x) != y);
+                }
+                Tok::Slash => {
+                    r = x.wrapping_div(y);
+                    wrong = x == i32::MIN && y == -1;
+                }
+                Tok::Percent => {
+                    r = x.wrapping_rem(y);
+                    wrong = x == i32::MIN && y == -1;
+                }
+                Tok::Shr => r = x >> by,
+                _ => r = self.fold(op, a, b, 5, check) as i32,
+            }
+            n = r as u32;
         } else {
-            self.send(to, a);
-            self.emit_bc(op, to, b);
+            match op {
+                Tok::Plus => {
+                    n = a.wrapping_add(b);
+                    wrong = n < a;
+                }
+                Tok::Minus => {
+                    n = a.wrapping_sub(b);
+                    wrong = a < b;
+                }
+                Tok::Star => {
+                    n = a.wrapping_mul(b);
+                    wrong = b != 0 && n / b != a;
+                }
+                Tok::Slash => n = a / b,
+                Tok::Percent => n = a % b,
+                Tok::And => n = a & b,
+                Tok::Or => n = a | b,
+                Tok::Xor => n = a ^ b,
+                Tok::Shl => n = a << by,
+                _ => n = a >> by,
+            }
         }
-    }
-
-    // A sum of two numbers in the source. Overflow is an error in Rust, so it is here.
-    fn fold(&self, op: Tok, a: u32, b: u32) -> u32 {
-        let wrong = match op {
-            Tok::Plus => a > 4294967295 - b,
-            Tok::Minus => a < b,
-            Tok::Star => b != 0 && a > 4294967295 / b,
-            _ => false,
-        };
-        if wrong {
+        let fits = cut(kind, n);
+        if check && op != Tok::Shl && (wrong || fits != n) {
             self.fail(Why::Number);
         }
-        match op {
-            Tok::Plus => a + b,
-            Tok::Minus => a - b,
-            Tok::Star => a * b,
-            Tok::Slash => a / b,
-            Tok::Percent => a % b,
-            Tok::And => a & b,
-            Tok::Or => a | b,
-            Tok::Xor => a ^ b,
-            Tok::Shl => a << b,
-            _ => a >> b,
+        fits
+    }
+
+    // `-e`
+    pub fn minus(&mut self, e: Expr) -> Expr {
+        if self.halved {
+            self.halved = false;
+            return e;
         }
+        let e = self.through(e);
+        let ty = self.real(e.ty);
+        self.number_type(ty);
+        self.note_open(ty, SIGNED | MATTERS);
+        if let Val::Const(n) = e.val {
+            let less = 0u32.wrapping_sub(n);
+            if ty == NUM && n <= 0x80000000 {
+                return plain(Val::Const(less), NEG);
+            }
+            if self.kind(ty) & 1 == 1 {
+                self.fail(if ty == NUM { Why::Number } else { Why::Mismatch });
+            }
+            if less == n && n != 0 || !in_range(self.kind(ty), less, true) {
+                self.fail(Why::Number);
+            }
+            return plain(Val::Const(less), ty);
+        }
+        if self.kind(ty) & 1 == 1 && ty != NEVER {
+            self.fail(Why::Mismatch);
+        }
+        let from = self.any_reg(e);
+        let to = if self.is_temp(from) { from } else { self.new_reg() };
+        self.made_at = self.pc;
+        self.emit_typed(SU | to << 8 | from, self.kind(ty), true);
+        self.renamed = self.pc;
+        plain(Val::Reg(to), ty)
+    }
+
+    // x.wrapping_add(y) and the like.
+    pub fn wrapping(&mut self, e: Expr, name: u32, base: u32) -> Expr {
+        let ty = self.real(e.ty);
+        let left = self.hold(e);
+        let left = self.park(left);
+        self.expect(Tok::LParen);
+        if name == N_WRAPPING_NEG {
+            self.expect(Tok::RParen);
+            return self.arithmetic(Tok::Minus, plain(Val::Const(0), ty), left, base, false);
+        }
+        let op = match name {
+            N_WRAPPING_ADD => Tok::Plus,
+            N_WRAPPING_SUB => Tok::Minus,
+            N_WRAPPING_MUL => Tok::Star,
+            N_WRAPPING_DIV => Tok::Slash,
+            N_WRAPPING_REM => Tok::Percent,
+            N_WRAPPING_SHL => Tok::Shl,
+            _ => Tok::Shr,
+        };
+        let want = if op == Tok::Shl || op == Tok::Shr { U32 } else { ty };
+        self.wants(want);
+        let right = self.inside();
+        self.check_value(right, want);
+        self.take(Tok::Comma);
+        self.expect(Tok::RParen);
+        self.arithmetic(op, left, right, base, false)
     }
 
     fn cast(&mut self) -> Expr {
@@ -453,17 +593,23 @@ impl Compiler {
             self.advance();
             let from = self.real(e.ty);
             let to = self.read_type();
-            let small = self.one[from as usize] && !self.is_ref(from) && from != STR && from != BYTES;
-            if !small || !self.is_number(to) && !(to == CHAR && from == U8) && to != from {
+            let number = from == NUM || from == NEG;
+            let small = self.one[from as usize] && !self.is_ref(from) && from != STR && from != BYTES && !self.is_made(from);
+            if !small || !self.is_number(to) && !(to == CHAR && (from == U8 || number)) && to != from {
                 self.fail(Why::Mismatch);
             }
-            self.used(from);
+            if number {
+                // it is taken as one of that type from the start
+                let of = if to == CHAR { U8 } else { to };
+                self.check_value(e, of);
+            }
             if let Val::Test(_) = e.val {
                 e = self.hold(e);
             }
-            if (to == U8 || to == U16) && from != to && from != BOOL {
+            let kind = self.kind(to);
+            if kind < 5 && from != to && from != BOOL && !(from == U8 && kind > 2) {
                 if let Val::Const(n) = e.val {
-                    e = plain(Val::Const(n & if to == U8 { 255 } else { 65535 }), to);
+                    e = plain(Val::Const(cut(kind, n)), to);
                 } else {
                     let r = self.to_reg(e);
                     e = self.narrow(r, to);
@@ -478,9 +624,16 @@ impl Compiler {
     fn unary(&mut self) -> Expr {
         match self.tok {
             Tok::Not => {
+                let hint = if self.at == self.want_at { self.want } else { NONE };
                 self.advance();
                 let e = self.unary();
-                self.not(e)
+                self.not(e, hint)
+            }
+            Tok::Minus => {
+                self.advance();
+                self.minus_at = self.at;
+                let e = self.unary();
+                self.minus(e)
             }
             Tok::Star => {
                 self.advance();
@@ -502,6 +655,8 @@ impl Compiler {
     }
 
     pub fn reference(&mut self, e: Expr, change: bool) -> Expr {
+        let mut e = e;
+        e.ty = self.open_value(e);
         let ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, e.ty, 0);
         let r = match e.val {
             Val::Local(_) | Val::Fixed(_) | Val::At(_, _) => self.address(e.val),
@@ -524,16 +679,18 @@ impl Compiler {
         plain(Val::Reg(r), ty)
     }
 
-    fn not(&mut self, e: Expr) -> Expr {
-        let ty = self.real(e.ty);
+    fn not(&mut self, e: Expr, hint: u32) -> Expr {
+        let mut ty = self.real(e.ty);
         if self.is_number(ty) {
             // what it is depends on how many bits there are
-            if ty == NUM {
-                self.fail(Why::NoType);
+            if ty == NUM || ty == NEG {
+                let want = if hint != NONE && self.is_number(hint) { hint } else { I32 };
+                self.check_value(e, want);
+                ty = if want == I32 { NEG } else { self.real(want) };
             }
             self.used(ty);
             if let Val::Const(n) = e.val {
-                return plain(Val::Const(if ty == U8 { 255 - n } else if ty == U16 { 65535 - n } else { !n }), ty);
+                return plain(Val::Const(cut(self.kind(ty), !n)), ty);
             }
             let from = self.any_reg(e);
             let mut r = from;
@@ -541,6 +698,9 @@ impl Compiler {
                 r = self.new_reg();
             }
             self.emit_bc(NT, r, from);
+            if self.kind(ty) & 1 == 0 {
+                return plain(Val::Reg(r), ty);
+            }
             return self.narrow(r, ty);
         }
         let mut e = self.test(e);
@@ -606,7 +766,7 @@ impl Compiler {
                     let m = self.find_member(e.ty, name, Member::Field);
                     self.check_member(m);
                     e.val = offset(e.val, self.member_at[m as usize]);
-                    e.ty = self.member_ty[m as usize] & 0xFF;
+                    e.ty = self.member_ty[m as usize] & 0xFFF;
                 }
             } else {
                 return e;
@@ -788,19 +948,23 @@ impl Compiler {
             Tok::Name => self.name(n, at),
             Tok::Num => {
                 // a type can come straight after the number
-                let mut ty = NUM;
-                if self.tok == Tok::Name && text(self.at - 1) >= 48 {
-                    ty = match self.num {
-                        N_U32 => U32,
-                        N_U16 => U16,
-                        N_USIZE => USIZE,
-                        N_U8 => U8,
-                        _ => NUM,
-                    };
-                    if ty == NUM || ty == U8 && n > 255 || ty == U16 && n > 65535 {
-                        self.fail(Why::Number);
+                if self.tok != Tok::Name || text(self.at - 1) < 48 {
+                    return plain(Val::Const(n), NUM);
+                }
+                let ty = number_name(self.num);
+                if ty == UNIT {
+                    self.fail(Why::Number);
+                }
+                self.advance();
+                let kind = self.kind(ty);
+                if !in_range(kind, n, false) {
+                    // -128i8 is right
+                    let less = 0u32.wrapping_sub(n);
+                    if at != self.minus_at || less < 0x80000000 || cut(kind, n) != less || !in_range(kind, less, true) {
+                        self.fail_at(Why::Number, at);
                     }
-                    self.advance();
+                    self.halved = true;
+                    return plain(Val::Const(less), ty);
                 }
                 plain(Val::Const(n), ty)
             }
@@ -923,7 +1087,7 @@ impl Compiler {
         }
         match kind {
             IS_CONST => {
-                let ty = self.global_ty[name as usize] & 0xFF;
+                let ty = self.global_ty[name as usize] & 0xFFF;
                 if ty == STR {
                     return self.string(self.string_at[val as usize], self.string_file[val as usize]);
                 }
@@ -932,7 +1096,13 @@ impl Compiler {
             IS_FN => self.call(val, plain(Val::Unit, UNIT), self.top),
             IS_TYPE => self.in_type(val, 0),
             IS_VARIANT => self.in_type(val, name),
-            _ => self.machine_call(name),
+            _ => {
+                let ty = number_name(name);
+                if ty != UNIT {
+                    return self.in_type(ty, 0);
+                }
+                self.machine_call(name)
+            }
         }
     }
 
@@ -998,6 +1168,22 @@ impl Compiler {
                 self.expect(Tok::PathSep);
             }
             name = self.expect_name();
+            if self.is_number(ty) {
+                if name >= N_MIN && name <= N_BITS {
+                    let kind = self.kind(ty);
+                    let bits = 8 << (kind - 1 >> 1);
+                    let sign = 1 << bits - 1; // the bit with the sign
+                    let n = match name {
+                        N_MIN => if kind & 1 == 1 { 0 } else { cut(kind, sign) },
+                        N_MAX => if kind & 1 == 1 { sign | sign - 1 } else { sign - 1 },
+                        _ => bits,
+                    };
+                    return plain(Val::Const(n), if name == N_BITS { U32 } else { ty });
+                }
+                if !self.prelude {
+                    self.load_prelude();
+                }
+            }
         } else if self.shape[ty as usize] == Shape::Template {
             self.fail(Why::NoType);
         }
@@ -1085,7 +1271,9 @@ impl Compiler {
                 key += 1;
             }
             self.hint = e.ty;
+            self.any_number = true;
             self.read_type();
+            self.any_number = false;
             self.exit();
             if !self.take(Tok::Comma) {
                 break;
@@ -1138,14 +1326,14 @@ impl Compiler {
             let name = self.expect_name();
             let m = self.find_member(ty, name, Member::Field) as usize;
             self.check_member(m as u32);
-            if !seen.add(self.member_ty[m] >> 8) {
+            if !seen.add(self.member_ty[m] >> 12) {
                 self.fail(Why::Twice);
             }
             // `a` is short for `a: a`
             if !self.take(Tok::Colon) {
                 self.reread(&mark);
             }
-            self.value_to(offset(place, self.member_at[m]), self.member_ty[m] & 0xFF);
+            self.value_to(offset(place, self.member_at[m]), self.member_ty[m] & 0xFFF);
             if !self.take(Tok::Comma) {
                 self.expect(Tok::RBrace);
                 break;
@@ -1216,8 +1404,13 @@ impl Compiler {
             of = self.inner[want as usize];
         }
         self.wants(of);
-        let first = self.inside();
+        let mut first = self.inside();
         let mut ty = self.real(first.ty);
+        if ty == NUM || ty == NEG {
+            ty = if of != NONE { self.real(of) } else { self.open(ty) };
+            self.check_value(first, ty);
+            first.ty = ty;
+        }
         if self.take(Tok::Semi) {
             let count = self.const_word();
             self.expect(Tok::RBracket);
@@ -1250,11 +1443,7 @@ impl Compiler {
             }
             self.wants(of);
             e = self.inside();
-            let before = ty;
             ty = self.both(ty, e.ty);
-            if before == NUM && (ty == U8 || ty == U16) {
-                self.fail(Why::NoType);
-            }
             self.check_value(e, ty);
         }
         self.expect(Tok::RBracket);
@@ -1362,4 +1551,9 @@ impl Expr {
         }
         false
     }
+}
+
+// Can this number be added or taken away with AI? In a type with a sign it can be below 0.
+pub fn is_small(n: u32, kind: u32) -> bool {
+    n < 128 || kind & 1 == 0 && n > 0xFFFFFF80
 }

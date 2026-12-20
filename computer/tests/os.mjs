@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // Tests the operating system on the model of the processor. Usage: node computer/tests/os.mjs
+//   C32=1         the one of C32
 //   SEED, EDITS   for the random edits
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { start, presses, SCREEN } from './os-type.mjs';
+import { start, presses, SCREEN, wide, c32 } from './os-type.mjs';
 
 const random = seed => () => (seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0, (seed >>> 0) / 2 ** 32);
 const ROWS = 19, WIDEST = 39;
 // where the files start: main.rs says
-const POOL = +fs.readFileSync(new URL('../os/main.rs', import.meta.url), 'utf8').match(/^const POOL: u16 = (0x\w+);/m)[1];
+const POOL = wide ? c32.map.POOL : +fs.readFileSync(new URL('../os/main.rs', import.meta.url), 'utf8').match(/^const POOL: u16 = (0x\w+);/m)[1], POOL_END = wide ? c32.map.POOL_END : 0x2800;
+const u16 = wide ? t => t.replaceAll('u16', 'u32') : t => t, program = f => u16(fs.readFileSync(new URL(`../os/programs/${f}.rs`, import.meta.url), 'latin1'));
 
 // What the editor should do, with a list of lines.
 class Editor {
@@ -41,13 +43,13 @@ const suites = {
     const rand = random(+(process.env.SEED || 1)), n = +(process.env.EDITS || 20000);
     const vm = start(), keys = [...presses('{Up}{Up}{Down}{Down}{Down}{Left}{Right}{Right}\n\n\n{}{} {Back}{Back}xyz;'), ...[10, 8, 8, 20, 20, 19, 18, 17]].filter(c => c !== 14);
     vm.type('e long\n');
-    const pool = vm.m.slice(POOL), ed = new Editor(String.fromCharCode(...pool.slice(1, 1 + pool[0])));
+    const pool = vm.m.slice(POOL, POOL_END), ed = new Editor(String.fromCharCode(...pool.slice(1, 1 + pool[0])));
     let most = 0, mode = 0;
     for (let i = 0; i < n; i++) {
       if (i % 400 === 0) mode = rand() * 3 | 0;
       // lines grow in one mode, the text gets shorter in another
       const r = rand(), c = mode === 1 && r < .4 ? 88 : mode === 2 && r < .4 ? 8 : mode === 0 && r < .1 ? 10 : keys[rand() * keys.length | 0];
-      if (ed.lines.join('\n').length > 0x2800 - POOL - 300 && c !== 8) continue;
+      if (ed.lines.join('\n').length > Math.min(POOL_END - POOL, 8000) - 300 && c !== 8) continue;
       most = Math.max(most, vm.press(c)); ed.key(c >= 65 && c <= 90 ? c + 32 : c);
       const text = ed.lines.join('\n'), got = String.fromCharCode(...vm.m.slice(POOL + 1, POOL + 1 + text.length));
       const cells = vm.m.slice(SCREEN.at, SCREEN.at + ROWS * 40), where = cells.findIndex(w => w & 512);
@@ -64,7 +66,7 @@ const suites = {
   files() {
     const rand = random(+(process.env.SEED || 1)), vm = start(), have = new Map(), n = 600;
     const fresh = 'use os::*;\n\nfn main() {\n    \n}\n', bottom = () => vm.screen().split('\n').slice(-3).join('\n');
-    for (const f of ['hello', 'guess', 'draw', 'primes']) have.set(f, fs.readFileSync(new URL(`../os/programs/${f}.rs`, import.meta.url), 'latin1'));
+    for (const f of ['hello', 'guess', 'draw', 'primes']) have.set(f, program(f));
     let full = 0;
     for (let i = 0; i < n; i++) {
       const name = rand() < .2 ? ['hello', 'guess', 'draw', 'primes'][rand() * 4 | 0] : 'f' + (rand() * 30 | 0), there = have.has(name);
@@ -76,7 +78,7 @@ const suites = {
         continue;
       }
       vm.type(`e ${name}\n`);
-      if (/no room/.test(bottom())) { full++; assert.ok(have.size === 24 || [...have.values()].join('').length > 3000, `${i}: ${have.size} files`); continue; }
+      if (/no room/.test(bottom())) { full++; assert.ok(have.size === 24 || !wide && [...have.values()].join('').length > 3000, `${i}: ${have.size} files`); continue; }
       const ed = new Editor(have.get(name) ?? fresh), rows = t => t.split('\n').slice(0, 19).map(l => l.trimEnd()).join('\n').trimEnd();
       assert.equal(vm.screen().split('\n').slice(0, 19).join('\n').trimEnd(), rows(ed.lines.join('\n')), `${i} edit ${name}`);
       for (let k = rand() * 40 | 0; k > 0; k--) { const c = rand() < .1 ? 10 : rand() < .2 ? 20 : 49 + (rand() * 9 | 0); vm.press(c); ed.key(c); }
@@ -102,7 +104,7 @@ const suites = {
     vm.type('{Esc}e mine\n');
     assert.match(vm.screen(), /^use os::\*;\n\nfn main\(\) \{\n {4}abc/);
     // a program that never stops calling itself fills the stack, and that is a fault
-    vm.type('{Esc}e deep\n{Down}{Down}{Down}f(1);{Down}{Down}\nfn f(n: u16) {\nf(n + 1);\n}{Esc}');
+    vm.type('{Esc}e deep\n{Down}{Down}{Down}f(1);{Down}{Down}\nfn f(n: u16) {\nf(n + 1);\n}{Esc}'.replaceAll('u16', wide ? 'u32' : 'u16'));
     vm.type('c\nrun deep\n');
     for (let i = 0; i < 400 && !vm.halt; i++) vm.run(100000);
     assert.ok(vm.fault, 'it should stop with a fault');
@@ -119,7 +121,7 @@ const suites = {
   // The messages for the compiler's errors are in the same order as its enum Why.
   reasons() {
     const read = f => fs.readFileSync(new URL(f, import.meta.url), 'utf8');
-    const why = read('../rust/compiler/main.rs').match(/enum Why \{([^}]*)\}/)[1].split(',').map(t => t.trim()).filter(Boolean);
+    const why = read(wide ? '../rust32/compiler/main.rs' : '../rust/compiler/main.rs').match(/enum Why \{([^}]*)\}/)[1].split(',').map(t => t.trim()).filter(Boolean);
     const arms = [...read('../os/main.rs').match(/fn reason[^]*?\n\}/)[0].matchAll(/^ +(\d+) => /gm)].map(m => +m[1]);
     assert.deepEqual(arms, Array.from({ length: why.length - 1 }, (_, i) => i + 1), `enum Why has ${why.length - 1} reasons`);
     return `${arms.length} messages for ${why.length - 1} reasons`;
@@ -128,17 +130,19 @@ const suites = {
   // Then rustc builds the program itself, with the system's functions as a library, and the
   // screen has to be the same.
   async programs() {
-    const { compile, rustc, tmp } = await import('./rust-build.mjs'), { user, place } = await import('../os/seed.mjs');
+    const { compile, rustc, tmp } = wide ? await import('../rust32/build.mjs') : await import('./rust-build.mjs');
+    const { user, place = { REPORT: c32.map?.REPORT } } = wide ? c32 : await import('../os/seed.mjs'), checks = wide ? 'on' : 'off';
     const at = f => new URL('../os/' + f, import.meta.url).pathname, lib = path.join(tmp, 'lib.rs');
-    fs.writeFileSync(lib, `#[path = "${at('../rust/machine.rs')}"] pub mod machine;\n#[path = "${at('os.rs')}"] mod shared;\npub use shared::*;\n`);
-    const made = spawnSync('rustc', ['--edition', '2021', '-O', '-C', 'overflow-checks=off', '-A', 'warnings', '--crate-type', 'rlib', '--crate-name', 'os', '-o', path.join(tmp, 'libos.rlib'), lib], { encoding: 'utf8' });
+    const shared = wide ? path.join(tmp, 'shared.rs') : at('os.rs'); if (wide) fs.writeFileSync(shared, c32.source('os.rs'));
+    fs.writeFileSync(lib, `#[path = "${at(wide ? '../rust32/machine.rs' : '../rust/machine.rs')}"] pub mod machine;\n#[path = "${shared}"] mod shared;\npub use shared::*;\n`);
+    const made = spawnSync('rustc', ['--edition', '2021', '-O', '-C', 'overflow-checks=' + checks, '-A', 'warnings', '--crate-type', 'rlib', '--crate-name', 'os', '-o', path.join(tmp, 'libos.rlib'), lib], { encoding: 'utf8' });
     assert.equal(made.status, 0, made.stderr);
-    const cases = [['hello', ''], ['primes', ''], ['guess', '50\n2{Back}75\n12\n88\n1\n2\n3\n'], ['draw', '{Right}{Right}{Down}{Down} {Left}{Left} {Up}{Up}{Up}{Esc}'], ...extra.map((t, i) => [t, ''])];
+    const cases = [['hello', ''], ['primes', ''], ['guess', '50\n2{Back}75\n12\n88\n1\n2\n3\n'], ['draw', '{Right}{Right}{Down}{Down} {Left}{Left} {Up}{Up}{Up}{Esc}'], ...extra.map(t => [u16(t), ''])];
     const said = [];
     for (const [what, keys] of cases) {
-      const own = what.includes('\n'), file = own ? path.join(tmp, 'p.rs') : at(`programs/${what}.rs`);
-      if (own) fs.writeFileSync(file, what);
-      const vm = start(), text = fs.readFileSync(file, 'latin1'), files = [file, at('library.rs')];
+      const own = what.includes('\n'), file = own || wide ? path.join(tmp, 'p.rs') : at(`programs/${what}.rs`);
+      if (own || wide) fs.writeFileSync(file, own ? what : program(what));
+      const vm = start(), text = fs.readFileSync(file, 'latin1'), files = [file, wide ? c32.library : at('library.rs')];
       if (own) {
         // type it: the editor puts in the spaces
         vm.type('e p\n' + '{Down}'.repeat(5) + '{Back}'.repeat(40) + '{Esc}');
@@ -149,7 +153,7 @@ const suites = {
       }
       vm.type(`clear\nrun ${own ? 'p' : what}`);
       // the last Enter makes the seed of random() 0, as it is with rustc
-      vm.m[0xdcde] = -10 * 31711 & 65535;
+      if (wide) vm.m[c32.map.SEED] = Math.imul(-10, 0xbdef7bdf); else vm.m[0xdcde] = -10 * 31711 & 65535;
       const steps = vm.type('\n'), c = compile(file, user, files);
       const why = vm.m[place.REPORT];
       if (c.error) { assert.ok(why, what); assert.match(vm.screen(), new RegExp(`Line ${c.line}: `)); said.push(vm.screen().split('\n')[2]); continue; }
@@ -159,7 +163,7 @@ const suites = {
       // halt() writes memory out, so there it ends with that
       const hosted = path.join(tmp, 'hosted.rs');
       fs.writeFileSync(hosted, text.replace('fn main()', 'fn main() {\n    inner();\n    halt()\n}\n\nfn inner()'));
-      const exe = path.join(tmp, 'p'), r = spawnSync('rustc', ['--edition', '2021', '-O', '-C', 'overflow-checks=off', '-A', 'warnings', '-A', 'unconditional_panic', '--extern', 'os=' + path.join(tmp, 'libos.rlib'), '-o', exe, hosted], { encoding: 'utf8' });
+      const exe = path.join(tmp, 'p'), r = spawnSync('rustc', ['--edition', '2021', '-O', '-C', 'overflow-checks=' + checks, '-A', 'warnings', '-A', 'unconditional_panic', '--extern', 'os=' + path.join(tmp, 'libos.rlib'), '-o', exe, hosted], { encoding: 'utf8' });
       assert.equal(r.status, 0, r.stderr);
       said.push(`${own ? 'own' : what} ${c.code.length} words, ${steps} instructions`);
       const out = path.join(tmp, 'mem');
@@ -168,7 +172,7 @@ const suites = {
       if (h.status === 101) { assert.match(vm.screen(), /The program panicked/); said.push('panics in both'); continue; }
       assert.equal(h.status, 0, h.stderr);
       const m = fs.readFileSync(out); fs.rmSync(out);
-      const cells = Array.from({ length: 800 }, (_, i) => m.readUInt16LE(2 * (SCREEN.at + i)) & 511), q = ' ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█';
+      const cells = Array.from({ length: 800 }, (_, i) => (wide ? m.readUInt32LE(4 * (SCREEN.at + i)) : m.readUInt16LE(2 * (SCREEN.at + i))) & 511), q = ' ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█';
       const host = cells.map(c => c >= 256 ? q[c - 256] : c > 31 ? String.fromCharCode(c) : ' ').join('').match(/.{40}/g).map(l => l.trimEnd()).join('\n').trim();
       assert.ok(host && vm.screen().includes(host), `${what}\n${vm.screen()}\nwith rustc\n${host}`);
       said.push('the screen is the same');
@@ -177,11 +181,12 @@ const suites = {
   },
   // Everything in boot.hex comes out the same from the compiler when it runs on the processor.
   async image() {
-    const { compile, build, sources, result, withPrelude } = await import('./rust-build.mjs'), { user, at } = await import('../os/seed.mjs');
+    const { compile, build, sources, result, withPrelude } = wide ? await import('../rust32/build.mjs') : await import('./rust-build.mjs');
+    const { user, at = { COMPILER: c32.map?.COMPILER } } = wide ? c32 : await import('../os/seed.mjs');
     const { cpu } = await import('./processor.mjs'), { boot } = await import('./os-type.mjs');
     const say = [];
-    for (const [what, by, main, from] of [['the system', build(), new URL('../os/main.rs', import.meta.url).pathname, 0], ['the compiler', build({ ORIGIN: at.COMPILER }), user.main, at.COMPILER]]) {
-      const files = withPrelude(sources(main), by.place), vm = cpu(compile(by.main).code, files.map(f => f ? fs.readFileSync(f) : Buffer.alloc(0)));
+    for (const [what, by, main, from] of [['the system', build(), wide ? c32.main : new URL('../os/main.rs', import.meta.url).pathname, 0], ['the compiler', build({ ORIGIN: at.COMPILER }), user.main, at.COMPILER]]) {
+      const files = withPrelude(sources(main), by.place), vm = cpu(compile(by.main).code, files.map(f => f ? fs.readFileSync(f) : Buffer.alloc(0)), ...wide ? [262144, true] : []);
       while (!vm.halt) vm.run(1000);
       const { code, error } = result(vm.m, files);
       assert.ok(!error, error); code.forEach((w, i) => assert.equal(boot[from + i], w, `${what}, word ${i}`));

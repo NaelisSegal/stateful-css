@@ -1,6 +1,7 @@
 // Blocks, statements, if, match and loops.
 use super::*;
 use code::*;
+use expr::*;
 
 // For `+=` this is `+`, for `=` it is `=`, and for anything else it is the end.
 fn set_operator(tok: Tok) -> Tok {
@@ -39,15 +40,15 @@ impl Compiler {
     // A block, or a side of an if or match, is over. Put its value where all of them put theirs:
     // in the next register, or in the first free place of the frame as it was before.
     fn settle_value(&mut self, e: Expr, before: &Mark) -> Expr {
-        let ty = self.real(e.ty);
+        // which number it is isn't known any more after this, so it is checked now
+        let ty = self.open_value(e);
+        let ty = self.real(ty);
         if self.size[ty as usize] == 0 && !self.is_array(ty) {
             self.drop_value(e);
             return plain(Val::Unit, ty);
         }
         if self.one[ty as usize] {
             let r = self.to_reg(e);
-            // which number it is isn't known any more, so it can't be checked later
-            let ty = self.open(ty);
             return plain(Val::Reg(r), ty);
         }
         self.frame = before.frame;
@@ -181,8 +182,8 @@ impl Compiler {
         } else {
             let end = self.at;
             self.at = start;
-            ty = self.real(e.ty);
-            ty = self.open(ty);
+            ty = self.open_value(e);
+            ty = self.real(ty);
             self.at = end;
         }
         if e.ty == NEVER || ty == UNIT {
@@ -305,20 +306,22 @@ impl Compiler {
         let ty = self.real(place.ty);
         if let Val::Var(v) = place.val {
             if let Val::Const(n) = e.val {
-                if (op == Tok::Plus || op == Tok::Minus) && n != 0 && ty != U8 && ty != U16 {
+                if op == Tok::Plus || op == Tok::Minus {
                     self.check_value(e, ty);
                     if !self.is_number(ty) {
                         self.fail(Why::Mismatch);
                     }
-                    self.used(ty);
-                    self.add_number(v, if op == Tok::Plus { n } else { 4294967295 - n + 1 });
-                    self.var_writes += 1;
-                    self.renamed = 0;
-                    return;
+                    let kind = self.kind(ty);
+                    if is_small(n, kind) {
+                        self.used(ty);
+                        self.step(v, op, n, kind, true);
+                        self.var_writes += 1;
+                        return;
+                    }
                 }
             }
         }
-        let sum = self.arithmetic(op, plain(place.val, ty), e, top);
+        let sum = self.arithmetic(op, plain(place.val, ty), e, top, true);
         self.set(place.val, sum);
     }
 
@@ -411,6 +414,7 @@ impl Compiler {
         while self.is_ref(e.ty) {
             e = self.follow(e);
         }
+        e.ty = self.open_value(e);
         let ty = self.real(e.ty);
         self.used(ty);
         if self.one[ty as usize] && !by_ref {
@@ -578,7 +582,7 @@ impl Compiler {
                 high = low;
                 if self.take(Tok::DotDotSame) {
                     high = self.constant(ty);
-                    if high < low {
+                    if self.kind(ty) & 1 == 0 && (high as i32) < low as i32 || self.kind(ty) & 1 == 1 && high < low {
                         self.fail(Why::Number);
                     }
                 }
@@ -597,17 +601,18 @@ impl Compiler {
                 }
             } else {
                 let mut no = 0;
-                if low != 0 {
+                let sign = if self.kind(ty) & 1 == 0 { 6 << KIND_AT } else { 0 };
+                if low != 0 || sign != 0 {
                     self.number(1, low);
-                    no = self.jump(BL | s.r << 4 | 1, 0);
+                    no = self.jump(sign | BL | s.r << 4 | 1, 0);
                 }
                 self.number(1, high);
                 if !more {
-                    no = self.jump(BL | 1 << 4 | s.r, no);
+                    no = self.jump(sign | BL | 1 << 4 | s.r, no);
                     self.land(yes);
                     return no;
                 }
-                yes = self.jump(BA | 1 << 4 | s.r, yes);
+                yes = self.jump(sign | BA | 1 << 4 | s.r, yes);
                 self.land(no);
             }
         }
@@ -615,7 +620,14 @@ impl Compiler {
 
     // A number in a pattern.
     fn constant(&mut self, ty: u32) -> u32 {
-        let e = self.primary();
+        let less = self.take(Tok::Minus);
+        if less {
+            self.minus_at = self.at;
+        }
+        let mut e = self.primary();
+        if less {
+            e = self.minus(e);
+        }
         self.check_value(e, ty);
         self.const_value(e)
     }
@@ -843,12 +855,14 @@ impl Compiler {
         if !self.is_number(ty) {
             self.fail(Why::Mismatch);
         }
-        if ty == NUM {
+        if ty == NUM || ty == NEG {
             let end = self.at;
             self.at = start;
-            ty = self.open(NUM);
+            ty = self.open(ty);
             self.at = end;
         }
+        self.check_value(from, ty);
+        self.check_value(to, ty);
         // if the body may change its variable, the count is kept apart
         let count = self.new_home(if can_set || each { 0 } else { name }, ty);
         self.set(count, plain(from.val, ty));

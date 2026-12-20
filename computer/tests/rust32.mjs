@@ -1,80 +1,133 @@
-// Exercise the old Rust programs with the C32 machine API and compare against rustc.
+// The Rust compiler of C32 (rust32/compiler), built by rustc and run here. What it makes runs on
+// the reference processor. Every program is also built by rustc, as a debug build: both have to
+// leave the same words in memory, or both have to panic. What rustc turns down has to be turned
+// down here too, and what this compiler can't do it has to say.
+//
+//   node computer/tests/rust32.mjs                            everything, with 80 random programs
+//   node computer/tests/rust32.mjs programs wrong strict random large        some of it
+//   FUZZ=1000 SEED=5000 node computer/tests/rust32.mjs random
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { compile, home, rustc, tmp, words } from '../rust32/build.mjs';
 import { cpu } from './processor.mjs';
+import { compile, home, rustcArgs, wasm32, tmp, words, withPrelude, sources, result, build } from '../rust32/build.mjs';
+import { program } from './rust32-random.mjs';
+import { single, modules, right, borrows } from './rust-strict.mjs';
+import { wrong, notYet } from './rust-wrong.mjs';
 
-const tests = path.resolve(home,'../rust/tests');
-const exe = path.join(tmp,'native'), out = path.join(tmp,'out.bin'), file = path.join(tmp,'program.rs');
-fs.copyFileSync(path.join(home,'machine.rs'),path.join(tmp,'machine.rs'));
-function check(name, source) {
-  fs.writeFileSync(file,source);
-  const built = rustc(file,exe,true);
-  assert.equal(built.status,0,built.stderr);
-  const native = spawnSync(exe,[],{env:{MACHINE_OUT:out}});
-  const a = compile(file);
-  assert.ok(!a.error,name+' '+JSON.stringify(a.error && a));
-  const v = cpu(a.code,[[]],262144,true);
-  v.run(1e7);
-  assert.ok(v.halt);
-  if (name.startsWith('panic_')) {
-    assert.equal(native.status,101);
-    assert.deepEqual([v.fault,v.pc],[1,3]);
-  } else {
-    assert.equal(native.status,0,native.stderr.toString());
-    assert.equal(v.fault,0);
-    const m = words(out);
-    for (const [lo,hi] of [[0xd000,0x10000],[0x30000,0x30100],[0x3ffff,0x40000]]) {
-      assert.deepEqual(v.m.slice(lo,hi),m.slice(lo,hi),name);
-    }
-  }
-  console.log(name,'ok');
+const self = new URL(import.meta.url).pathname, only = process.argv.slice(2), part = n => !only.length || only.includes(n), odd = [];
+const LANES = +(process.env.LANES ?? Math.min(6, os.availableParallelism() - 2));
+const run = (exe, args, env = {}) => new Promise(done => execFile(exe, args, { env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env }, encoding: 'utf8' }, (e, stdout, stderr) => done({ status: e ? e.code ?? 'killed' : 0, stdout, stderr })));
+// Do something with every item, a few at a time.
+async function each(list, f) {
+  let next = 0; const out = [];
+  await Promise.all(Array.from({ length: LANES }, async () => { while (next < list.length) { const i = next++; out[i] = await f(list[i], i); } }));
+  return out;
 }
-for (const name of fs.readdirSync(tests).filter(n=>n.endsWith('.rs'))) {
-  check(name,fs.readFileSync(path.join(tests,name),'utf8').replace('../machine.rs','machine.rs').replaceAll('u16','u32'));
+let folders = 0;
+// Write a program in a folder of its own: { main: text, module: text }
+function write(files) {
+  const dir = path.join(tmp, 'p' + folders++); fs.mkdirSync(dir);
+  for (const [k, t] of Object.entries(files)) if (typeof t === 'string') fs.writeFileSync(path.join(dir, k + '.rs'), t);
+  return path.join(dir, 'main.rs');
 }
-check('widths',`mod machine;
-use machine::*;
-fn main() {
-    store(0x30006, 0xFFFF0001u32);
-    let a = load(0x30006);
-    let mut n = a as u16;
-    n -= 2;
-    store(0x30000, n as u32);
-    store(0x30001, (!n) as u32);
-    store(0x30002, a * a);
-    store(0x30003, a >> 31);
-    store(0x30004, a << 17);
-    store(0x30005, 4294967295u32 / a);
-    store(0x3FFFF, load(0x30002));
-    halt();
-}`);
-for (const literal of ['4294967296u32','65536u16','256u8']) {
-  fs.writeFileSync(file,`fn main() { let a = ${literal}; }`);
-  assert.equal(compile(file).error,'Number');
+const tidy = file => fs.rmSync(path.dirname(file), { recursive: true, force: true });
+const native = (file, strict = false, wasm = false) => run('rustc', wasm ? wasm32(rustcArgs(file, file + '.exe', true)) : strict ? ['--edition', '2021', '-A', 'warnings', '-o', file + '.exe', file] : rustcArgs(file, file + '.exe', true));
+// What rustc made, when it is for wasm32. A panic is a trap there.
+if (process.argv[2] === 'wasm') {
+  const { WASI } = await import('node:wasi'), [file, out] = process.argv.slice(3), dir = path.dirname(out);
+  const wasi = new WASI({ version: 'preview1', args: [], env: { MACHINE_OUT: '/out/' + path.basename(out) }, preopens: { '/out': dir } });
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(file), wasi.getImportObject());
+  let code = 0; try { code = wasi.start(instance); } catch (e) { if (!(e instanceof WebAssembly.RuntimeError)) throw e; code = 101; }
+  process.exit(code);
+}
+const usual = build(), head = `#[path = "${home}/machine.rs"]\nmod machine;\nuse machine::*;\n`;
+async function here(file) {
+  const out = file + '.out', all = withPrelude(sources(file));
+  const r = await run(usual.exe, [], { MACHINE_TEXT: all.join(':'), MACHINE_OUT: out });
+  if (r.status) return { error: 'the compiler broke: ' + r.stderr };
+  return result(words(out), all);
+}
+// Run it both ways. Gives what is different, or the numbers of words and steps.
+async function same(file, c, limit = 5e7, wasm = false) {
+  const vm = cpu(c.code, [[]], 262144, true); let n = 0;
+  while (!vm.halt && n < limit) { vm.run(1000); n += 1000; }
+  if (!vm.halt) return { long: true };
+  const r = wasm ? await run(process.execPath, ['--no-warnings', self, 'wasm', file + '.exe', file + '.mem']) : await run(file + '.exe', [], { MACHINE_OUT: file + '.mem' });
+  if (r.status === 101 || vm.fault) return r.status === 101 && vm.fault === 1 && vm.pc === 3 ? { panics: 1, words: c.code.length, steps: n }
+    : { odd: `rustc ${r.status === 101 ? 'panics: ' + r.stderr : 'does not panic'}, here fault ${vm.fault} at ${vm.pc}` };
+  if (r.status) return { odd: 'rustc\'s stopped with ' + r.status + r.stderr };
+  const want = words(file + '.mem');
+  for (const [a, b] of [[0xd000, 0xe000], [0x3ffff, 0x40000]]) for (let i = a; i < b; i++)
+    if (vm.m[i] !== want[i]) return { odd: `word ${i.toString(16)} is ${vm.m[i]} and not ${want[i]}` };
+  return { panics: 0, words: c.code.length, steps: n };
 }
 
-// Cross both the old 16-bit address limit and the old collision between
-// unresolved jump links and short opcodes. Each module fits in one text file.
-const modules = ['a','b','c','d'];
-for (const name of modules) {
-  const body = '    store(0x30000, x);\n'.repeat(90);
-  fs.writeFileSync(path.join(tmp,name+'.rs'),'use super::*;\n'+Array.from({length:60},(_,i)=>
-    `pub fn ${name}${i}(x: u32) {\n${body}    if x == 7 { finish(); }\n}\n`).join(''));
+if (part('programs')) {
+  // the examples of the old compiler, with u32 where they had u16, and the ones written for this one
+  const old = path.resolve(home, '../rust/tests'), own = path.join(home, 'tests');
+  const list = [...fs.readdirSync(old).map(f => [f, fs.readFileSync(path.join(old, f), 'utf8').replaceAll('u16', 'u32')]),
+    ...fs.readdirSync(own).map(f => ['own/' + f, fs.readFileSync(path.join(own, f), 'utf8')])].filter(([f]) => f.endsWith('.rs') && !fs.existsSync(path.join(own, path.basename(f))) || f.startsWith('own/'));
+  await each(list, async ([name, text]) => {
+    const file = write({ main: text.replace('"../machine.rs"', `"${home}/machine.rs"`).replace('"../../rust/machine.rs"', `"${home}/machine.rs"`) });
+    const built = await native(file); if (built.status) return odd.push(`${name}: rustc: ${built.stderr}`);
+    const c = await here(file); if (c.error) return odd.push(`${name}: ${c.error} on line ${c.line} of ${c.file}`);
+    const r = await same(file, c); if (r.odd || r.long) return odd.push(`${name}: ${r.odd ?? 'runs on'}`);
+    const panics = path.basename(name).startsWith('panic'); if (panics !== !!r.panics) return odd.push(`${name}: ${r.panics ? 'panics' : 'no panic'}`);
+    console.log(`${name}: ok, ${r.words} words${r.panics ? ', panics in both' : ''}`); tidy(file);
+  });
 }
-fs.writeFileSync(file,`mod machine;
-use machine::*;
-${modules.map(n=>'mod '+n+';').join('\n')}
-use d::*;
-fn finish() { store(0x3FFFF, 123); }
-fn main() { d59(7); halt(); }
-`);
-const large = compile(file);
-assert.ok(!large.error,JSON.stringify(large.error && large));
-assert.ok(large.code.length > 65536);
-const v = cpu(large.code,[[]],262144,true);
-v.run(10000);
-assert.deepEqual([v.halt,v.fault,v.m[0x30000],v.m[0x3ffff]],[true,0,7,123]);
-console.log('High call and return ok,',large.code.length,'words');
+
+// The reasons that mean it can't do something yet
+const cant = /^(Too|NotYet$|NoType$|Order$)/;
+const wide = t => t.replaceAll('65536u16', '4294967296u32').replaceAll('65535', '4294967295').replaceAll('1 << 16', '1 << 32').replaceAll('u16', 'u32');
+async function judge(files, strict, why) {
+  const file = write(files), [r, c] = await Promise.all([native(file, strict), here(file)]), name = JSON.stringify(files.main.replace(head, ''));
+  if (c.error?.startsWith('the compiler broke')) odd.push(`${name}: ${c.error}`);
+  else if (r.status && !c.error) odd.push(`${name}: rustc turns it down and this doesn't: ${r.stderr.match(/error.*/)?.[0]}`);
+  else if (!r.status && c.error && !cant.test(c.error) && !why?.includes(c.error) && why?.[0] !== '') odd.push(`${name}: rustc takes it, and here it is ${c.error} on line ${c.line}`);
+  else if (r.status && why?.[0] && !why.includes(c.error)) odd.push(`${name}: ${c.error} and not ${why}`);
+  tidy(file);
+  return r.status ? 'wrong' : c.error ? 'not yet' : 'right';
+}
+const count = list => Object.entries(list.reduce((n, x) => ({ ...n, [x]: (n[x] ?? 0) + 1 }), {})).map(([k, n]) => `${n} ${k}`).join(', ');
+if (part('wrong')) {
+  const { changed, wrong: more } = await import('./rust32-wrong.mjs');
+  const all = [...wrong, ...notYet].map(([body, why]) => [wide(body), (changed[body] ?? why).split(' ')]).concat(more.map(([body, why]) => [body, why?.split(' ')]));
+  console.log('wrong:', count(await each(all, ([body, why]) => judge({ main: head + body }, true, why))));
+}
+if (part('strict')) {
+  const all = [...single.map(main => ({ main })), ...modules, ...right, ...borrows.map(main => ({ main }))].map(f => Object.fromEntries(Object.entries(f).filter(([, t]) => typeof t === 'string').map(([k, t]) => [k, (k === 'main' ? head : '') + wide(t)])));
+  // finding these takes a borrow checker
+  const known = new Set(borrows.map(b => head + wide(b)));
+  const before = odd.length, got = await each(all, f => judge(f, false));
+  for (let i = odd.length - 1; i >= before; i--) if ([...known].some(k => odd[i].startsWith(JSON.stringify(k.replace(head, ''))))) odd.splice(i, 1);
+  console.log('strict:', count(got));
+}
+
+if (part('random')) {
+  const first = +(process.env.SEED ?? 1), n = +(process.env.FUZZ ?? 80), seen = {}; let panics = 0, steps = 0;
+  const note = k => { seen[k] = (seen[k] ?? 0) + 1; };
+  await each(Array.from({ length: n }, (_, i) => first + i), async seed => {
+    const text = program(seed), wasm = /\b[ui]size\b/.test(text.slice(text.indexOf('struct P'), text.indexOf('struct Q'))), file = write({ main: text }), keep = what => { odd.push(`random ${seed}: ${what}`); if (process.env.KEEP) fs.copyFileSync(file, path.join(process.env.KEEP, seed + '.rs')); };
+    const [built, c] = await Promise.all([native(file, false, wasm), here(file)]);
+    if (built.status) { if (/error\[E0(499|50\d|38\d|59\d)\]/.test(built.stderr)) note('borrowed'); else keep('rustc: ' + built.stderr.slice(0, 500)); }
+    else if (c.error) { if (cant.test(c.error)) { note(c.error); if (process.env.FIND === c.error) keep(`${c.error} on line ${c.line}`); } else if (/^(Zero|Number)$/.test(c.error) && (await native(file, true)).status) note('known to panic'); else keep(`${c.error} on line ${c.line}`); }
+    else { const r = await same(file, c, 2e6, wasm); if (r.odd) keep(r.odd); else if (r.long) note('too long'); else { note('same'); panics += r.panics; steps += r.steps; } }
+    tidy(file);
+  });
+  console.log(`random: ${n} programs, ${steps} instructions, ${panics} panic in both;`, seen);
+}
+
+if (part('large')) {
+  // Past the old 16-bit limits. Each module fits in one text file.
+  const names = ['a', 'b', 'c', 'd'], files = { main: `mod machine;\nuse machine::*;\n${names.map(n => 'mod ' + n + ';').join('\n')}\nuse d::*;\nfn finish() { store(0x3FFFF, 123); }\nfn main() { d59(7); halt(); }\n` };
+  for (const n of names) files[n] = 'use super::*;\n' + Array.from({ length: 60 }, (_, i) => `pub fn ${n}${i}(x: u32) {\n${'    store(0x30000, x);\n'.repeat(90)}    if x == 7 { finish(); }\n}\n`).join('');
+  const c = compile(write(files)); assert.ok(!c.error, JSON.stringify(c)); assert.ok(c.code.length > 65536);
+  const v = cpu(c.code, [[]], 262144, true); v.run(10000);
+  assert.deepEqual([v.halt, v.fault, v.m[0x30000], v.m[0x3ffff]], [true, 0, 7, 123]);
+  console.log('large: ok,', c.code.length, 'words');
+}
+if (odd.length) { console.log(odd.slice(0, +(process.env.SHOW ?? 40)).join('\n')); console.log(odd.length, 'wrong'); process.exitCode = 1; }

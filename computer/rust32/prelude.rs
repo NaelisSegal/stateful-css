@@ -1,4 +1,4 @@
-// as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while self Self static super crate _ u8 u32 usize bool char str machine main derive Clone Copy PartialEq len as_bytes text text_len text_file load store copy halt call key os allow path clone Option Result Vec Box heap size_of cast take panic assert u16
+// as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while self Self static super crate _ u8 u32 usize bool char str u16 i8 i16 i32 isize machine main derive Clone Copy PartialEq len as_bytes text text_len text_file load store copy halt call key __int __signed __unsigned os allow path clone Option Result Vec Box heap size_of cast take panic assert wrapping_add wrapping_sub wrapping_mul wrapping_neg wrapping_div wrapping_rem wrapping_shl wrapping_shr MIN MAX BITS
 // The line above is the compiler's: the words it knows, in the order of their numbers in main.rs.
 //
 // What a program can use without saying where it is from: Option, Result, Box, Vec and String. The compiler
@@ -374,5 +374,256 @@ impl String {
 
     pub fn eq(&self, other: &str) -> bool {
         self.as_str() == other
+    }
+}
+
+// ---- numbers ----
+
+// The methods that every number type has. `Self` is the type. wrapping_add and the like are in
+// the compiler.
+pub struct __int {
+    n: u32,
+}
+
+impl __int {
+    pub fn min(self, other: Self) -> Self {
+        if other < self { other } else { self }
+    }
+
+    pub fn max(self, other: Self) -> Self {
+        if other < self { self } else { other }
+    }
+
+    pub fn clamp(self, low: Self, high: Self) -> Self {
+        assert!(low <= high);
+        if self < low { low } else if self > high { high } else { self }
+    }
+
+    pub fn pow(self, by: u32) -> Self {
+        let mut n: Self = 1;
+        let mut square = self;
+        let mut left = by;
+        while left != 0 {
+            if left & 1 == 1 {
+                n *= square;
+            }
+            left >>= 1;
+            if left != 0 {
+                square *= square;
+            }
+        }
+        n
+    }
+
+    pub fn rem_euclid(self, by: Self) -> Self {
+        let left = self % by;
+        if left < 0 { if by < 0 { left - by } else { left + by } } else { left }
+    }
+
+    pub fn div_euclid(self, by: Self) -> Self {
+        let n = self / by;
+        if self % by < 0 { if by > 0 { n - 1 } else { n + 1 } } else { n }
+    }
+
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        let sum = self.wrapping_add(other);
+        if (other < 0) != (sum < self) { None } else { Some(sum) }
+    }
+
+    pub fn checked_sub(self, other: Self) -> Option<Self> {
+        let rest = self.wrapping_sub(other);
+        if other != 0 && (other < 0) == (rest < self) { None } else { Some(rest) }
+    }
+
+    pub fn checked_mul(self, other: Self) -> Option<Self> {
+        let n = self.wrapping_mul(other);
+        if other != 0 && (n.wrapping_div(other) != self || n < 0 && (self < 0) == (other < 0)) { None } else { Some(n) }
+    }
+
+    pub fn checked_div(self, other: Self) -> Option<Self> {
+        if other == 0 || self < 0 && other < 0 && self.wrapping_div(other) < 0 { None } else { Some(self.wrapping_div(other)) }
+    }
+
+    pub fn checked_rem(self, other: Self) -> Option<Self> {
+        if other == 0 || self < 0 && other < 0 && self.wrapping_div(other) < 0 { None } else { Some(self.wrapping_rem(other)) }
+    }
+
+    pub fn saturating_add(self, other: Self) -> Self {
+        match self.checked_add(other) {
+            Some(n) => n,
+            None => if other < 0 { Self::MIN } else { Self::MAX },
+        }
+    }
+
+    pub fn saturating_sub(self, other: Self) -> Self {
+        match self.checked_sub(other) {
+            Some(n) => n,
+            None => if other < 0 { Self::MAX } else { Self::MIN },
+        }
+    }
+
+    pub fn saturating_mul(self, other: Self) -> Self {
+        match self.checked_mul(other) {
+            Some(n) => n,
+            None => if (self < 0) == (other < 0) { Self::MAX } else { Self::MIN },
+        }
+    }
+
+    pub fn count_ones(self) -> u32 {
+        let mut n = 0;
+        for i in 0..Self::BITS {
+            n += self as u32 >> i & 1;
+        }
+        n
+    }
+
+    pub fn leading_zeros(self) -> u32 {
+        let mut n = 0;
+        while n < Self::BITS && self as u32 >> Self::BITS - 1 - n & 1 == 0 {
+            n += 1;
+        }
+        n
+    }
+
+    pub fn trailing_zeros(self) -> u32 {
+        let mut n = 0;
+        while n < Self::BITS && self as u32 >> n & 1 == 0 {
+            n += 1;
+        }
+        n
+    }
+
+    pub fn count_zeros(self) -> u32 {
+        Self::BITS - self.count_ones()
+    }
+
+    pub fn leading_ones(self) -> u32 {
+        (!self).leading_zeros()
+    }
+
+    pub fn trailing_ones(self) -> u32 {
+        (!self).trailing_zeros()
+    }
+
+    pub fn wrapping_pow(self, by: u32) -> Self {
+        let mut n: Self = 1;
+        let mut square = self;
+        let mut left = by;
+        while left != 0 {
+            if left & 1 == 1 {
+                n = n.wrapping_mul(square);
+            }
+            left >>= 1;
+            square = square.wrapping_mul(square);
+        }
+        n
+    }
+
+    pub fn checked_pow(self, by: u32) -> Option<Self> {
+        let mut n: Self = 1;
+        let mut left = by;
+        // these can be raised for ever
+        if self == 0 || self == 1 {
+            return if by == 0 { Some(1) } else { Some(self) };
+        }
+        if self < 0 && self.wrapping_add(1) == 0 {
+            return if by & 1 == 0 { Some(1) } else { Some(self) };
+        }
+        while left != 0 {
+            match n.checked_mul(self) {
+                Some(next) => n = next,
+                None => return None,
+            }
+            left -= 1;
+        }
+        Some(n)
+    }
+
+    pub fn checked_neg(self) -> Option<Self> {
+        let zero: Self = 0;
+        zero.checked_sub(self)
+    }
+
+    // The power of two below it
+    pub fn ilog2(self) -> u32 {
+        assert!(self > 0);
+        Self::BITS - 1 - self.leading_zeros()
+    }
+
+    pub fn isqrt(self) -> Self {
+        assert!(self >= 0);
+        let mut low: Self = 0;
+        let mut high = self;
+        while low < high {
+            let half = high - (high - low) / 2;
+            if half <= self / half {
+                low = half;
+            } else {
+                high = half - 1;
+            }
+        }
+        low
+    }
+}
+
+// The ones for types with a sign
+pub struct __signed {
+    n: u32,
+}
+
+impl __signed {
+    pub fn abs(self) -> Self {
+        if self < 0 { -self } else { self }
+    }
+
+    pub fn signum(self) -> Self {
+        if self < 0 { -1 } else if self == 0 { 0 } else { 1 }
+    }
+
+    pub fn is_negative(self) -> bool {
+        self < 0
+    }
+
+    pub fn is_positive(self) -> bool {
+        self > 0
+    }
+}
+
+// and for types without.
+pub struct __unsigned {
+    n: u32,
+}
+
+impl __unsigned {
+    pub fn abs_diff(self, other: Self) -> Self {
+        if self < other { other - self } else { self - other }
+    }
+
+    pub fn is_power_of_two(self) -> bool {
+        self.count_ones() == 1
+    }
+
+    pub fn next_power_of_two(self) -> Self {
+        let mut n: Self = 1;
+        while n < self {
+            n *= 2;
+        }
+        n
+    }
+
+    pub fn is_multiple_of(self, other: Self) -> bool {
+        if other == 0 { self == 0 } else { self % other == 0 }
+    }
+
+    pub fn div_ceil(self, by: Self) -> Self {
+        if self % by == 0 { self / by } else { self / by + 1 }
+    }
+
+    pub fn rotate_left(self, by: u32) -> Self {
+        self.wrapping_shl(by) | self.wrapping_shr(Self::BITS - by % Self::BITS)
+    }
+
+    pub fn rotate_right(self, by: u32) -> Self {
+        self.wrapping_shr(by) | self.wrapping_shl(Self::BITS - by % Self::BITS)
     }
 }

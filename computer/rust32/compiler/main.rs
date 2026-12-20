@@ -31,7 +31,7 @@ use place::*;
 
 const NAMES: usize = 2048;
 const BUCKETS: usize = 256; // find_name counts on this
-const TYPES: usize = 256;
+const TYPES: usize = 512;
 const MEMBERS: usize = 2048;
 const PAYLOADS: usize = 40;
 const FNS: usize = 600;
@@ -41,6 +41,7 @@ const LOCALS: usize = 64;
 const STRINGS: usize = 64;
 const FIXES: usize = 256;
 const CHECKED: usize = 6;
+const KNOWN: usize = 48;
 const TPS: usize = 12; // type parameters that mean something at one time
 const BINDS: usize = 512; // the types that all made types and functions were made with
 const GIVEN: usize = 16; // types between < and > that are being read
@@ -51,7 +52,8 @@ const TEMPLATE: u32 = 0xFFFFFFFF; // the place of a fn with type parameters, whi
 const PLACED: u32 = 0x80000000; // in fn_at: the rest is where the fn is, and not the calls that wait for that
 const WITH_SELF: u32 = 0x8000; // in fn_params
 const MADE: u32 = 0x8000; // in fn_taken: the fn was made from the one whose number is the rest
-const PUB: u32 = 0x1000; // with a name or member: it is pub. Four bits before it say in which file
+const HOME: u32 = 12; // with a name or member: from this bit on there are four for its file
+const PUB: u32 = 0x10000; // and then one that says it is pub
 const MACHINE: u32 = 0x8000; // the bit of the machine in `sees`
 const LINE: u32 = 48; // the length of the lines in the library, and where in them the name is
 const NAME_AT: u32 = 6;
@@ -84,6 +86,7 @@ const PO: u32 = 0x0070;
 const KY: u32 = 0x0080;
 const MV: u32 = 0x0100;
 const LT: u32 = 0x0200;
+const SL: u32 = 0x0300;
 const AN: u32 = 0x0400;
 const OR: u32 = 0x0500;
 const XR: u32 = 0x0600;
@@ -129,40 +132,58 @@ const N_USIZE: u32 = 33;
 const N_BOOL: u32 = 34;
 const N_CHAR: u32 = 35;
 const N_STR: u32 = 36;
-const N_MACHINE: u32 = 37;
-const N_MAIN: u32 = 38;
-const N_DERIVE: u32 = 39;
-const N_CLONE: u32 = 40;
-const N_COPY_TRAIT: u32 = 41;
-const N_PARTIAL_EQ: u32 = 42;
-const N_LEN: u32 = 43;
-const N_AS_BYTES: u32 = 44;
-const N_TEXT: u32 = 45;
-const N_TEXT_LEN: u32 = 46;
-const N_TEXT_FILE: u32 = 47;
-const N_LOAD: u32 = 48;
-const N_STORE: u32 = 49;
-const N_COPY: u32 = 50;
-const N_HALT: u32 = 51;
-const N_CALL: u32 = 52;
-const N_KEY: u32 = 53;
-const N_OS: u32 = 54;
-const N_LAST: u32 = 54; // a program can't give these names to its own things
-const N_ALLOW: u32 = 55;
-const N_PATH: u32 = 56;
-const N_CLONE_FN: u32 = 57;
-const N_OPTION: u32 = 58;
-const N_RESULT: u32 = 59;
-const N_VEC: u32 = 60;
-const N_BOX: u32 = 61;
-const N_HEAP: u32 = 62; // from here on: what only the prelude can ask for
-const N_SIZE_OF: u32 = 63;
-const N_CAST: u32 = 64;
-const N_TAKE: u32 = 65;
-const N_PANIC: u32 = 66;
-const N_ASSERT: u32 = 67;
-const N_U16: u32 = 68;
-const N_WORDS: u32 = 68; // how many there are
+const N_U16: u32 = 37;
+const N_I8: u32 = 38;
+const N_I16: u32 = 39;
+const N_I32: u32 = 40;
+const N_ISIZE: u32 = 41;
+const N_MACHINE: u32 = 42;
+const N_MAIN: u32 = 43;
+const N_DERIVE: u32 = 44;
+const N_CLONE: u32 = 45;
+const N_COPY_TRAIT: u32 = 46;
+const N_PARTIAL_EQ: u32 = 47;
+const N_LEN: u32 = 48;
+const N_AS_BYTES: u32 = 49;
+const N_TEXT: u32 = 50;
+const N_TEXT_LEN: u32 = 51;
+const N_TEXT_FILE: u32 = 52;
+const N_LOAD: u32 = 53;
+const N_STORE: u32 = 54;
+const N_COPY: u32 = 55;
+const N_HALT: u32 = 56;
+const N_CALL: u32 = 57;
+const N_KEY: u32 = 58;
+const N_INT: u32 = 59; // what the methods of all number types belong to, in the prelude
+const N_SIGNED_INT: u32 = 60; // and of those with a sign, and those without
+const N_UNSIGNED_INT: u32 = 61;
+const N_OS: u32 = 62;
+const N_LAST: u32 = 62; // a program can't give these names to its own things
+const N_ALLOW: u32 = 63;
+const N_PATH: u32 = 64;
+const N_CLONE_FN: u32 = 65;
+const N_OPTION: u32 = 66;
+const N_RESULT: u32 = 67;
+const N_VEC: u32 = 68;
+const N_BOX: u32 = 69;
+const N_HEAP: u32 = 70; // from here on: what only the prelude can ask for
+const N_SIZE_OF: u32 = 71;
+const N_CAST: u32 = 72;
+const N_TAKE: u32 = 73;
+const N_PANIC: u32 = 74;
+const N_ASSERT: u32 = 75;
+const N_WRAPPING_ADD: u32 = 76;
+const N_WRAPPING_SUB: u32 = 77;
+const N_WRAPPING_MUL: u32 = 78;
+const N_WRAPPING_NEG: u32 = 79;
+const N_WRAPPING_DIV: u32 = 80;
+const N_WRAPPING_REM: u32 = 81;
+const N_WRAPPING_SHL: u32 = 82;
+const N_WRAPPING_SHR: u32 = 83;
+const N_MIN: u32 = 84;
+const N_MAX: u32 = 85;
+const N_BITS: u32 = 86;
+const N_WORDS: u32 = 86; // how many there are
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tok {
@@ -196,7 +217,23 @@ const STR: u32 = 8; // &str, the address of its length, which the characters com
 const BYTES: u32 = 9; // &[u8], the same thing
 const SELF: u32 = 10; // Self, inside a trait
 const U16: u32 = 11;
-const FIRST_TYPE: u32 = 12;
+const I32: u32 = 12; // also what a number is if nothing says its type
+const ISIZE: u32 = 13;
+const I16: u32 = 14;
+const I8: u32 = 15;
+const NEG: u32 = 16; // a number written without a type that has to be one with a sign
+const FIRST_TYPE: u32 = 17;
+
+// What `count` has for a number type that is still open.
+const MATTERS: u32 = 1; // code was written that is different for other types
+const SIGNED: u32 = 2; // it has to be one with a sign
+const BIG: u32 = 8; // a number in the source is too big for an i32
+
+// With an instruction: its operands and result are of this type (kind() in types.rs). It has a
+// second word then, the place to go to if the result doesn't fit. Without one, FREE_KIND is
+// added, and the result is cut to the type.
+const KIND_AT: u32 = 16;
+const FREE_KIND: u32 = 8;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
@@ -208,18 +245,18 @@ enum Shape {
     Struct, // with `count` fields. `inner` is what it was made from, if it was
     Enum,   // with `count` variants
     Template, // a struct or enum with type parameters: `inner` is its file and `count` its place
-    Open,   // a number type that is still to be settled. `count` is 1 once that matters.
+    Open,   // a number type that is still to be settled. `count` is what is known of it, `inner` where it is from
     Same,   // it was settled: the same as `inner`
 }
 
 // What a name is, outside types. It is kept above the name's type and file, in global_ty.
 const NOTHING: u32 = 0;
-const IS_CONST: u32 = 0x2000;
-const IS_FN: u32 = 0x4000;
-const IS_TYPE: u32 = 0x6000;
-const IS_TRAIT: u32 = 0x8000;
-const IS_VARIANT: u32 = 0xA000; // a variant of an enum in the prelude, like Some. Its value is the enum
-const KIND: u32 = 0xE000;
+const IS_CONST: u32 = 0x20000;
+const IS_FN: u32 = 0x40000;
+const IS_TYPE: u32 = 0x60000;
+const IS_TRAIT: u32 = 0x80000;
+const IS_VARIANT: u32 = 0xA0000; // a variant of an enum in the prelude, like Some. Its value is the enum
+const KIND: u32 = 0xE0000;
 
 // What a name can be inside a type. `at` is a field's place, a variant's number, or a method's
 // number among the functions.
@@ -280,13 +317,13 @@ struct Mark {
 // anything.
 #[derive(Clone, Copy)]
 struct Seen {
-    bits: [u32; 10],
+    bits: [u32; 14],
     count: u32,
     all: bool,
 }
 
 fn no_seen() -> Seen {
-    Seen { bits: [0; 10], count: 0, all: false }
+    Seen { bits: [0; 14], count: 0, all: false }
 }
 
 impl Seen {
@@ -345,6 +382,16 @@ struct Compiler {
     oldest: u32,  // the first jump of the list that was pointed last
     checked: u32, // how many variables are known to be below a limit
     renamed: u32, // the place after an instruction whose result can still go elsewhere
+    made_at: u32, // and where that instruction is
+    minus_at: u32, // where what comes after a - starts
+    halved: bool, // that was a number like 128i8, which is only right after a -. It has its sign
+    any_number: bool, // a type parameter that only a number without a type is given for is an i32
+    // The types that numbers turned out to have after code was written for them as i32s: where
+    // each is from, and its type. The fn is written again then.
+    known_at: [u32; KNOWN],
+    known_ty: [u32; KNOWN],
+    knowns: u32,
+    redo: bool,
 
     // the fn being written
     frame_most: u32,
@@ -518,7 +565,8 @@ impl Compiler {
 fn main() {
     let mut c = Compiler {
         tok: Tok::End, num: 0, at: 0, next: 0, end: 0,
-        pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, stored: 0, oldest: 0, checked: 0, renamed: 0,
+        pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, stored: 0, oldest: 0, checked: 0, renamed: 0, made_at: 0, minus_at: NONE, halved: false, any_number: false,
+        known_at: [0; KNOWN], known_ty: [0; KNOWN], knowns: 0, redo: false,
         frame: 0, frame_most: 0, vars_most: VARS + 1, writes: 0, var_writes: 0, locals: 0, returns: 0,
         result: UNIT, result_at: Val::Unit, in_main: false, calls: false, this_used: false, this_place: false, f: 0, data: 0, data_most: 0,
         strings: 0, const_strings: 0, fixes: 0, this: UNIT, hint: NONE, want: NONE, want_at: NONE, of_type: NONE, binding: false, making: false,

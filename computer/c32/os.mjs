@@ -1,48 +1,11 @@
-// Reuse the OS sources and examples with 32-bit machine words and a larger memory map.
+// Build the page with the operating system on it. With --test, Chrome runs a program in it.
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { build, compile, preludeText, tmp, withPlace } from '../rust32/build.mjs';
 import { cpu } from '../tests/processor.mjs';
+import { map, os, compiler, files, image } from './os-image.mjs';
 
-const map = {
-  TABLE:0x2000, POOL:0x2140, POOL_END:0x10000, COMPILER:0x10000,
-  REPORT:0x20000, SOURCE:0x20005, PROGRAM:0x20010, PROGRAM_END:0x37cb0,
-  BLANK:0x37cb0, SEED:0x37cde, CURSOR:0x37cdf, SCREEN:0x37ce0, NONE:0xffffffff
-};
-const source = f => withPlace(fs.readFileSync(new URL('../os/' + f, import.meta.url),'utf8')
-  .replaceAll('u16','u32').replaceAll('Cascade C12','Cascade C32'),map);
-function write(f,data) {
-  const file = path.join(tmp,f);
-  fs.writeFileSync(file,data);
-  return file;
-}
-function checked(c) {
-  if (c.error) throw Error(`${c.error} in ${c.file}:${c.line}`);
-  return c;
-}
-const system = source('main.rs'), shared = source('os.rs');
-write('os.rs',shared);
-const os = checked(compile(write('main.rs',system)));
-assert.ok(os.code.length + os.data < map.TABLE);
-const names = [...(system + '\n' + shared).matchAll(/^ *(?:pub )?fn (\w+)/gm)].map(m => m[1]);
-const lines = [
-  ...[...shared.matchAll(/^pub (const \w+: u32 = \w+;)/gm)].map(m => m[1]),
-  ...[...shared.matchAll(/^pub (fn (\w+).*?) \{$/gm)].map(m => `   ${m[1]} = ${os.fns[names.lastIndexOf(m[2])]};`)
-];
-assert.ok(lines.every(l => l.length <= 47));
-const library = write('library.rs',lines.map(l => l.padEnd(47) + '\n').join(''));
-const place = { ORIGIN:map.PROGRAM, REPORT:map.REPORT, SOURCE:map.SOURCE, OUT:map.PROGRAM,
-  MOST:map.PROGRAM_END - map.PROGRAM, LIBRARY:1, PRELUDE:5, HEAP_END:map.PROGRAM_END,
-  // The shell clears these tables on every compile. Keep more room for compiler code.
-  NAMES:768, TYPES:128, MEMBERS:512, FNS:256, PARAMS:600, BINDS:256, FIXES:160 };
-const compiler = checked(compile(build(place).main,build({ORIGIN:map.COMPILER})));
-assert.ok(map.COMPILER + compiler.code.length + compiler.data <= map.REPORT);
-const program = name => write(name+'.rs',source('programs/'+name+'.rs'));
-const files = [program('hello'),library,program('guess'),program('draw'),program('primes'),write('prelude.rs',preludeText(place))];
-const image = new Uint32Array(map.COMPILER + compiler.code.length);
-image.set(os.code);
-image.set(compiler.code,map.COMPILER);
+const write = (f,data) => { const file = path.join(path.dirname(files[0]),f); fs.writeFileSync(file,data); return file; };
 const vm = cpu(image,files.map(f=>fs.readFileSync(f)),262144,true);
 vm.run(1e6);
 for (const c of 'R HELLO\n') {

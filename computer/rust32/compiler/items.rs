@@ -116,7 +116,7 @@ impl Compiler {
         // after the code, where each fn is
         if self.pc < MOST - FNS as u32 {
             for f in 0..self.fns {
-                store(OUT + self.pc + f, self.fn_at[f as usize] - PLACED);
+                store(OUT + self.pc + f, self.fn_at[f as usize].wrapping_sub(PLACED));
             }
         }
     }
@@ -282,7 +282,7 @@ impl Compiler {
                 self.skip_angles();
                 let has = self.global_ty[self.num as usize];
                 let known = has & KIND != NOTHING && (has & KIND != IS_TYPE || self.shape[self.global_val[self.num as usize] as usize] != Shape::Named
-                    && (tok != Tok::Impl || has >> 8 & 15 != PRELUDE));
+                    && (tok != Tok::Impl || has >> HOME & 15 != PRELUDE));
                 self.reread(&mark);
                 if known {
                     self.until_brace();
@@ -448,12 +448,12 @@ impl Compiler {
 
     // To keep with a name: where it is, and if it is pub.
     pub fn home(&self) -> u32 {
-        self.file << 8 | if self.is_pub { PUB } else { 0 }
+        self.file << HOME | if self.is_pub { PUB } else { 0 }
     }
 
     // Can something with this home be used by its name here?
     pub fn check_seen(&mut self, home: u32) {
-        let k = home >> 8 & 15;
+        let k = home >> HOME & 15;
         if k != self.file && (k != 0 && home & PUB == 0 || self.sees >> k & 1 == 0 && k != PRELUDE) {
             self.fail(Why::Unknown);
         }
@@ -606,7 +606,7 @@ impl Compiler {
             let name = self.num;
             let f = self.note_fn(ty);
             let m = self.add_member(ty, name, Member::Method, f);
-            self.member_link[m as usize] |= self.home() << 4;
+            self.member_link[m as usize] |= self.home();
             if is_trait && self.impl_at == 0 && !self.in_trait(f, from, to, ty) {
                 self.fail_at(Why::Mismatch, at);
             }
@@ -905,6 +905,8 @@ impl Compiler {
         let start = self.here();
         let mark = self.mark();
         self.long = false;
+        self.knowns = 0;
+        self.redo = false;
         self.write_body(i, types, &mark);
         // If it calls nothing, and has few variables, do it again with its variables in the
         // registers for values that it has no use for. Then it has none to save.
@@ -980,6 +982,14 @@ impl Compiler {
             self.far = false;
             self.bad_new = NONE;
             self.body_of(i);
+            if self.redo {
+                self.redo = false;
+                self.bads = 0;
+                self.vars = vars;
+                self.types = if self.keep > types { self.keep } else { types };
+                self.go_back(mark);
+                continue;
+            }
             if self.far {
                 self.long = true;
             } else if self.bad_new == NONE {
@@ -1039,7 +1049,7 @@ impl Compiler {
         // is near.
         let first = if light { VARS + 1 } else { self.vars_most };
         let kind = if self.this_used { 2 } else { 0 } + if self.calls { 1 } else { 0 };
-        let to = self.tail[kind] + first - VARS - 1;
+        let to = (self.tail[kind] + first).wrapping_sub(VARS + 1);
         if self.tail[kind] != 0 && first >= self.tail_from[kind] && self.pc + 1 - to <= 2048 && (kind != 0 || first <= VARS) {
             self.jump_back(to);
             return;

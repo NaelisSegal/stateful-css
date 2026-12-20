@@ -1,6 +1,40 @@
 // Types, and the fields, variants and methods that belong to them.
 use super::*;
 
+// What of a number fits a type of this kind, as a word: what `as` does.
+pub fn cut(kind: u32, n: u32) -> u32 {
+    match kind {
+        1 => n & 0xFF,
+        2 => if n & 0x80 != 0 { n | 0xFFFFFF00 } else { n & 0xFF },
+        3 => n & 0xFFFF,
+        4 => if n & 0x8000 != 0 { n | 0xFFFF0000 } else { n & 0xFFFF },
+        _ => n,
+    }
+}
+
+// Is this number one of a kind? `signed` says if the word is one with a sign.
+pub fn in_range(kind: u32, n: u32, signed: bool) -> bool {
+    if signed {
+        return kind & 1 == 0 && cut(kind, n) == n;
+    }
+    cut(kind, n) == n && (kind & 1 == 1 || n < 0x80000000)
+}
+
+// The number type with this name, or UNIT.
+pub fn number_name(name: u32) -> u32 {
+    match name {
+        N_U32 => U32,
+        N_I32 => I32,
+        N_USIZE => USIZE,
+        N_U8 => U8,
+        N_U16 => U16,
+        N_I8 => I8,
+        N_I16 => I16,
+        N_ISIZE => ISIZE,
+        _ => UNIT,
+    }
+}
+
 impl Compiler {
     fn add_type(&mut self, shape: Shape, inner: u32, count: u32, size: u32) -> u32 {
         let t = self.types as usize;
@@ -93,7 +127,7 @@ impl Compiler {
     // Start on a struct or enum.
     pub fn new_type(&mut self, shape: Shape) -> u32 {
         let name = self.num;
-        if self.tok != Tok::Name || name <= N_LAST {
+        if self.tok != Tok::Name || name <= N_LAST && self.file != PRELUDE {
             self.fail(Why::Expected);
         }
         for k in 1..self.files {
@@ -386,10 +420,6 @@ impl Compiler {
         let name = self.num;
         if self.take(Tok::Name) {
             return match name {
-                N_U32 => U32,
-                N_U16 => U16,
-                N_USIZE => USIZE,
-                N_U8 => U8,
                 N_BOOL => BOOL,
                 N_CHAR => CHAR,
                 N_SELF_TYPE => {
@@ -399,7 +429,11 @@ impl Compiler {
                     self.this
                 }
                 _ => {
-                    if name <= N_LAST {
+                    let ty = number_name(name);
+                    if ty != UNIT {
+                        return ty;
+                    }
+                    if name <= N_LAST && self.file != PRELUDE {
                         self.fail(Why::Type);
                     }
                     self.other_type(name, hint)
@@ -465,7 +499,13 @@ impl Compiler {
             if self.tp_name[k] == name {
                 if self.tp_ty[k] == NONE {
                     // A number without a type says too little about what it stands for.
-                    if hint == NONE || hint == NUM || hint == NEVER || self.shape[hint as usize] == Shape::Open {
+                    let mut hint = hint;
+                    if hint != NONE && self.shape[hint as usize] == Shape::Open || self.any_number && (hint == NUM || hint == NEG) {
+                        // rustc would wait for something that settles it
+                        self.check(hint, I32);
+                        hint = I32;
+                    }
+                    if hint == NONE || hint == NUM || hint == NEG || hint == NEVER {
                         if self.binding {
                             return NEVER;
                         }
@@ -506,36 +546,45 @@ impl Compiler {
         t
     }
 
-    // The type of a new variable. `let a = 1` leaves open whether it is a u32 or a usize, until
-    // it is used with something that says so.
+    // The type of a new variable. `let a = 1` leaves open what it is, until it is used with
+    // something that says so. If nothing does, it is an i32.
     pub fn open(&mut self, ty: u32) -> u32 {
-        if ty == NUM {
-            return self.add_type(Shape::Open, self.at, 0, 1);
+        if ty != NUM && ty != NEG {
+            return ty;
         }
-        if self.is_array(ty) {
-            let inner = self.inner[ty as usize];
-            let new = self.open(inner);
-            if new != inner {
-                return self.make_type(Shape::Array, new, self.count[ty as usize]);
+        for k in 0..self.knowns as usize {
+            if self.known_at[k] == self.at {
+                return self.known_ty[k];
             }
         }
+        self.add_type(Shape::Open, self.at, if ty == NEG { SIGNED } else { 0 }, 1)
+    }
+
+    // The same for a value, which may be a number that is too big for what it is.
+    pub fn open_value(&mut self, e: Expr) -> u32 {
+        let ty = self.open(e.ty);
+        self.check_value(e, ty);
         ty
     }
 
-    // rustc takes a number that nothing settles as an i32, which there isn't here.
+    // The ones that stayed open are i32s.
     pub fn check_open(&mut self, first: u32) {
         for t in first..self.types {
-            if self.shape[t as usize] == Shape::Open && self.count[t as usize] != 0 {
-                self.fail_at(Why::NoType, self.inner[t as usize]);
+            if self.shape[t as usize] == Shape::Open && self.count[t as usize] & BIG != 0 {
+                self.fail_at(Why::Number, self.inner[t as usize]);
             }
         }
     }
 
     // It matters what this type is, if it is open.
     pub fn used(&mut self, ty: u32) {
+        self.note_open(ty, MATTERS);
+    }
+
+    pub fn note_open(&mut self, ty: u32, what: u32) {
         let ty = self.real(ty);
         if self.shape[ty as usize] == Shape::Open {
-            self.count[ty as usize] = 1;
+            self.count[ty as usize] |= what;
         }
     }
 
@@ -543,24 +592,55 @@ impl Compiler {
         if ty == open {
             return true;
         }
-        // code that was written already doesn't truncate to a narrower type
-        if ty == U8 || ty == U16 {
-            self.fail(Why::NoType);
-        }
-        if ty != U32 && ty != USIZE && self.shape[ty as usize] != Shape::Open {
-            return false;
-        }
-        if self.count[open as usize] != 0 {
-            self.used(ty);
+        let known = self.count[open as usize];
+        if self.shape[ty as usize] == Shape::Open {
+            self.count[ty as usize] |= known;
+        } else {
+            if !self.is_number(ty) || known & SIGNED != 0 && self.kind(ty) & 1 == 1 {
+                return false;
+            }
+            let kind = self.kind(ty);
+            if known & BIG != 0 && kind != 5 {
+                self.fail(Why::Number);
+            }
+            // Was code written for another type than this? Or numbers not looked at, that may be
+            // too big? Then this fn is written again, knowing it.
+            if kind < 5 || kind == 5 && known & MATTERS != 0 {
+                let k = self.knowns as usize;
+                if k >= KNOWN {
+                    self.fail(Why::TooMany);
+                }
+                self.known_at[k] = self.inner[open as usize];
+                self.known_ty[k] = ty;
+                self.knowns += 1;
+                self.redo = true;
+            }
         }
         self.shape[open as usize] = Shape::Same;
         self.inner[open as usize] = ty;
         true
     }
 
+    // What an instruction needs to know of a number type: 1 u8, 2 i8, 3 u16, 4 i16, 5 all that
+    // are like u32, and 6 like i32. The even ones have a sign.
+    pub fn kind(&self, ty: u32) -> u32 {
+        let ty = self.real(ty);
+        match ty {
+            U8 => 1,
+            I8 => 2,
+            U16 => 3,
+            I16 => 4,
+            I32 | ISIZE | NEG => 6,
+            _ => if self.shape[ty as usize] == Shape::Open { 6 } else { 5 },
+        }
+    }
+
     pub fn is_number(&self, ty: u32) -> bool {
         let ty = self.real(ty);
-        ty == U16 || ty == U32 || ty == USIZE || ty == NUM || ty == U8 || self.shape[ty as usize] == Shape::Open
+        match ty {
+            U32 | USIZE | NUM | U8 | U16 | I32 | ISIZE | I16 | I8 | NEG => true,
+            _ => self.shape[ty as usize] == Shape::Open,
+        }
     }
 
     // Can a value of type `is` go where `want` is wanted?
@@ -570,8 +650,11 @@ impl Compiler {
         if is == want || is == NEVER {
             return true;
         }
-        if is == NUM {
-            return self.is_number(want);
+        if is == NUM || is == NEG {
+            if is == NEG {
+                self.note_open(want, SIGNED);
+            }
+            return self.is_number(want) && (is == NUM || self.kind(want) & 1 == 0);
         }
         let a = self.shape[is as usize];
         let b = self.shape[want as usize];
@@ -590,10 +673,6 @@ impl Compiler {
         }
         let inner = self.inner[is as usize];
         let other = self.inner[want as usize];
-        // these weren't checked for being too big
-        if inner == NUM && (self.real(other) == U8 || self.real(other) == U16) {
-            self.fail(Why::NoType);
-        }
         // further in, they have to be the same
         if self.is_ref(inner) && self.shape[inner as usize] != self.shape[other as usize] {
             return false;
@@ -607,12 +686,23 @@ impl Compiler {
         }
     }
 
-    // The same for a value, where a number in the source may be too big for a narrow type.
+    // The same for a value, where a number in the source may not be one of the type.
     pub fn check_value(&mut self, e: Expr, want: u32) {
-        self.check(e.ty, want);
+        let is = self.real(e.ty);
+        if is == NEG && self.is_number(want) && self.kind(want) & 1 == 1 {
+            self.fail(Why::Number);
+        }
+        self.check(is, want);
+        if is != NUM && is != NEG {
+            return;
+        }
         if let Val::Const(n) = e.val {
-            if n > 255 && self.real(want) == U8 || n > 65535 && self.real(want) == U16 {
-                self.fail(Why::Number);
+            let want = self.real(want);
+            if want != NUM && !in_range(self.kind(want), n, is == NEG) {
+                if self.shape[want as usize] != Shape::Open || is == NEG {
+                    self.fail(Why::Number);
+                }
+                self.note_open(want, BIG);
             }
         }
     }
@@ -621,7 +711,10 @@ impl Compiler {
     pub fn both(&mut self, a: u32, b: u32) -> u32 {
         let a = self.real(a);
         let b = self.real(b);
-        if a == NEVER || a == NUM && b != NEVER || self.shape[a as usize] == Shape::RefMut && self.shape[b as usize] == Shape::Ref {
+        if b == NUM && self.is_number(a) {
+            return a;
+        }
+        if a == NEVER || (a == NUM || a == NEG) && b != NEVER || self.shape[a as usize] == Shape::RefMut && self.shape[b as usize] == Shape::Ref {
             self.check(a, b);
             return self.real(b);
         }
@@ -633,7 +726,7 @@ impl Compiler {
 
     pub fn find_member(&self, ty: u32, name: u32, kind: Member) -> u32 {
         let mut m = self.name_member[name as usize] & 0xFFF;
-        let of = ty | (kind as u32) << 8;
+        let of = ty | (kind as u32) << 12;
         while m != 0 {
             if self.member_of[m as usize] == of {
                 return m;
@@ -655,6 +748,21 @@ impl Compiler {
         if m == 0 && self.is_made(ty) {
             m = self.find_member(self.inner[ty as usize], name, Member::Method);
         }
+        if self.is_number(ty) && self.global_ty[N_INT as usize] & KIND == IS_TYPE {
+            let mut own = self.find_member(self.global_val[N_INT as usize], name, Member::Method);
+            if own == 0 {
+                let some = if self.kind(ty) & 1 == 0 { N_SIGNED_INT } else { N_UNSIGNED_INT };
+                own = self.find_member(self.global_val[some as usize], name, Member::Method);
+            }
+            if own != 0 {
+                // a trait of the program has it too. Which one it is depends on whether this is
+                // in a fn with type parameters
+                if m != 0 {
+                    self.fail(Why::NotYet);
+                }
+                return own;
+            }
+        }
         m
     }
 
@@ -672,7 +780,7 @@ impl Compiler {
         if m >= MEMBERS {
             self.fail(Why::TooMany);
         }
-        self.member_of[m] = ty | (kind as u32) << 8;
+        self.member_of[m] = ty | (kind as u32) << 12;
         let last = self.name_member[name as usize];
         self.member_link[m] = last & 0xFFF;
         self.member_at[m] = at;
@@ -745,8 +853,8 @@ impl Compiler {
             self.expect(Tok::Colon);
             let ty = self.part_type();
             self.add_part(t, ty);
-            self.member_ty[m as usize] = ty | order << 8;
-            self.member_link[m as usize] |= self.home() << 4;
+            self.member_ty[m as usize] = ty | order << 12;
+            self.member_link[m as usize] |= self.home();
             order += 1;
             let size = self.size[ty as usize];
             if size > 0x1FFFF - at {
@@ -758,7 +866,7 @@ impl Compiler {
                 break;
             }
         }
-        if order == 0 || order > 160 {
+        if order == 0 || order > 224 {
             self.fail(Why::NotYet);
         }
         self.count[t as usize] = order;
@@ -821,7 +929,7 @@ impl Compiler {
                 break;
             }
         }
-        if n == 0 || n > 160 {
+        if n == 0 || n > 224 {
             self.fail(Why::NotYet);
         }
         let i = t as usize;

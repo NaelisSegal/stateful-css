@@ -8,7 +8,10 @@ import path from 'node:path';
 export const home = import.meta.dirname;
 export const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rust-'));
 process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
-export const rustc = (from, to, quick = false) => spawnSync('rustc', ['--edition', '2021', ...(quick ? [] : ['-O']), '-C', 'overflow-checks=off', '-A', 'warnings', '-A', 'arithmetic_overflow', '-A', 'unconditional_panic', '-o', to, from], { encoding: 'utf8' });
+export const rustcArgs = (from, to, quick = false) => ['--edition', '2021', ...(quick ? [] : ['-O']), '-C', 'overflow-checks=on', '-A', 'warnings', '-A', 'arithmetic_overflow', '-A', 'unconditional_panic', '-o', to, from];
+// usize is 32 bits on C32, and 64 here. Programs where that matters are built for wasm32, and run by node.
+export const wasm32 = args => ['--target', 'wasm32-wasip1', ...args];
+export const rustc = (from, to, quick = false) => spawnSync('rustc', rustcArgs(from, to, quick), { encoding: 'utf8' });
 export const words = f => { const b = fs.readFileSync(f); return Uint32Array.from({ length: b.length / 4 }, (_, i) => b.readUInt32LE(4 * i)); };
 const reasons = fs.readFileSync(path.join(home, 'compiler/main.rs'), 'utf8').match(/enum Why \{([^}]*)\}/)[1].split(',').map(s => s.trim()).filter(Boolean);
 
