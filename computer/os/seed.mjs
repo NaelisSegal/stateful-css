@@ -31,7 +31,7 @@ const library = lines.map(l => l.padEnd(47) + '\n').join('');
 // The compiler for the programs here: they are at another place, and small.
 export const place = {
   ORIGIN: at.PROGRAM, REPORT: at.REPORT, SOURCE: at.SOURCE, OUT: at.PROGRAM, MOST: at.PROGRAM_END - at.PROGRAM, LIBRARY: 1,
-  NAMES: 340, LETTERS: 1150, TYPES: 40, MEMBERS: 90, PAYLOADS: 16, FNS: 70, PARAMS: 130, TAKEN: 16, LOCALS: 40, STRINGS: 50, FIXES: 120,
+  NAMES: 340, TYPES: 40, MEMBERS: 90, PAYLOADS: 16, FNS: 70, PARAMS: 130, TAKEN: 16, LOCALS: 40, STRINGS: 50, FIXES: 120,
 };
 export const user = build(place);
 const inside = build({ ORIGIN: at.COMPILER }), compiler = ok(compile(user.main, inside), 'The compiler');

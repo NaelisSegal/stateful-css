@@ -129,86 +129,87 @@ impl Compiler {
         at
     }
 
-    // Its letters go to the end of the table, two to a word, and stay there if the name is new.
-    // The first variables get registers, so the busiest ones come first.
+    // Its letters go to `word`, where find_name looks at them. Only the place of a name in the
+    // source is kept, and not its letters.
     fn read_name(&mut self, first: u16) {
         let mut c = first;
-        let mut at = self.next;
-        let mut to = self.letter as usize;
+        let start = self.next;
+        let mut at = start;
         let mut hash = 0;
-        if to > LETTERS - 16 {
-            self.fail(Why::TooMany);
-        }
         loop {
-            let next = text(at + 1);
+            self.word[(at - start & 31) as usize] = c;
+            hash = hash * 31 + c;
+            at += 1;
+            c = text(at);
             // small letters are tried first, as most are
-            if next >= 97 && next <= 122 || is_letter(next) || is_digit(next) {
-                let two = next << 8 | c;
-                self.letters[to] = two;
-                hash = hash * 31 + two;
-                to += 1;
-                at += 2;
-                c = text(at);
-                if !(c >= 97 && c <= 122 || is_letter(c) || is_digit(c)) {
-                    break;
-                }
-            } else {
-                self.letters[to] = c;
-                hash = hash * 31 + c;
-                at += 1;
-                c = next;
+            if !(c >= 97 && c <= 122 || is_letter(c) || is_digit(c)) {
                 break;
             }
         }
-        let start = self.next;
         self.next = at;
         // b'a' is a byte
-        if c == 39 && at == start + 1 && text(start) == 98 {
+        if c == 39 && at == start + 1 && first == 98 {
             self.next = at + 1;
             self.read_char();
             self.tok = Tok::Byte;
             return;
         }
-        if at - start > 31 {
+        let len = at - start;
+        if len > 31 {
             self.fail(Why::TooMany);
         }
-        let n = self.find_name(name_key(hash, at - start));
+        let n = self.find_name(name_key(hash, len), len, start);
         self.num = n;
         self.tok = if n > KEYWORDS { Tok::Name } else { keyword(n) };
     }
 
-    // The number of the name whose letters were put at the end of the table. Names are numbered
-    // from 1, so that the same name is the same number.
-    fn find_name(&mut self, key: u16) -> u16 {
+    // The number of the name whose letters are in `word`. Names are numbered from 1, so that the
+    // same name is the same number.
+    fn find_name(&mut self, key: u16, len: u16, start: u16) -> u16 {
         let mut n = self.buckets[(key & 0xFF) as usize];
-        let words = ((key >> 11) + 1) / 2;
         while n != 0 {
             let link = self.name_link[n as usize];
             if link & 0xFC00 == key & 0xFC00 {
-                let mut at = self.name_at[n as usize];
-                let end = at + words;
-                let mut new = self.letter;
-                while at < end && self.letters[at as usize] == self.letters[new as usize] {
-                    at += 1;
-                    new += 1;
+                let at = self.name_at[n as usize];
+                let mut i = 0;
+                if n <= N_PATH {
+                    let words = WORDS.as_bytes();
+                    while i < len && words[(at + i) as usize] as u16 == self.word[i as usize] {
+                        i += 1;
+                    }
+                } else {
+                    self.choose(self.name_member[n as usize] >> 12);
+                    while i < len && text(at + i) == self.word[i as usize] {
+                        i += 1;
+                    }
+                    self.choose(self.file);
                 }
-                if at == end {
+                if i == len {
                     return n;
                 }
             }
             n = link & 0x3FF;
         }
-        let at = self.letter;
-        self.letter += words;
-        if self.is_reserved(at, key >> 11) {
+        if self.is_reserved(len) {
             self.fail(Why::Expected);
         }
-        self.add_name(at, key)
+        let n = self.add_name(start, key);
+        self.name_member[n as usize] = self.file << 12;
+        n
+    }
+
+    // Put the letters of a name in `word`.
+    pub fn spell(&mut self, n: usize, len: u16) {
+        self.choose(self.name_member[n] >> 12);
+        let at = self.name_at[n];
+        for i in 0..len {
+            self.word[i as usize] = text(at + i);
+        }
     }
 
     // Words that Rust keeps for itself and that mean nothing here.
-    fn is_reserved(&self, at: u16, len: u16) -> bool {
-        let words = match self.letters[at as usize] & 0xFF {
+    fn is_reserved(&self, len: u16) -> bool {
+        let words = match self.word[0] {
             97 => "abstract async await ",
             98 => "become box ",
             100 => "do dyn ",
@@ -235,8 +236,7 @@ impl Compiler {
                 }
                 same = 0;
             } else {
-                let two = self.letters[(at + (same & 15) / 2) as usize];
-                if same < len && c == if same & 1 == 0 { two & 0xFF } else { two >> 8 } {
+                if same < len && c == self.word[(same & 31) as usize] {
                     same += 1;
                 } else {
                     same = 100;
@@ -319,37 +319,20 @@ impl Compiler {
         self.advance();
     }
 
-    fn add_letters(&mut self, two: u16) {
-        self.letters[self.letter as usize] = two;
-        self.letter += 1;
-    }
-
     // Number the words that mean something to the compiler.
     pub fn add_words(&mut self) {
         let words = WORDS.as_bytes();
         let mut hash = 0;
-        let mut len = 0;
         let mut at = 0;
-        let mut last = 0;
         for i in 0..words.len() {
             let c = words[i] as u16;
             if c == 32 {
-                if len & 1 != 0 {
-                    self.add_letters(last);
-                    hash = hash * 31 + last;
-                }
-                self.add_name(at, name_key(hash, len));
-                at = self.letter;
+                let i = i as u16;
+                self.add_name(at, name_key(hash, i - at));
+                at = i + 1;
                 hash = 0;
-                len = 0;
             } else {
-                if len & 1 != 0 {
-                    let two = c << 8 | last;
-                    self.add_letters(two);
-                    hash = hash * 31 + two;
-                }
-                last = c;
-                len += 1;
+                hash = hash * 31 + c;
             }
         }
     }

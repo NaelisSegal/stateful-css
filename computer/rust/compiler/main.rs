@@ -28,7 +28,6 @@ use machine::*;
 use place::*;
 
 const NAMES: usize = 850;
-const LETTERS: usize = 2800; // two to a word
 const BUCKETS: usize = 256; // find_name counts on this
 const TYPES: usize = 90;
 const MEMBERS: usize = 575;
@@ -103,6 +102,8 @@ const SU: u16 = 0x7000;
 const MU: u16 = 0x8000;
 const DV: u16 = 0x9000;
 const MD: u16 = 0xA000;
+const JZ: u16 = 0xB000;
+const NZ: u16 = 0xC000;
 const JP: u16 = 0xD000;
 const CL: u16 = 0xE000;
 const IE: u16 = 0xF000;
@@ -356,6 +357,9 @@ struct Compiler {
     back_base: u16,
     back_end: u16,
     far: bool,       // a short jump in this fn was pointed too far
+    bad: [u16; 4],   // the jumps on a test with 0 that have to be two words, as their place is too far
+    bads: u16,
+    bad_new: u16,    // the first one that was found this time
     long: bool,      // so it is written again, with long ones
     tail: [u16; 4],  // where a fn ended that puts back the registers that this one has to
     tail_from: [u16; 4],
@@ -390,7 +394,6 @@ struct Compiler {
     source: u16, // the text file that is the first, or its address
     main: u16,
     names: u16,
-    letter: u16,
     types: u16,
     members: u16,
     payloads: u16,
@@ -398,13 +401,13 @@ struct Compiler {
     taken: u16,
     derives: u16, // 1 for Copy, 2 for PartialEq
 
-    name_at: [u16; NAMES],
+    name_at: [u16; NAMES],   // where it was first seen in its file. The first ones are in WORDS
     name_link: [u16; NAMES], // the next name with the same hash, and above that its length and a bit of the hash
-    letters: [u16; LETTERS],
+    word: [u16; 32],        // the letters of the name that was just read
     buckets: [u16; BUCKETS],
     global_val: [u16; NAMES], // a const's value, or the number of the fn or type
     global_ty: [u16; NAMES],
-    name_member: [u16; NAMES], // the last member of any type with this name
+    name_member: [u16; NAMES], // the last member of any type with this name, and above that the name's file
 
     shape: [Shape; TYPES],
     inner: [u16; TYPES],
@@ -484,12 +487,12 @@ fn main() {
         strings: 0, const_strings: 0, fixes: 0, this: UNIT, hint: NONE, want: NONE, want_at: NONE, of_type: NONE, binding: false, making: false,
         impl_at: 0, tps: 0, tp_base: 0, tp_end: 0,
         back: Mark { tok: Tok::End, num: 0, at: 0, next: 0, pc: 0, top: 0, frame: 0, data: 0, strings: 0, fixes: 0 },
-        back_file: 0, back_this: 0, back_base: 0, back_end: 0, far: false, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_struct: false,
+        back_file: 0, back_this: 0, back_base: 0, back_end: 0, far: false, bad: [0; 4], bads: 0, bad_new: NONE, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_struct: false,
         in_loop: false, broke: false, breaks: 0, continues: 0,
         noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],
-        sees: 0, is_pub: false, traits: false, compares: false, is_static: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u16, names: 0, letter: 0, types: 0, members: 0, payloads: 0,
+        sees: 0, is_pub: false, traits: false, compares: false, is_static: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u16, names: 0, types: 0, members: 0, payloads: 0,
         fns: 0, params: 0, taken: 0, derives: 0,
-        name_at: [0; NAMES], name_link: [0; NAMES], letters: [0; LETTERS],
+        name_at: [0; NAMES], name_link: [0; NAMES], word: [0; 32],
         buckets: [0; BUCKETS], global_val: [0; NAMES],
         global_ty: [0; NAMES], name_member: [0; NAMES],
         shape: [Shape::Word; TYPES], inner: [0; TYPES], count: [0; TYPES], size: [0; TYPES],

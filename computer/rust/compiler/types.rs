@@ -591,7 +591,7 @@ impl Compiler {
     // ---- what belongs to a type ----
 
     pub fn find_member(&self, ty: u16, name: u16, kind: Member) -> u16 {
-        let mut m = self.name_member[name as usize];
+        let mut m = self.name_member[name as usize] & 0xFFF;
         let of = ty | (kind as u16) << 8;
         while m != 0 {
             if self.member_of[m as usize] == of {
@@ -622,9 +622,10 @@ impl Compiler {
             self.fail(Why::TooMany);
         }
         self.member_of[m] = ty | (kind as u16) << 8;
-        self.member_next[m] = self.name_member[name as usize];
+        let last = self.name_member[name as usize];
+        self.member_next[m] = last & 0xFFF;
         self.member_at[m] = at;
-        self.name_member[name as usize] = m as u16;
+        self.name_member[name as usize] = last & 0xF000 | m as u16;
         m as u16
     }
 

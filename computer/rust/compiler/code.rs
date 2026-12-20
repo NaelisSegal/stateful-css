@@ -158,6 +158,19 @@ impl Compiler {
 
     // Write a jump and add it to a list. Gives the new list.
     pub fn jump(&mut self, w: u16, list: u16) -> u16 {
+        // To compare with 0 and jump a little way is one word. Like jump_on, it holds the distance
+        // to the jump before it for now. One that turned out to be too far is in `bad`.
+        let back = self.pc - list;
+        if w & 0xF07F == IE && !self.long && (list == 0 || back < 256) {
+            let mut k = 0;
+            while k < self.bads && self.bad[k as usize] != self.pc {
+                k += 1;
+            }
+            if k == self.bads {
+                self.emit(if w & NOT != 0 { NZ } else { JZ } | w & 0x0F00 | if list == 0 { 0 } else { back });
+                return self.pc - 1;
+            }
+        }
         self.emit(w);
         self.emit(list);
         self.pc - 1
@@ -179,10 +192,18 @@ impl Compiler {
     // The jump before this one in its list.
     fn next_in(&self, at: u16) -> u16 {
         let w = load(OUT + at);
-        if w < JP {
+        if w < JZ {
             return w;
         }
-        if w == JP { 0 } else { at - (w & 0xFFF) }
+        let back = w & if w < JP { 0xFF } else { 0xFFF };
+        if back == 0 { 0 } else { at - back }
+    }
+
+    // This one-word jump has to be two, so its fn is written again.
+    fn spoil(&mut self, at: u16) {
+        if at < self.bad_new {
+            self.bad_new = at;
+        }
     }
 
     // Point every jump in the list at the next instruction.
@@ -193,7 +214,7 @@ impl Compiler {
         }
         // a jump to the next instruction isn't needed
         if list + 1 == self.pc && self.landed != self.pc {
-            if load(OUT + list) >= JP {
+            if load(OUT + list) >= JZ {
                 list = self.next_in(list);
                 self.pc -= 1;
             } else if load(OUT + list - 1) == JX {
@@ -214,12 +235,18 @@ impl Compiler {
         let mut at = list;
         while at != 0 {
             let next = self.next_in(at);
-            if load(OUT + at) >= JP {
-                let distance = place - at - 1;
+            let w = load(OUT + at);
+            let distance = place - at - 1;
+            if w >= JP {
                 if distance > 2047 && distance < 0xF800 {
                     self.far = true;
                 }
                 store(OUT + at, JP | distance & 0xFFF);
+            } else if w >= JZ {
+                if distance > 127 && distance < 0xFF80 {
+                    self.spoil(at);
+                }
+                store(OUT + at, w & 0xFF00 | distance & 0xFF);
             } else {
                 store(OUT + at, ORIGIN + place);
             }
@@ -234,10 +261,25 @@ impl Compiler {
             return b;
         }
         let mut at = a;
-        while load(OUT + at) != 0 {
-            at = load(OUT + at);
+        loop {
+            let next = self.next_in(at);
+            if next == 0 {
+                break;
+            }
+            at = next;
         }
-        store(OUT + at, b);
+        // a jump of one word can only say how far before it the next one is
+        let w = load(OUT + at);
+        let back = at - b;
+        if w < JZ {
+            store(OUT + at, b);
+        } else if b != 0 {
+            if at < b || back > 255 || w >= JP {
+                self.spoil(at);
+            } else {
+                store(OUT + at, w | back);
+            }
+        }
         a
     }
 

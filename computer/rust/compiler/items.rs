@@ -65,7 +65,6 @@ impl Compiler {
         }
         self.check_types();
         self.noted = true;
-        store(0xFF0A, self.names); store(0xFF0B, self.letter); // DEBUG
         if self.main as usize >= FNS {
             self.fail(Why::NoMain);
         }
@@ -91,9 +90,6 @@ impl Compiler {
             let at = OUT + self.fix[i as usize];
             store(at, load(at) + ORIGIN + self.pc);
         }
-        store(0xFF00, self.names); store(0xFF01, self.letter); store(0xFF02, self.types); store(0xFF03, self.members); // DEBUG
-        store(0xFF04, self.payloads); store(0xFF05, self.fns); store(0xFF06, self.params); store(0xFF07, self.taken); // DEBUG
-        store(0xFF08, self.fixes); store(0xFF09, self.binds); // DEBUG
         store(REPORT, 0);
         store(REPORT + 3, self.pc);
         store(REPORT + 4, self.data_most);
@@ -111,12 +107,12 @@ impl Compiler {
     fn look_up(&mut self, name: u16) -> u16 {
         let n = name as usize;
         let len = self.name_link[n] >> 11;
-        let two = self.letters[self.name_at[n] as usize];
+        self.spell(n, len);
         text_file(LIBRARY);
         let end = text_len();
         let mut at = NAME_AT;
         while at < end {
-            if text(at) == two & 0xFF && (len == 1 || text(at + 1) == two >> 8) && self.is_there(n, len, at) {
+            if text(at) == self.word[0] && self.is_there(len, at) {
                 self.read_line(n, at - NAME_AT);
                 return self.global_ty[n] & KIND;
             }
@@ -126,10 +122,9 @@ impl Compiler {
         NOTHING
     }
 
-    fn is_there(&self, n: usize, len: u16, at: u16) -> bool {
-        for i in 0..len {
-            let two = self.letters[(self.name_at[n] + i / 2) as usize];
-            if text(at + i) != if i & 1 == 0 { two & 0xFF } else { two >> 8 } {
+    fn is_there(&self, len: u16, at: u16) -> bool {
+        for i in 1..len {
+            if text(at + i) != self.word[i as usize] {
                 return false;
             }
         }
@@ -802,14 +797,7 @@ impl Compiler {
         let start = self.here();
         let mark = self.mark();
         self.long = false;
-        self.far = false;
-        self.body_of(i);
-        if self.far {
-            self.long = true;
-            self.drop_types(types);
-            self.go_back(&mark);
-            self.body_of(i);
-        }
+        self.write_body(i, types, &mark);
         // If it calls nothing, and has few variables, do it again with its variables in the
         // registers for values that it has no use for. Then it has none to save.
         let vars = VARS + 1 - self.vars_most;
@@ -820,8 +808,8 @@ impl Compiler {
             self.last = self.top_most;
             self.vars = LAST + 1;
             self.go_back(&mark);
-            self.body_of(i);
-            if self.calls || self.far && !self.long {
+            self.write_body(i, types, &mark);
+            if self.calls {
                 self.fail(Why::TooDeep);
             }
         }
@@ -861,6 +849,30 @@ impl Compiler {
     }
 
     // The parameters and the body.
+    // Write the body, and again while a jump in it turns out to be too far for one word.
+    fn write_body(&mut self, i: usize, types: u16, mark: &Mark) {
+        let vars = self.vars;
+        self.bads = 0;
+        loop {
+            self.far = false;
+            self.bad_new = NONE;
+            self.body_of(i);
+            if self.far {
+                self.long = true;
+            } else if self.bad_new == NONE {
+                return;
+            } else if self.bads < 4 {
+                self.bad[self.bads as usize] = self.bad_new;
+                self.bads += 1;
+            } else {
+                self.long = true;
+            }
+            self.vars = vars;
+            self.drop_types(types);
+            self.go_back(mark);
+        }
+    }
+
     fn body_of(&mut self, i: usize) {
         self.result_at = Val::Unit;
         self.returns = 0;
