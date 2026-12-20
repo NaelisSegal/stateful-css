@@ -12,6 +12,10 @@ It adds what people who write Rust would miss first:
   are 32 bits. A number that nothing gives a type is an i32. `let a = 200;` can also become a u8
   because of something further on. If code was already written for an i32, the function is
   written again, knowing better.
+* **Types can be left out** where something further on says them: `let mut v = Vec::new();`,
+  `let mut a = None;`, `Vec<_>`, and calls like `pick(1, 2)`. The function is read once with
+  a stand-in for each type that isn't known, and then written. Nothing is left open that rustc
+  wants to know.
 * **Overflow is a panic**, as in a debug build. So is a shift by too much, dividing by zero,
   and `-n` and `MIN / -1` when they don't fit. A check costs a word and no extra instruction,
   as [the processor](../c32/README.md) does it. What can be seen when compiling is an error.
@@ -50,8 +54,8 @@ gives a number type a method that numbers have already, the compiler says it can
 | 38000–3FFFE | stack |
 | 3FFFF | output panel |
 
-The [layout](compiler/place.rs) leaves about 54,000 words free below the report
-with the current 37,393 words of code and 39,071 words of tables. The
+The [layout](compiler/place.rs) leaves about 46,000 words free below the report
+with the current 37,695 words of code and 46,660 words of tables. The
 compiler can grow until either the first region or the output region fills.
 The OS has a [separate layout](../c32/os-image.mjs).
 
@@ -60,22 +64,23 @@ can now exceed B000 and look like a short jump. Pending short instructions
 carry a tag outside the address range until patched. Placed functions store
 absolute addresses, so a call to a library below a high program origin
 works too. Name and member links have 12 bits each. The current tables
-allow 2,048 slots each, 600 functions and 512 types. A type's number can have
+allow 2,048 slots each, 600 functions and 1,024 types. A type's number can have
 12 bits. These are separate limits from RAM.
 
 ## What has run
 
 * `node computer/tests/c32.mjs model` builds A with the host version,
   executes A on the model using the same source files and compares B with A.
-  The model reproduced all 37,393 words in 67,901,770 instructions.
+  The model reproduced all 37,695 words in 68,673,634 instructions.
 * `node computer/tests/c32.mjs compiler` boots A in Chrome with a short Rust
   program as input. It compares the result to the host compiler and checks
   the CSS machine against the model, including all 262,144 memory words.
 * `node computer/tests/rust32.mjs` builds every program with rustc too, as a debug build. Both
   have to leave the same memory, or both have to panic. There are the examples in
-  [tests/](tests) and the old ones, 631 small programs of which most are wrong, random programs
-  over all eight number types, random patterns, and a 67,031-word program. 286 of the last 300
-  random programs agreed; the others need a borrow checker or more registers. Of 520 random
+  [tests/](tests) and the old ones, 650 small programs of which most are wrong, random programs
+  over all eight number types, random patterns, and a 67,031-word program. 280 of the last 300
+  random programs agreed. rustc turned 18 down: 8 for a type that nothing says, which this
+  compiler saw too, and 10 for a borrow, which it doesn't see yet. Of 520 random
   matches, lets and parameters, about a third left something out, and the compiler said so
   each time that rustc did. Programs over usize and isize are built for wasm32, where those
   have 32 bits as well.

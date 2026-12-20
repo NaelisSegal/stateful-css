@@ -12,6 +12,13 @@ pub enum Option<T> {
 }
 
 impl<T> Option<T> {
+    pub fn clone(&self) -> Option<T> {
+        match self {
+            Some(a) => Some(a.clone()),
+            None => None,
+        }
+    }
+
     pub fn is_some(&self) -> bool {
         match self {
             Some(_) => true,
@@ -83,6 +90,13 @@ pub enum Result<T, E> {
 }
 
 impl<T, E> Result<T, E> {
+    pub fn clone(&self) -> Result<T, E> {
+        match self {
+            Ok(a) => Ok(a.clone()),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
     pub fn is_ok(&self) -> bool {
         match self {
             Ok(_) => true,
@@ -168,6 +182,11 @@ pub struct Box<T> {
 }
 
 impl<T> Box<T> {
+    pub fn clone(&self) -> Box<T> {
+        let inner: &T = cast::<&T>(self.at);
+        Box::new(inner.clone())
+    }
+
     pub fn new(value: T) -> Box<T> {
         let mut b: Box<T> = Box { at: alloc(size_of::<T>()) };
         *b = value;
@@ -182,6 +201,10 @@ pub struct Vec<T> {
 }
 
 impl<T> Vec<T> {
+    pub fn clone(&self) -> Vec<T> {
+        self.to_vec()
+    }
+
     pub fn new() -> Vec<T> {
         Vec::with_capacity(4)
     }

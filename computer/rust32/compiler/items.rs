@@ -1042,7 +1042,13 @@ impl Compiler {
         loop {
             self.far = false;
             self.bad_new = NONE;
+            self.pass_types = self.types;
             self.body_of(i);
+            self.in_body = false;
+            if self.draft {
+                self.end_draft();
+                self.redo = true;
+            }
             if self.redo {
                 self.redo = false;
                 self.bads = 0;
@@ -1100,6 +1106,7 @@ impl Compiler {
         if self.take(Tok::Arrow) {
             self.read_type();
         }
+        self.in_body = true;
         self.wants(self.result);
         let e = self.block();
         self.give(e);

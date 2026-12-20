@@ -889,7 +889,7 @@ impl Compiler {
             let mut first = e;
             first.ty = USIZE;
             let r = self.any_reg(first);
-            let mut to = plain(Val::At(r, 0), self.bind[self.bound[ty as usize] as usize]);
+            let mut to = plain(Val::At(r, 0), self.arg_of(ty, 0));
             to.can_set = e.can_set;
             return to;
         }
@@ -994,8 +994,9 @@ impl Compiler {
         self.put(2, place);
         let mut size = 0;
         if is_result {
-            let err = self.bind[self.bound[ty as usize] as usize + 1];
-            if err != self.bind[self.bound[out as usize] as usize + 1] {
+            let err = self.arg_of(ty, 1);
+            let other = self.arg_of(out, 1);
+            if !self.fits(err, other) {
                 self.fail(Why::Mismatch);
             }
             size = self.size[err as usize];
@@ -1008,7 +1009,7 @@ impl Compiler {
         self.land(ok);
         let mut value = e;
         value.val = offset(e.val, 1);
-        value.ty = self.bind[self.bound[ty as usize] as usize];
+        value.ty = self.arg_of(ty, 0);
         value.can_set = false;
         value
     }
@@ -1049,7 +1050,7 @@ impl Compiler {
         let writes = self.var_writes;
         let mut inner = self.inner[e.ty as usize];
         if vec {
-            inner = self.bind[self.bound[e.ty as usize] as usize];
+            inner = self.arg_of(e.ty, 0);
         }
         let mut i = plain(Val::Const(0), USIZE);
         if self.tok != Tok::DotDot && self.tok != Tok::DotDotSame {
@@ -1497,7 +1498,10 @@ impl Compiler {
         if self.shape[ty as usize] == Shape::Template {
             // Which of the types made from it: the one that is wanted here, if `::<` doesn't
             // say. For a fn it can stay open, as the arguments may say.
-            let want = self.want;
+            let mut want = self.want;
+            if want != NONE {
+                want = self.real(want);
+            }
             if want != NONE && self.inner[want as usize] == ty && self.is_made(want) {
                 ty = want;
             } else {
@@ -1550,8 +1554,6 @@ impl Compiler {
                     self.load_prelude();
                 }
             }
-        } else if self.shape[ty as usize] == Shape::Template {
-            self.fail(Why::NoType);
         }
         let m = self.find_member(ty, name, Member::Variant);
         if m != 0 {
@@ -1563,109 +1565,27 @@ impl Compiler {
     }
 
     // A value of a type with type parameters is made, and nothing says what they stand for.
-    // The values in it may: read them once for their types, take that code back, and go on with
-    // the type that was made from them. A function of the type is left as it is.
+    // What is in it may, or what is done with it. A function of the type is left as it is.
     fn guess(&mut self, tmpl: u32, bare: u32) -> u32 {
-        let mark = self.mark();
-        let mut variant = bare;
-        if bare != 0 {
-            if self.tok != Tok::LParen {
+        if bare == 0 && self.tok == Tok::PathSep {
+            let mark = self.mark();
+            self.advance();
+            let known = self.tok != Tok::Name || self.find_member(tmpl, self.num, Member::Method) != 0;
+            self.reread(&mark);
+            if known {
                 return tmpl;
             }
-        } else if self.take(Tok::PathSep) {
-            if self.tok == Tok::Name {
-                variant = self.num;
-                self.advance();
-            }
-            if variant == 0 || self.tok != Tok::LParen || self.find_member(tmpl, variant, Member::Method) != 0 {
-                self.reread(&mark);
-                return tmpl;
-            }
-        } else if self.tok != Tok::LParen && (self.tok != Tok::LBrace || self.no_struct) {
-            return tmpl;
         }
-        let unnamed = variant == 0 && self.tok == Tok::LParen;
-        self.advance();
         let base = self.tps;
-        let file = self.inner[tmpl as usize];
-        let at = self.count[tmpl as usize];
-        self.enter_file(file, at, base, UNIT);
+        self.enter_file(self.inner[tmpl as usize], self.count[tmpl as usize], base, UNIT);
         let n = self.type_params(0, 0);
         self.exit();
-        let mut key = 0;
-        while self.tok != Tok::RParen && self.tok != Tok::RBrace {
-            if variant == 0 && !unnamed {
-                let before = self.mark();
-                key = self.expect_name();
-                if !self.take(Tok::Colon) {
-                    self.reread(&before);
-                }
-            }
-            let top = self.top;
-            let e = self.inside();
-            self.top = top;
-            // the type of this part where the type is written, which says what the value's type means
-            self.enter_file(file, at, base, UNIT);
-            self.skip_angles();
-            self.expect(if unnamed { Tok::LParen } else { Tok::LBrace });
-            if unnamed {
-                self.take(Tok::Pub);
-                for _ in 0..key {
-                    self.read_type();
-                    self.expect(Tok::Comma);
-                    self.take(Tok::Pub);
-                }
-                key += 1;
-            } else if variant == 0 {
-                self.take(Tok::Pub);
-                while self.expect_name() != key {
-                    self.expect(Tok::Colon);
-                    self.read_type();
-                    self.expect(Tok::Comma);
-                    self.take(Tok::Pub);
-                }
-                self.expect(Tok::Colon);
-            } else {
-                // the variants before it, and then the parts before this one
-                let mut depth = 0u32;
-                while depth != 0 || self.tok != Tok::Name || self.num != variant {
-                    match self.tok {
-                        Tok::LParen => depth += 1,
-                        Tok::RParen => depth -= 1,
-                        Tok::End => self.fail(Why::Unknown),
-                        _ => {}
-                    }
-                    self.advance();
-                }
-                self.advance();
-                self.expect(Tok::LParen);
-                for _ in 0..key {
-                    self.read_type();
-                    self.expect(Tok::Comma);
-                }
-                key += 1;
-            }
-            self.hint = e.ty;
-            self.any_number = true;
-            self.read_type();
-            self.any_number = false;
-            self.exit();
-            if !self.take(Tok::Comma) {
-                break;
-            }
-        }
-        for k in 0..n {
-            let ty = self.tp_ty[(base + k) as usize];
-            if ty == NONE || self.given as usize >= GIVEN {
-                self.fail(Why::NoType);
-            }
-            self.given_ty[self.given as usize] = ty;
-            self.given += 1;
-        }
         self.tps = base;
-        let ty = self.made_from(tmpl, n);
-        self.go_back(&mark);
-        ty
+        for k in 0..n {
+            let ty = self.unknown(k);
+            self.give_type(ty);
+        }
+        self.made_from(tmpl, n)
     }
 
     pub fn temporary(&self, place: Val, ty: u32) -> Expr {

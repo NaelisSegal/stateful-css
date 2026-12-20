@@ -33,7 +33,7 @@ use place::*;
 
 const NAMES: usize = 2048;
 const BUCKETS: usize = 256; // find_name counts on this
-const TYPES: usize = 512;
+const TYPES: usize = 1024;
 const MEMBERS: usize = 2048;
 const PAYLOADS: usize = 160;
 const FNS: usize = 600;
@@ -46,14 +46,14 @@ const CONST: u32 = 0x400; // or a const, whose number is in string_at
 const ITEMS: u32 = 0x200; // or an array of numbers in the file with the rest of the number
 const FIXES: usize = 256;
 const CHECKED: usize = 6;
-const KNOWN: usize = 48;
+const KNOWN: usize = 512;
 const HIDDEN: u32 = 0x10000; // with the name of a variable: it can't be seen now
 const PATS: usize = 640;
 const ROWS: usize = 512;
 const CELLS: usize = 2048;
 const LOOPS: usize = 12; // loops inside each other
 const TPS: usize = 12; // type parameters that mean something at one time
-const BINDS: usize = 512; // the types that all made types and functions were made with
+const BINDS: usize = 2048; // the types that all made types and functions were made with
 const GIVEN: usize = 16; // types between < and > that are being read
 const NONE: u32 = 0xFFFFFFFF; // no type
 const IS_ENUM: u32 = 8; // with what a struct or enum with type parameters derives: it is an enum
@@ -239,6 +239,7 @@ const FIRST_TYPE: u32 = 17;
 
 // What `count` has for a number type that is still open.
 const MATTERS: u32 = 1; // code was written that is different for other types
+const ANY_TYPE: u32 = 16; // it doesn't have to be a number
 const SIGNED: u32 = 2; // it has to be one with a sign
 const BIG: u32 = 8; // a number in the source is too big for an i32
 
@@ -422,7 +423,6 @@ struct Compiler {
     made_at: u32, // and where that instruction is
     minus_at: u32, // where what comes after a - starts
     halved: bool, // that was a number like 128i8, which is only right after a -. It has its sign
-    any_number: bool, // a type parameter that only a number without a type is given for is an i32
     // The types that numbers turned out to have after code was written for them as i32s: where
     // each is from, and its type. The fn is written again then.
     known_at: [u32; KNOWN],
@@ -488,6 +488,12 @@ struct Compiler {
     alt: u32, // in the second of two patterns with | between them: one more than the first variable of the first
     alt_end: u32,
     alt_names: u32, // which of those it has named so far, a bit each
+    draft: bool,     // the fn is only read to find out types, and then written again
+    draft_fns: u32,  // how many there were before that
+    draft_params: u32,
+    draft_prelude: bool,
+    pass_types: u32, // the types from here on were made in this pass
+    in_body: bool,   // types can be left out, as `_`
     after_ref: bool, // the type that is next is behind a reference
     single: bool, // a | isn't part of the pattern that is next
     pat_first: u32, // the variables from this one on need different names
@@ -622,7 +628,7 @@ impl Compiler {
 fn main() {
     let mut c = Compiler {
         tok: Tok::End, num: 0, at: 0, next: 0, end: 0,
-        pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, stored: 0, oldest: 0, checked: 0, renamed: 0, made_at: 0, minus_at: NONE, halved: false, any_number: false,
+        pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, stored: 0, oldest: 0, checked: 0, renamed: 0, made_at: 0, minus_at: NONE, halved: false,
         known_at: [0; KNOWN], known_ty: [0; KNOWN], knowns: 0, redo: false,
         frame: 0, frame_most: 0, vars_most: VARS + 1, writes: 0, var_writes: 0, locals: 0, returns: 0,
         result: UNIT, result_at: Val::Unit, in_main: false, calls: false, this_used: false, this_place: false, f: 0, data: 0, data_most: 0,
@@ -631,7 +637,7 @@ fn main() {
         back: no_mark(),
         back_file: 0, back_this: 0, back_base: 0, back_end: 0, far: false, bad: [0; 4], bads: 0, bad_new: NONE, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_struct: false,
         moved: 0, owned: 0, revive: 0, unmatched: 0, prelude: false, heaps: 0,
-        pat: no_pat(), pats: [no_pat(); PATS], pats_used: 1, row: [0; ROWS], rows_used: 0, cell_item: [0; CELLS], cell_next: [0; CELLS], cells_used: 0, alt: 0, alt_end: 0, alt_names: 0, after_ref: false, single: false, pat_first: 0,
+        pat: no_pat(), pats: [no_pat(); PATS], pats_used: 1, row: [0; ROWS], rows_used: 0, cell_item: [0; CELLS], cell_next: [0; CELLS], cells_used: 0, alt: 0, alt_end: 0, alt_names: 0, draft: false, draft_fns: 0, draft_params: 0, draft_prelude: false, pass_types: 0, in_body: false, after_ref: false, single: false, pat_first: 0,
         loops: 0, label: 0, loop_label: [0; LOOPS], loop_kind: [0; LOOPS], loop_breaks: [0; LOOPS], loop_continues: [0; LOOPS], loop_left: [0; LOOPS], loop_moved: [0; LOOPS], loop_locals: [0; LOOPS],
         loop_ty: [0; LOOPS], loop_want: [0; LOOPS], loop_mark: [no_mark(); LOOPS],
         noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],

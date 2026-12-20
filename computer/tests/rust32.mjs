@@ -114,8 +114,8 @@ if (part('random')) {
   await each(Array.from({ length: n }, (_, i) => first + i), async seed => {
     const text = program(seed), wasm = /\b[ui]size\b/.test(text.slice(text.indexOf('struct P'), text.indexOf('struct Q'))), file = write({ main: text }), keep = what => { odd.push(`random ${seed}: ${what}`); if (process.env.KEEP) fs.copyFileSync(file, path.join(process.env.KEEP, seed + '.rs')); };
     const [built, c] = await Promise.all([native(file, false, wasm), here(file)]);
-    if (built.status) { if (/error\[E0(499|50\d|38\d|59\d)\]/.test(built.stderr)) note('borrowed'); else keep('rustc: ' + built.stderr.slice(0, 500)); }
-    else if (c.error) { if (cant.test(c.error)) { note(c.error); if (process.env.FIND === c.error) keep(`${c.error} on line ${c.line}`); } else if (/^(Zero|Number|Index)$/.test(c.error) && (await native(file, true)).status) note('known to panic'); else keep(`${c.error} on line ${c.line}`); }
+    if (built.status) { if (/error\[E0(499|50\d|38\d|59\d)\]/.test(built.stderr)) note('borrowed'); else if (/error\[E0(689|28\d)\]/.test(built.stderr)) { if (c.error) note('type left out'); else keep('rustc wants a type'); } else if (/literal out of range/.test(built.stderr) && c.error === 'Number') note('too big'); else keep('rustc: ' + built.stderr.slice(0, 500)); }
+    else if (c.error) { if (cant.test(c.error)) { note(c.error); if (process.env.FIND === c.error) keep(`${c.error} on line ${c.line}`); } else if (/^(Zero|Number|Index)$/.test(c.error) && (!wasm && (await run(file + '.exe', [], { MACHINE_OUT: file + '.mem' })).status === 101 || (await native(file, true)).status)) note('known to panic'); else keep(`${c.error} on line ${c.line}`); }
     else { const r = await same(file, c, 2e6, wasm); if (r.odd) keep(r.odd); else if (r.long) note('too long'); else { note('same'); panics += r.panics; steps += r.steps; } }
     tidy(file);
   });

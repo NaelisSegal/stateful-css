@@ -27,6 +27,10 @@ impl Q {
     fn point(&mut self) -> &mut P { self.n = self.n.wrapping_add(1); &mut self.p }
     fn half(&self) -> &P { &self.p }
 }
+#[derive(Clone, Copy)]
+struct Two<A, B> { a: A, b: B }
+impl<A, B> Two<A, B> { fn swap(self) -> Two<B, A> { Two { a: self.b, b: self.a } } }
+fn pick<T>(a: T, b: T, first: bool) -> T { if first { a } else { b } }
 `;
 export const numbers = ['u32', 'i32', 'u16', 'i16', 'u8', 'i8', 'usize', 'isize'];
 export function program(seed, type = numbers[seed % 8]) {
@@ -49,7 +53,11 @@ export function program(seed, type = numbers[seed % 8]) {
     const v = vars('u16'), leaf = () => v.length ? read(pick(v)) : `(load(${0xd000 + rnd(64)}) as u16)`;
     if (d <= 0) return leaf();
     const e = u16(d - 1);                         // never a constant
-    switch (rnd(20)) {
+    switch (rnd(24)) {
+      case 20: return `pick(${maybe(5) ? e : lit()}, ${e}, ${bool(d - 1)})`;
+      case 21: return pick([() => `Two { a: ${bool(d - 1)}, b: ${e} }.swap().a`, () => `Some(${e}).unwrap_or(${lit()})`, () => `pick(Some(${e}), None, ${bool(d - 1)}).unwrap_or(${u16(d - 1)})`])().replace(/^Two.*$/s, '({ let z = $&; z })');
+      case 22: { const v = vars('opt'); return v.length ? (maybe(5) ? `${pick(v).name}.unwrap_or(${e})` : `(match ${pick(v).name} { Some(z) => z, None => ${e} })`) : e; }
+      case 23: { const v = vars('vec'); if (!v.length) return e; const w = pick(v); return maybe(3) ? `(${w.name}.len() as u16)` : `${w.name}[(${e} & 7) as usize % ${w.name}.len()]`; }
       case 17: { const v = [...vars('sl'), ...vars('arr')]; if (!v.length) return e; const w = pick(v); return `(${w.name}${w.ty === 'arr' ? '[..]' : ''}.len() as u16)`; } // the length of an array is known, and then a wrong index is too
       case 18: { const l = label(); return `(${l}: { ${maybe(5) ? `if ${bool(d - 1)} { break ${l} ${u16(d - 1)}; }` : `if ${bool(d - 1)} { if ${bool(0)} { break ${l} ${lit()}; } }`} ${e} })`.replace(/^\((.*)\)$/s, '({ let z = $1; z })'); }
       case 19: return `(loop { if ${bool(d - 1)} { break ${e}; } break ${maybe(4) ? lit() : u16(d - 1)}; })`.replace(/^\((.*)\)$/s, '({ let z = $1; z })');
@@ -151,9 +159,10 @@ export function program(seed, type = numbers[seed % 8]) {
       if (p === 'bool') return bool(d - 1);
       const want = p.slice(p[1] === 'm' ? 5 : 1), v = vars(want, p[1] === 'm');
       if (want === 'sl') {
-        const mut = p[1] === 'm' ? '&mut ' : '&', all = [...vars('arr', p[1] === 'm'), ...vars('grid', p[1] === 'm'), ...v];
+        const mut = p[1] === 'm' ? '&mut ' : '&', all = [...vars('arr', p[1] === 'm'), ...vars('grid', p[1] === 'm'), ...vars('vec', p[1] === 'm'), ...v];
         if (!all.length) return `${mut}[${Array.from({ length: 1 + rnd(5) }, () => rnd(99)).join(', ')}]`;
         const w = pick(all); banned.push(w.name);
+        if (w.ty === 'vec') return mut + w.name + (maybe(5) ? '' : '[..]');
         if (w.ty === 'sl') return maybe(5) ? `${mut}${w.name}[..]` : `${mut}${w.name}[${w.name}.len() / 2..]`;
         const from = w.ty === 'grid' ? `${w.name}[(${u16(0)} & 3) as usize]` : w.name, lo = rnd(7);
         return mut + pick([w.ref && from === w.name ? `${from}[..]` : from, `${from}[${lo}..]`, `${from}[..${lo + 1}]`, `${from}[${lo}..${lo + 1 + rnd(8 - lo)}]`, `${from}[${lo}..=${lo + rnd(8 - lo)}]`, `${from}[(${u16(0)} & 3) as usize..4 + (${u16(0)} & 3) as usize]`]);
@@ -181,7 +190,11 @@ export function program(seed, type = numbers[seed % 8]) {
   };
   const statement = (d, loop) => {
     const name = `v${names++}`, e = 1 + rnd(3);
-    switch (rnd(24)) {
+    switch (rnd(29)) {
+      case 24: case 25: { const n = rnd(3) ? 1 + rnd(3) : 0, add = () => maybe(5) ? u16(1) : `${rnd(100)}`; let l = `let mut ${name} = Vec::new(); `; for (let i = 0; i <= n; i++) l += `${name}.push(${add()}); `; if (maybe(3)) l += `for z in 0..3 { ${name}.push(z); } `; scope.push({ name, ty: 'vec', mut: true }); return l; }
+      case 26: { const l = `let mut ${name} = None; ${maybe(5) ? `if ${bool(1)} { ${name} = Some(${maybe(5) ? u16(1) : rnd(100)}); }` : `for z in 0..3 { if ${name}.is_none() && ${bool(1)} { ${name} = Some(z); } }`}`; scope.push({ name, ty: 'opt', mut: true }); return l; }
+      case 27: { const m = maybe(5); scope.push({ name, ty: 'u16', mut: m }); return `let ${m ? 'mut ' : ''}${name} = ${rnd(100)};`; }
+      case 28: { const v = vars('vec', true), o = vars('opt', true); return v.length && maybe(6) ? `${pick(v).name}.${pick([`push(${u16(1)})`, `reverse()`, `insert(0, ${u16(1)})`, `sort()`])};` : o.length ? `${pick(o).name} = ${maybe(7) ? `Some(${u16(1)})` : 'None'};` : ''; }
       case 20: { const [a, b, c] = [hidden(), hidden(), hidden()], m = maybe(5) ? 'mut ' : ''; const l = pick([() => { const l = `let (${m}${a}, P { x: ${b}, y: _ }, ${c}) = ${t(2)};`; scope.push({ name: a, ty: 'u16', mut: !!m }, { name: b, ty: 'u16' }, { name: c, ty: 'bool' }); return l; },
         () => { const l = `let (${a}, ${m}${b}) = (${u16(1)}, ${p(1)});`; scope.push({ name: a, ty: 'u16' }, { name: b, ty: 'P', mut: !!m }); return l; }]); return l(); }
       case 21: { const a = hidden(), v = e_(2), stop = loop ? pick(['break', 'continue']) + (maybe(5) ? ' ' + pick(loop) : '') : result ? `return ${value(result, 1)}` : ''; if (!stop) return ''; const l = `let E::One(${a}) = ${v} else { ${stop}; };`; scope.push({ name: a, ty: 'u16' }); return l; }

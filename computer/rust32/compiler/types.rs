@@ -143,7 +143,7 @@ impl Compiler {
         if self.given as usize >= GIVEN {
             self.fail(Why::TooMany);
         }
-        self.given_ty[self.given as usize] = ty;
+        self.given_ty[self.given as usize] = self.real(ty);
         self.given += 1;
     }
 
@@ -152,31 +152,169 @@ impl Compiler {
         self.real(self.bind[(self.bound[ty as usize] + n) as usize])
     }
 
-    // The same type without open number types in it, for something that stays.
-    pub fn close(&mut self, ty: u32) -> u32 {
+    // What a made type has for its type parameter `k`.
+    pub fn arg_of(&self, ty: u32, k: u32) -> u32 {
+        self.real(self.bind[(self.bound[ty as usize] + k) as usize])
+    }
+
+    // How many type parameters a made type has.
+    fn args(&self, ty: u32) -> u32 {
+        self.bind[self.bound[ty as usize] as usize - 1]
+    }
+
+    // Is there a type in this that isn't known yet, or one that only stands for another?
+    fn has_open(&self, ty: u32) -> bool {
+        let i = ty as usize;
+        let mut n = 0;
+        match self.shape[i] {
+            Shape::Open | Shape::Same => return true,
+            Shape::Array | Shape::Ref | Shape::RefMut | Shape::Slice => return self.has_open(self.inner[i]),
+            Shape::Tuple => n = self.count[i],
+            _ => if self.is_made(ty) { n = self.args(ty) },
+        }
+        for k in 0..n {
+            if self.has_open(self.bind[(self.bound[i] + k) as usize]) {
+                return true;
+            }
+        }
+        false
+    }
+
+    // Is this type in that one?
+    fn is_in(&self, open: u32, ty: u32) -> bool {
         let ty = self.real(ty);
-        let shape = self.shape[ty as usize];
+        let i = ty as usize;
+        let mut n = 0;
+        match self.shape[i] {
+            Shape::Open => return ty == open,
+            Shape::Array | Shape::Ref | Shape::RefMut | Shape::Slice => return self.is_in(open, self.inner[i]),
+            Shape::Tuple => n = self.count[i],
+            _ => if self.is_made(ty) { n = self.args(ty) },
+        }
+        for k in 0..n {
+            if self.is_in(open, self.arg_of(ty, k)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    // The same type without open types in it, at the end of a fn. A number that nothing settled
+    // is an i32.
+    fn close(&mut self, ty: u32) -> u32 {
+        let ty = self.real(ty);
+        let i = ty as usize;
+        if !self.has_open(ty) {
+            return ty;
+        }
+        let shape = self.shape[i];
         match shape {
             Shape::Open => {
-                // rustc would wait for something that settles it
-                self.check(ty, I32);
+                if self.count[i] & ANY_TYPE != 0 {
+                    self.fail_at(Why::NoType, self.bound[i] & 0xFFFFFF);
+                }
+                if self.count[i] & BIG != 0 {
+                    self.fail_at(Why::Number, self.bound[i] & 0xFFFFFF);
+                }
                 I32
             }
             Shape::Array | Shape::Ref | Shape::RefMut | Shape::Slice => {
-                let inner = self.close(self.inner[ty as usize]);
-                self.make_type(shape, inner, self.count[ty as usize])
+                let inner = self.close(self.inner[i]);
+                self.make_type(shape, inner, self.count[i])
             }
-            Shape::Tuple => {
-                let n = self.count[ty as usize];
+            _ => {
+                let n = if shape == Shape::Tuple { self.count[i] } else { self.args(ty) };
                 for k in 0..n {
-                    let part = self.tuple_part(ty, k);
-                    let part = self.close(part);
+                    let part = self.close(self.arg_of(ty, k));
                     self.give_type(part);
                 }
-                self.tuple_type(n)
+                if shape == Shape::Tuple { self.tuple_type(n) } else { self.made_from(self.inner[i], n) }
             }
-            _ => ty,
         }
+    }
+
+    // ---- types that aren't known yet ----
+
+    // Nothing has said what type this is, but something further on may. Until then it is a type
+    // of its own. The code for it can't be right, so this fn is read to its end for its types
+    // only, and then written knowing them. `n` is for when there are more at one place.
+    pub fn unknown(&mut self, n: u32) -> u32 {
+        let key = self.at | n + 1 << 24;
+        let old = self.known_type(key);
+        if old != NONE {
+            return old;
+        }
+        self.start_draft();
+        let t = self.add_type(Shape::Open, key, ANY_TYPE, 1);
+        self.bound[t as usize] = key;
+        self.one[t as usize] = false;
+        self.can_compare[t as usize] = true;
+        t
+    }
+
+    // The type that was found for this place, or the one that stands for it.
+    fn known_type(&self, key: u32) -> u32 {
+        for k in 0..self.knowns as usize {
+            if self.known_at[k] == key {
+                return self.known_ty[k];
+            }
+        }
+        for t in self.pass_types..self.types {
+            let shape = self.shape[t as usize];
+            if (shape == Shape::Open || shape == Shape::Same) && self.bound[t as usize] == key {
+                return self.real(t);
+            }
+        }
+        NONE
+    }
+
+    pub fn start_draft(&mut self) {
+        if !self.draft {
+            self.draft = true;
+            self.draft_fns = self.fns;
+            self.draft_params = self.params;
+            self.draft_prelude = self.prelude;
+        }
+    }
+
+    // At the end of a fn: keep what was found, and forget the functions that were made for types
+    // that weren't known.
+    pub fn end_draft(&mut self) {
+        self.draft = false;
+        let last = self.types;
+        for t in self.pass_types..last {
+            let i = t as usize;
+            if self.shape[i] == Shape::Open || self.shape[i] == Shape::Same {
+                let ty = self.close(t);
+                self.shape[i] = Shape::Same;
+                self.inner[i] = ty;
+                self.note_known(self.bound[i], ty);
+            }
+        }
+        self.keep = self.types;
+        if self.draft_prelude == self.prelude {
+            for f in self.draft_fns..self.fns {
+                self.fn_at[f as usize] = 0;
+            }
+            self.fns = self.draft_fns;
+            self.params = self.draft_params;
+        } else {
+            for f in self.draft_fns..self.fns {
+                if self.fn_taken[f as usize] >= MADE {
+                    self.fn_taken[f as usize] = 0;
+                }
+            }
+        }
+    }
+
+    fn note_known(&mut self, key: u32, ty: u32) {
+        let k = self.knowns as usize;
+        if k >= KNOWN {
+            self.fail(Why::TooMany);
+        }
+        self.known_at[k] = key;
+        self.known_ty[k] = ty;
+        self.knowns += 1;
     }
 
     // The type with this name, which may not have been seen yet.
@@ -353,6 +491,7 @@ impl Compiler {
         let derives = self.size[tmpl as usize];
         let is_enum = derives & IS_ENUM != 0;
         let t = self.add_type(if is_enum { Shape::Enum } else { Shape::Struct }, tmpl, 0, 0);
+        self.add_bind(n);
         let first = self.binds;
         self.bound[t as usize] = first;
         for k in 0..n {
@@ -364,6 +503,8 @@ impl Compiler {
         let end = self.tp_end;
         let tps = self.tps;
         let pub_now = self.is_pub;
+        let in_body = self.in_body;
+        self.in_body = false;
         self.tp_base = tps;
         self.go_to(self.inner[tmpl as usize], self.count[tmpl as usize]);
         if self.type_params(first, n) != n {
@@ -377,6 +518,7 @@ impl Compiler {
             self.struct_body(t);
         }
         self.is_pub = pub_now;
+        self.in_body = in_body;
         self.tps = tps;
         self.tp_base = base;
         self.tp_end = end;
@@ -494,6 +636,12 @@ impl Compiler {
         let name = self.num;
         if self.take(Tok::Name) {
             return match name {
+                N_ANY => {
+                    if !self.in_body || self.binding {
+                        self.fail(Why::Type);
+                    }
+                    if hint != NONE { hint } else { self.unknown(0) }
+                }
                 N_BOOL => BOOL,
                 N_CHAR => CHAR,
                 N_SELF_TYPE => {
@@ -537,7 +685,7 @@ impl Compiler {
             if hint != NONE && (self.is_array(hint) || self.shape[hint as usize] == Shape::Slice) {
                 self.hint = self.inner[hint as usize];
             } else if hint != NONE && self.is_from(hint, N_VEC) {
-                self.hint = self.bind[self.bound[hint as usize] as usize];
+                self.hint = self.arg_of(hint, 0);
             }
             let inner = self.read_type();
             if self.take(Tok::RBracket) {
@@ -605,10 +753,6 @@ impl Compiler {
             if self.tp_name[k] == name {
                 if self.tp_ty[k] == NONE {
                     // A number without a type says too little about what it stands for.
-                    let mut hint = hint;
-                    if self.any_number && (hint == NUM || hint == NEG) {
-                        hint = I32;
-                    }
                     if hint == NONE || hint == NUM || hint == NEG || hint == NEVER {
                         if self.binding {
                             return NEVER;
@@ -618,9 +762,13 @@ impl Compiler {
                     if self.shape[hint as usize] == Shape::Slice {
                         self.fail(Why::NotYet);
                     }
-                    self.tp_ty[k] = self.close(hint);
+                    let hint = self.real(hint);
+                    if self.has_open(hint) {
+                        self.start_draft();
+                    }
+                    self.tp_ty[k] = hint;
                 }
-                return self.tp_ty[k];
+                return self.real(self.tp_ty[k]);
             }
         }
         let t = self.named_type(name);
@@ -659,12 +807,13 @@ impl Compiler {
         if ty != NUM && ty != NEG {
             return ty;
         }
-        for k in 0..self.knowns as usize {
-            if self.known_at[k] == self.at {
-                return self.known_ty[k];
-            }
+        let old = self.known_type(self.at);
+        if old != NONE {
+            return old;
         }
-        self.add_type(Shape::Open, self.at, if ty == NEG { SIGNED } else { 0 }, 1)
+        let t = self.add_type(Shape::Open, self.at, if ty == NEG { SIGNED } else { 0 }, 1);
+        self.bound[t as usize] = self.at;
+        t
     }
 
     // The same for a value, which may be a number that is too big for what it is.
@@ -705,7 +854,17 @@ impl Compiler {
         }
         let known = self.count[open as usize];
         if self.shape[ty as usize] == Shape::Open {
-            self.count[ty as usize] |= known;
+            if known & ANY_TYPE == 0 && self.count[ty as usize] & ANY_TYPE != 0 {
+                return self.settle(ty, open);
+            }
+            self.count[ty as usize] |= known & !ANY_TYPE;
+        } else if known & ANY_TYPE != 0 {
+            if self.size[ty as usize] == 0 {
+                self.fail(Why::NotYet);
+            }
+            if self.is_in(open, ty) {
+                return false;
+            }
         } else {
             if !self.is_number(ty) || known & SIGNED != 0 && self.kind(ty) & 1 == 1 {
                 return false;
@@ -717,13 +876,7 @@ impl Compiler {
             // Was code written for another type than this? Or numbers not looked at, that may be
             // too big? Then this fn is written again, knowing it.
             if kind < 5 || kind == 5 && known & MATTERS != 0 {
-                let k = self.knowns as usize;
-                if k >= KNOWN {
-                    self.fail(Why::TooMany);
-                }
-                self.known_at[k] = self.inner[open as usize];
-                self.known_ty[k] = ty;
-                self.knowns += 1;
+                self.note_known(self.bound[open as usize], ty);
                 self.redo = true;
             }
         }
@@ -750,18 +903,23 @@ impl Compiler {
         let ty = self.real(ty);
         match ty {
             U32 | USIZE | NUM | U8 | U16 | I32 | ISIZE | I16 | I8 | NEG => true,
-            _ => self.shape[ty as usize] == Shape::Open,
+            _ => self.shape[ty as usize] == Shape::Open && self.count[ty as usize] & ANY_TYPE == 0,
         }
     }
 
     // Can a value of type `is` go where `want` is wanted?
-    fn fits(&mut self, is: u32, want: u32) -> bool {
+    pub fn fits(&mut self, is: u32, want: u32) -> bool {
         let is = self.real(is);
         let want = self.real(want);
         if is == want || is == NEVER {
             return true;
         }
         if is == NUM || is == NEG {
+            if self.shape[want as usize] == Shape::Open && self.count[want as usize] & ANY_TYPE != 0 {
+                // all that is known now is that it is a number
+                self.count[want as usize] = MATTERS;
+                self.one[want as usize] = true;
+            }
             if is == NEG {
                 self.note_open(want, SIGNED);
             }
@@ -792,6 +950,18 @@ impl Compiler {
             }
             Shape::Ref | Shape::Slice => if b != a { return false; },
             Shape::RefMut => if b != a && b != Shape::Ref { return false; },
+            Shape::Struct | Shape::Enum => {
+                // made from the same, for types that may turn out to be the same
+                if !self.draft || self.inner[is as usize] != self.inner[want as usize] || !self.is_made(is) || !self.is_made(want) {
+                    return false;
+                }
+                for k in 0..self.args(is) {
+                    if !self.fits_in(self.arg_of(is, k), self.arg_of(want, k)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
             _ => return false,
         }
         self.fits_in(self.inner[is as usize], self.inner[want as usize])

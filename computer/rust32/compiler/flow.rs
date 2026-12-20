@@ -796,7 +796,7 @@ impl Compiler {
             // where the first one is. A Vec has its length there, and they come after it.
             first = self.new_home(0, USIZE);
             if self.is_from(from.ty, N_VEC) {
-                inner = self.bind[self.bound[all] as usize];
+                inner = self.arg_of(all as u32, 0);
                 from.ty = USIZE;
                 let r = self.any_reg(from);
                 to.val = self.new_home(0, USIZE);

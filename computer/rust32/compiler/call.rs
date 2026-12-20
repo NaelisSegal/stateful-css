@@ -66,7 +66,7 @@ impl Compiler {
         }
         // an array and a Vec can do what a slice can
         if (self.is_array(ty) || self.is_from(ty, N_VEC)) && self.has_method(ty, name) == 0 {
-            let inner = if self.is_array(ty) { self.inner[ty as usize] } else { self.bind[self.bound[ty as usize] as usize] };
+            let inner = if self.is_array(ty) { self.inner[ty as usize] } else { self.arg_of(ty, 0) };
             ty = self.make_type(Shape::Slice, inner, 0);
         }
         if self.shape[ty as usize] == Shape::Slice && !self.prelude {
@@ -114,7 +114,7 @@ impl Compiler {
         }
         let mut far = 0;
         while self.is_ref(of) && !self.is_ref(target) || self.is_from(of, N_BOX) && !self.is_from(target, N_BOX) {
-            of = self.real(if self.is_ref(of) { self.inner[of as usize] } else { self.bind[self.bound[of as usize] as usize] });
+            of = self.real(if self.is_ref(of) { self.inner[of as usize] } else { self.arg_of(of, 0) });
             far += 1;
         }
         if slice && !self.is_array(of) && !self.is_from(of, N_VEC) && self.shape[of as usize] != Shape::Slice || !slice && far == 0 {
@@ -161,7 +161,7 @@ impl Compiler {
         if !self.is_from(ty, N_VEC) {
             self.fail(Why::Mismatch);
         }
-        let of = self.make_type(Shape::Slice, self.bind[self.bound[ty as usize] as usize], 0);
+        let of = self.make_type(Shape::Slice, self.arg_of(ty, 0), 0);
         let mut first = e;
         first.ty = USIZE;
         let r = self.any_reg(first);
@@ -429,9 +429,8 @@ impl Compiler {
                         self.result_type(i, own, this_ty, result);
                         want = self.param_type(i, n, own, this_ty, NONE);
                         if want == NEVER {
-                            self.any_number = true;
-                            want = self.param_type(i, n, own, this_ty, e.ty);
-                            self.any_number = false;
+                            let ty = self.open(e.ty);
+                            want = self.param_type(i, n, own, this_ty, ty);
                         }
                         if want == NEVER {
                             self.fail(Why::NoType);
@@ -699,20 +698,25 @@ impl Compiler {
         }
         let count = self.tps - base;
         self.result_type(f, base, this, want);
-        let mut known = this != NEVER;
         for k in 0..count {
             if self.tp_ty[(base + k) as usize] == NONE {
-                known = false;
+                self.tp_ty[(base + k) as usize] = self.unknown(k);
             }
         }
+        if this == NEVER {
+            self.enter(f, self.fn_first[f], base, UNIT);
+            self.skip_angles();
+            this = self.impl_self(NONE);
+            self.exit();
+        }
         let mut g = 0;
-        while g < self.fns && known {
+        while g < self.fns {
             let j = g as usize;
             if self.fn_taken[j] == MADE | f as u32 {
                 let more = (self.fn_first[j] + self.takes(j)) as usize;
                 let mut same = self.param_ty[more] == this;
                 for k in 0..count {
-                    if self.bind[(self.param_ty[more + 1] + k) as usize] != self.tp_ty[(base + k) as usize] {
+                    if self.real(self.bind[(self.param_ty[more + 1] + k) as usize]) != self.real(self.tp_ty[(base + k) as usize]) {
                         same = false;
                     }
                 }
@@ -721,9 +725,6 @@ impl Compiler {
                 }
             }
             g += 1;
-        }
-        if !known {
-            self.fail(Why::NoType);
         }
         if g == self.fns {
             self.enter(f, self.fn_result[f], base, this);
