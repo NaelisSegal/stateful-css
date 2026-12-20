@@ -2,7 +2,7 @@
 //
 // Three 16-bit words fit exactly in a double. Leave the packed value as an unregistered
 // calc() token stream until the read: serialising a large computed number loses digits.
-import { STORES, LINE, LINES, BANK, BANKS, PARTS, masks, WORDS, files } from './machine.mjs';
+import { WIDE, STORES, LINE, LINES, BANK, BANKS, PARTS, masks, WORDS, files } from './machine.mjs';
 
 export function memory({ add, prop, fn, rep }) {
   const pack = f => `calc(${f(0)} + 65536 * ${f(1)} + 4294967296 * ${f(2)})`;
@@ -27,9 +27,12 @@ export function memory({ add, prop, fn, rep }) {
     add(`.cpu{--${name}-new:if(style(--do:99):0;style(--writing:0):var(--${name});else:calc(var(--${name})${bits}))}`);
   });
 
-  for (let k = 0; k < LINE / 3; k++) {
+  const cells = WIDE ? LINE : LINE / 3;
+  for (let k = 0; k < cells; k++) {
     for (const p of ['', 'o']) for (let i = 0; i < STORES; i++) {
-      add(`.log{--${p}pack${i}_${k}:${pack(w => `var(--${p}d${i}_${k * 3 + w})`)}}`);
+      add(`.log{--${p}pack${i}_${k}:${WIDE
+        ? `calc(var(--${p}d${i}_${k}) + 65536 * var(--${p}h${i}_${k}))`
+        : pack(w => `var(--${p}d${i}_${k * 3 + w})`)}}`);
     }
     // When the animation pauses Chrome samples it once more, from the previous log.
     const select = ['', 'o'].map(p => rep(STORES, i =>
@@ -66,10 +69,17 @@ export function memory({ add, prop, fn, rep }) {
     add(`@container style(--active${g}:2){${part(g)}{--animations${g}:${lines(n => `--duration(${n})`)}}}`);
   }
   for (let n = 0; n < LINES; n++) {
-    add(`@keyframes line${n}{0%,100%{${rep(LINE / 3, k =>
-      `--triple${n * LINE / 3 + k}:--store${k}(${n + 1});`)}}}`);
+    add(`@keyframes line${n}{0%,100%{${rep(cells, k =>
+      `--triple${n * cells + k}:--store${k}(${n + 1});`)}}}`);
   }
 
+  if (WIDE) {
+    // Untyped all the way back to the stage. A typed return would lose digits.
+    const lookup = table({ add, rep }, 'read', LINES * LINE, n =>
+      `var(--triple${n},var(--boot${n},0))`);
+    add(`@function --ram(--index <integer>){result:${lookup}}`);
+    return;
+  }
   const lookup = table({ add, rep }, 'read', LINES * LINE / 3, n => `var(--triple${n},${pack(w => `var(--boot${n * 3 + w},0)`)})`);
   fn('unpack', ['index','offset'], `mod(round(down,${lookup} / pow(65536,var(--offset))),65536)`);
   fn('ram', ['at'], '--unpack(round(down,var(--at) / 3),mod(var(--at),3))');

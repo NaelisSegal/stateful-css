@@ -73,7 +73,7 @@ checker: the part of Rust that catches memory mistakes before a program runs. He
 would be done by a processor made of CSS. Once the compiler can compile itself, each new feature can
 be written in Rust and compiled on the page.
 
-**None of the compiler exists yet.** This is the way there:
+### Milestones
 
 1. A computer in CSS, with memory and function calls. *Done.*
 2. An assembler that runs on it. *Done.*
@@ -85,7 +85,11 @@ be written in Rust and compiled on the page.
    on the page it compiles its own source into the same code, word for word (8 hours).
 6. More of Rust. *Partly done*, on a model of the processor and not yet on the page: generics,
    `Option` and `Result`, `Box`, `Vec` and `String`, and values that move. Borrow checking,
-   closures and more are still to come, and the compiler's memory is nearly full.
+   closures and more are still to come.
+7. [A 32-bit CSS computer](computer/c32/README.md) with 262,144 words of memory.
+   Its [Rust compiler](computer/rust32/README.md) rebuilt itself word for word on the model.
+   In Chrome the CSS machine has compiled and run Rust from the shell. A full C32 self-build
+   in Chrome remains unverified.
 
 CSS can't save a file. So a small tool may copy the finished machine code from one page into the
 next. It only copies. All the compiling has to happen in CSS. [`GOAL.md`](computer/c12/GOAL.md) says

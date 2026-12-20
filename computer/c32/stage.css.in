@@ -1,0 +1,118 @@
+/* One instruction. S is this stage, P the one before it.
+   [reg x] reads register --xS and [mem x] reads memory at --xS: both look at the writes
+   made earlier in this step first, newest first. build.mjs writes those two lookups out.
+   --ip, --sp (register E) and --n (stores so far) run from stage to stage.
+   Each stage is repeated up to 128 times per step. */
+
+/* Fetch. Only an address between the lowest and highest store so far can have changed. */
+--wS:if(style(--gP:0):-1;else:mod(if(style(--ipP < --loP) or style(--ipP > --hiP):--ram(var(--ipP));else:[mem ipP]),65536));
+
+/* Decode. 1 to 15 is the first digit of the word. The words that start with 0 are sorted into
+   0 work on registers, 16 compare and jump, 17 JX CX LW, 18 push, 19 pop, 20 the rest.
+   Below 0 the stage does nothing: -1 the machine has stopped, -2 not an instruction,
+   -3 stack full, -4 stack empty. */
+--stackS:min(%WORDS%,var(--spP));
+--oS:if(style(--wS > 4095):round(down,var(--wS) / 4096);
+ style(--wS:-1):-1;
+ style(--wS > 255):if(style(--wS > 3327) or style(2816 <= --wS <= 3071):16;else:0);
+ style(96 <= --wS <= 111):if(style(--stackS <= %FLOOR%) or style(--stackS:%WORDS%):-3;else:18);
+ style(112 <= --wS <= 127):if(style(--stackS >= %LAST%):-4;else:19);
+ style(16 <= --wS <= 31) or style(--wS:6) or style(--wS:7):17;
+ style(--wS:0) or style(8 <= --wS <= 15) or style(--wS > 143):-2;
+ else:20);
+--aS:mod(round(down,var(--wS) / 256),16);
+--bS:mod(round(down,var(--wS) / 16),16);
+--cS:mod(var(--wS),16);
+
+/* Operands: only the ones this instruction uses. */
+--raS:if(style(--oS:3) or style(--oS:5) or style(--oS:11) or style(--oS:12) or style(--oS:15):[reg a];else:0);
+--rbS:if(style(4 <= --oS <= 10) or style(--oS:2) or style(--oS:0) or style(--oS:16):[reg b];else:0);
+--rcS:if(style(6 <= --oS <= 10) or style(--oS:2) or style(--oS:0) or style(--oS:16) or style(--oS:18) or style(--oS:20):[reg c];else:0);
+
+/* Reading memory: LD, POP and the second word of a long instruction share one place to read.
+   So do TX and LN, if the text is one in memory. */
+--atS:if(style(--oS:4) or style(--oS:5):mod(var(--rbS) + var(--cS),%WORDS%);
+ style(15 <= --oS <= 17) or style(--oS:2):mod(var(--ipP) + 1,%WORDS%);style(--oS:19):var(--spP);
+ style(--tf < 16):-1;style(--oS:0) and style(--aS:10):mod(var(--tf) + 1 + var(--rcS),%WORDS%);style(--oS:20) and style(--bS:2):var(--tf);else:-1);
+--ldS:if(style(--atS:-1) or style(--oS:5):0;style(--atS < --loP) or style(--atS > --hiP):--ram(var(--atS));else:[mem atS]);
+
+/* Where the result goes: --eS is a memory address, --tS a register, -1 is neither. */
+--eS:if(style(--oS:5):var(--atS);style(--oS:18):calc(var(--spP) - 1);else:-1);
+--tS:if(style(1 <= --oS <= 4) or style(6 <= --oS <= 10):var(--aS);
+ style(--oS:0):var(--bS);
+ style(--oS:14) or style(--wS:7):15;
+ style(--oS:17) and style(--bS:1):var(--cS);style(--oS:19):var(--cS);
+ style(--oS:20):if(style(--bS:2):var(--cS);style(--bS:5):15;else:-1);
+ else:-1);
+
+/* The --nonzero test before --text forces a previous TX to finish before this call.
+   Only raw expressions and pairs cross word boundaries. Split before forwarding,
+   otherwise a chain of operations expands the tokens of every earlier operation.
+   The product omits the high-high term and keeps only the low cross product bits. */
+--nonzeroS:min(1,var(--rcS));
+--rawS:if(style(--tS:-1) and style(--eS:-1):0;
+ style(--oS:4) or style(--oS:19):var(--ldS);
+ style(--oS:3):calc(var(--raS) + mod(mod(var(--wS),256) + 128,256) - 128);
+ style(--oS:1):mod(var(--wS),256);
+ style(--oS:6):calc(var(--rbS) + var(--rcS));
+ style(--oS:0):if(
+  style(--aS:1):var(--rcS);
+  style(--aS:2):clamp(0,var(--rcS) - var(--rbS),1);
+  style(--aS:3):clamp(0,mod(var(--rcS) + 2147483648,4294967296) - mod(var(--rbS) + 2147483648,4294967296),1);
+  style(--aS:12):calc(1 - min(1,abs(var(--rbS) - var(--rcS))));
+  style(--aS:9):calc(4294967295 - var(--rcS));
+  style(--aS:10):if(style(--nonzeroS:-1):0;style(--tf < 16):--text(min(%WORDS%,var(--rcS)),var(--tf));else:var(--ldS));
+  style(--aS:7):calc(var(--rbS) * pow(2,mod(var(--rcS),32)));
+  style(--aS:8):round(down,var(--rbS) / pow(2,mod(var(--rcS),32)));
+  style(--aS:4):var(--bothS);
+  style(--aS:5):calc(var(--rbS) + var(--rcS) - var(--bothS));
+  else:calc(var(--rbS) + var(--rcS) - 2 * var(--bothS)));
+ style(--oS:5):var(--raS);
+ style(--oS:18):var(--rcS);
+ style(--oS:7):calc(var(--rbS) - var(--rcS));
+ style(--oS:14):mod(var(--ipP) + 1,%WORDS%);
+ style(--oS:8):calc(var(--rbS) * mod(var(--rcS),65536) + 65536 * mod(var(--rbS),65536) * round(down,var(--rcS) / 65536));
+ style(--oS:2):calc(var(--rbS) + var(--rcS) + var(--ldS));
+ style(--oS:17):if(style(--wS:7):mod(var(--ipP) + 2,%WORDS%);else:var(--ldS));
+ style(--oS:20):if(style(--bS:2):if(style(--tf < 16):--textlen(var(--tf));else:var(--ldS));else:mod(var(--ipP) + 1,%WORDS%));
+ style(--nonzeroS:0):0;
+ style(--oS:9):round(down,var(--rbS) / var(--rcS));
+ else:mod(var(--rbS),var(--rcS)));
+/* Finish the operands before entering --and. Chrome rejects a call that
+   indirectly invokes itself while resolving arguments from an earlier stage. */
+--readyS:min(1,var(--rbS) + var(--rcS));
+--bothS:if(style(--readyS:0):0;else:calc(--and(mod(var(--rbS),65536),mod(var(--rcS),65536)) + 65536 * --and(round(down,var(--rbS) / 65536),round(down,var(--rcS) / 65536))));
+--xlS:mod(var(--rawS),65536);
+--xhS:mod(round(down,var(--rawS) / 65536),65536);
+--xS:calc(var(--xlS) + 65536 * var(--xhS));
+
+/* Stores so far in this step, and the range of addresses they are in. */
+--nS:if(style(--eS:-1):var(--nP);else:calc(var(--nP) + 1));
+--loS:if(style(--eS:-1):var(--loP);else:min(var(--loP),var(--eS)));
+--hiS:if(style(--eS:-1):var(--hiP);else:max(var(--hiP),var(--eS)));
+
+/* Go on? Not after a fault, a halt, a wait, a block copy, a change of text file, or the store
+   that fills the last slot. */
+--gS:if(style(--oS < 0):0;style(--eS:-1):if(style(--wS > 255):1;style(--wS > 127):0;style(--wS > 63):1;style(--wS:3) or style(6 <= --wS <= 47):1;else:0);style(--nS:%STORES%):0;else:1);
+/* Why it stopped: 1 halt, 2 wait, 4 copy words, 5 copy text, 8 and a fault number,
+   16 and the number of a text file. Below 0 it waits for a key: -1 for R0, down to -16 for RF. */
+--yS:if(style(--gS:1):0;style(--oS:-1):var(--yP);style(--oS < 0):calc(7 - var(--oS));
+ style(--oS:20):if(style(48 <= --wS <= 63):calc(16 + mod(var(--rcS),%WORDS%));style(--wS > 127):calc(-1 - var(--cS));style(--wS:3) or style(--wS > 5):0;else:var(--wS));else:0);
+/* A copy is counted when its last word is done. */
+--kS:if(style(--oS < 0) or style(--wS:4) or style(--wS:5):var(--kP);else:calc(var(--kP) + 1));
+--spS:if(style(--tS:14):var(--xS);style(--oS:18):var(--eS);style(--oS:19):calc(var(--spP) + 1);else:var(--spP));
+/* Compare inside one expression. Style queries see only -1, 0 or 1. */
+--cmpS:if(style(--oS:16):sign(var(--rbS) - var(--rcS));style(--oS:15):sign(var(--raS) - 16 * mod(var(--bS),8) - var(--cS));else:0);
+--ipS:mod(if(style(0 <= --oS <= 1) or style(3 <= --oS <= 10):mod(var(--ipP) + 1,%WORDS%);
+ style(--oS < 0) or style(--wS:4) or style(--wS:5):var(--ipP);
+ style(--oS:12):mod(var(--ipP) + 1 + min(1,var(--raS)) * (mod(mod(var(--wS),256) + 128,256) - 128),%WORDS%);
+ style(--oS:11):mod(var(--ipP) + 1 + (1 - min(1,var(--raS))) * (mod(mod(var(--wS),256) + 128,256) - 128),%WORDS%);
+ style(--oS:13) or style(--oS:14):mod(var(--ipP) + 1 + mod(mod(var(--wS),4096) + 2048,4096) - 2048,%WORDS%);
+ style(--oS:15):if(style(--cmpS:0):if(style(--bS < 8):var(--ldS);else:mod(var(--ipP) + 2,%WORDS%));
+  style(--bS < 8):mod(var(--ipP) + 2,%WORDS%);else:var(--ldS));
+ style(--oS:16) and ((style(--aS:11) and style(--cmpS:0)) or (style(--aS:13) and (not style(--cmpS:0))) or (style(--aS:14) and style(--cmpS:-1)) or (style(--aS:15) and style(--cmpS >= 0))):var(--ldS);
+ style(--wS:6) or style(--wS:7):var(--ldS);
+ style(16 <= --oS <= 17) or style(--oS:2):mod(var(--ipP) + 2,%WORDS%);
+ style(--wS:3):[link];
+ style(64 <= --wS <= 95):var(--rcS);
+ else:mod(var(--ipP) + 1,%WORDS%)),%WORDS%);

@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 
 // files: arrays of bytes. File 0 is the one the keys edit. Self-contained: tests send its
 // source text into the page.
-export function cpu(image, files = [[]], words = 65536) {
-  const text = files.map(f => Array.from(f)), W = words - 1, FLOOR = 0xe000;
-  const m = new Uint16Array(words), r = new Uint16Array(16);
+export function cpu(image, files = [[]], words = 65536, wide = false) {
+  const text = files.map(f => Array.from(f)), W = words - 1, FLOOR = wide ? 0x38000 : 0xe000;
+  const Word = wide ? Uint32Array : Uint16Array;
+  const m = new Word(words), r = new Word(16);
   m.set(image);
   const vm = { m, r, text, pc: 0, cycles: 0, halt: false, fault: 0, file: 0, window: 128, copied: 0 };
   // faults: 1 not an instruction, 2 stack full, 3 stack empty, 4 copy out of range
@@ -15,12 +16,12 @@ export function cpu(image, files = [[]], words = 65536) {
   const size = () => text[vm.file]?.length ?? 0;
   const fault = n => { vm.halt = true; vm.fault = n; };
   vm.restart = () => {
-    r.fill(0); r[14] = 65535; vm.wait = -1;
+    r.fill(0); r[14] = W; vm.wait = -1;
     Object.assign(vm, { pc: 0, cycles: 0, halt: false, fault: 0, file: 0, copied: 0 });
   };
   // Move a pending block copy on until `to` words are done. Nothing retires.
   vm.copy = to => {
-    const w = m[vm.pc], [, from, at, n] = r, back = w === 4 && from < at && at < from + n;
+    const w = vm.op ?? (m[vm.pc] & 65535), [, from, at, n] = r, back = w === 4 && from < at && at < from + n;
     vm.op ??= w;
     for (; vm.copied < to; vm.copied++) {
       const i = back ? n - 1 - vm.copied : vm.copied;
@@ -31,7 +32,7 @@ export function cpu(image, files = [[]], words = 65536) {
   vm.key = code => { r[vm.wait] = code; vm.wait = -1; };
   vm.run = count => {
     while (count-- > 0 && !vm.halt && vm.wait < 0) {
-      const w = vm.op ?? m[vm.pc], op = w >> 12, a = w >> 8 & 15, b = w >> 4 & 15, c = w & 15;
+      const w = (vm.op ?? m[vm.pc]) & 65535, op = w >> 12, a = w >> 8 & 15, b = w >> 4 & 15, c = w & 15;
       const x = r[b], y = r[c], imm = w & 255, near = imm << 24 >> 24, far = w << 20 >> 20;
       const one = vm.pc + 1 & W, two = vm.pc + 2 & W, second = m[one];
       let next = one;
@@ -43,7 +44,7 @@ export function cpu(image, files = [[]], words = 65536) {
               switch (b) {
                 case 0:
                   if (c === 1) { vm.halt = true; break; }
-                  if (c === 2) { vm.pc = next; vm.cycles = vm.cycles + 1 & 65535; return; }
+                  if (c === 2) { vm.pc = next & W; vm.cycles = vm.cycles + 1 & 65535; return; }
                   if (c === 3) { next = r[15]; break; }
                   if (c === 4 || c === 5) {
                     const n = r[3];
@@ -55,22 +56,22 @@ export function cpu(image, files = [[]], words = 65536) {
                   return fault(1);
                 case 1: r[c] = second; next = two; break;
                 case 2: r[c] = vm.file > 15 ? m[vm.file] : size(); break;
-                case 3: vm.file = y; break;
+                case 3: vm.file = y & W; break;
                 case 4: next = y; break;
                 case 5: r[15] = one; next = y; break;
-                case 6: if (r[14] <= FLOOR) return fault(2); m[r[14] - 1] = y; r[14]--; break;
-                case 7: { if (r[14] === 65535) return fault(3); const v = m[r[14]]; r[14]++; r[c] = v; break; }
+                case 6: if (r[14] <= FLOOR || r[14] > W) return fault(2); m[r[14] - 1] = y; r[14]--; break;
+                case 7: { if (r[14] >= W) return fault(3); const v = m[r[14]]; r[14]++; r[c] = v; break; }
                 case 8: vm.wait = c; break;
                 default: return fault(1);
               } break;
             case 1: r[b] = y; break;
             case 2: r[b] = +(x < y); break;
-            case 3: r[b] = +(x << 16 < y << 16); break;
+            case 3: r[b] = wide ? +((x | 0) < (y | 0)) : +(x << 16 < y << 16); break;
             case 4: r[b] = x & y; break;
             case 5: r[b] = x | y; break;
             case 6: r[b] = x ^ y; break;
-            case 7: r[b] = x << (y & 15); break;
-            case 8: r[b] = x >>> (y & 15); break;
+            case 7: r[b] = x << (y & (wide ? 31 : 15)); break;
+            case 8: r[b] = x >>> (y & (wide ? 31 : 15)); break;
             case 9: r[b] = ~y; break;
             case 10: r[b] = vm.file > 15 ? m[vm.file + 1 + y & W] : text[vm.file]?.[y] ?? 0; break;
             case 11: when(x === y); break;
@@ -86,7 +87,7 @@ export function cpu(image, files = [[]], words = 65536) {
         case 5: m[x + c & W] = r[a]; break;
         case 6: r[a] = x + y; break;
         case 7: r[a] = x - y; break;
-        case 8: r[a] = x * y; break;
+        case 8: r[a] = Math.imul(x, y); break;
         case 9: r[a] = y ? Math.floor(x / y) : 0; break;
         case 10: r[a] = y ? x % y : 0; break;
         case 11: if (!r[a]) next = one + near & W; break;
@@ -95,7 +96,7 @@ export function cpu(image, files = [[]], words = 65536) {
         case 14: r[15] = one; next = one + far & W; break;
         case 15: when((r[a] === (imm & 127)) !== imm > 127); break;
       }
-      vm.pc = next; vm.cycles = vm.cycles + 1 & 65535;
+      vm.pc = next & W; vm.cycles = vm.cycles + 1 & 65535;
     }
   };
   vm.restart();

@@ -2,7 +2,7 @@
 
    .tape   holds the clicks (.turn, one <details> opened each) and how many were taken.
    .log    the stores of the last two steps.
-   .ram    65,536 words in lines of 6, and after them what was typed. It is 16 elements, one
+   .ram    %WORDS% words in lines of %LINE%, and after them what was typed. It is 16 elements, one
            inside the other, with a sixteenth of the lines each. A line is an animation that
            runs only in the step after a store to it, and is paused the rest of the time,
            which holds its words.
@@ -66,7 +66,7 @@
  /* why it halted: 0 a HALT, 1 not an instruction, 2 stack full, 3 stack empty, 4 copy out of range */
  --flt-new:if(style(--edit:1):0;style(--bad:1):4;style(--go:1) and style(9 <= --y%N% <= 15):calc(var(--y%N%) - 8);else:var(--flt));
  --one-new:if(style(--do:1):0;style(--do:2):1;style(--do:0):var(--one);else:0);
- --pc-new:if(style(--edit:1):0;style(--go:1):var(--ip%N%);style(--over:1):mod(var(--pc) + 1,65536);else:var(--pc));
+ --pc-new:if(style(--edit:1):0;style(--go:1):var(--ip%N%);style(--over:1):mod(var(--pc) + 1,%WORDS%);else:var(--pc));
  --tf-new:if(style(--edit:1):0;style(--go:1) and style(--y%N% > 15):calc(var(--y%N%) - 16);else:var(--tf));
  --count:if(style(--go:1):calc(var(--cyc) + var(--k%N%));else:calc(var(--cyc) + var(--over)));
  --cyc-new:if(style(--edit:1):0;else:mod(var(--count),65536));
@@ -82,16 +82,17 @@
    step. If the new place overlaps the end of the old one, it works down from the last line.
    In any other step none of this is worked out, and all of it is 0. */
 @container style(--copy:1){.cpu{
- --room:if(style(--cpy:2):--textlen(var(--tf));else:65536);
- --bad:if(style(--r3:0):0;else:max(clamp(0,var(--r1) + var(--r3) - var(--room),1),clamp(0,var(--r2) + var(--r3) - 65536,1)));
- --move:if(style(--r3:0) or style(--bad:1):0;else:1);
+ --empty:calc(1 - min(1,var(--r3)));
+ --room:if(style(--cpy:2):--textlen(var(--tf));else:%WORDS%);
+ --bad:if(style(--empty:1):0;else:max(clamp(0,var(--r1) + var(--r3) - var(--room),1),clamp(0,var(--r2) + var(--r3) - %WORDS%,1)));
+ --move:if(style(--empty:1) or style(--bad:1):0;else:1);
  --back:if(style(--cpy:1):calc(clamp(0,var(--r2) - var(--r1),1) * clamp(0,var(--r1) + var(--r3) - var(--r2),1));else:0);
  /* the words still to do: from --low up to but not --high */
  --low:calc(var(--r2) + (1 - var(--back)) * var(--done));
  --high:calc(var(--r2) + var(--r3) - var(--back) * var(--done));
  --first:if(style(--back:1):max(round(down,var(--r2) / %LINE%),round(down,(var(--high) - 1) / %LINE%) - %STORES% + 1);else:round(down,var(--low) / %LINE%));
  --copied:if(style(--back:1):calc(var(--r2) + var(--r3) - max(var(--r2),var(--first) * %LINE%));else:min(var(--r3),(var(--first) + %STORES%) * %LINE% - var(--r2)));
- --over:if(style(--bad:1):0;style(--r3:0) or style(--copied:var(--r3)):1;else:0);
+ --over:if(style(--bad:1):0;style(--empty:1) or style(--copied:calc(var(--r3))):1;else:0);
 }}
 .cpu{
  --cpy-new:if(style(--edit:1):0;style(--go:1):if(style(--y%N%:4):1;style(--y%N%:5):2;else:0);style(--over:1) or style(--bad:1):0;else:var(--cpy));

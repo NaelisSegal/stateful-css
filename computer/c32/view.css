@@ -1,0 +1,16 @@
+@counter-style loc{system:extends word;pad:5 "0"}
+.app{max-width:1050px}
+.mem,.regs{font-size:clamp(10px,1.32vw,14px)}
+.value{counter-reset:hi round(down,--ram(262143) / 65536) lo mod(--ram(262143),65536)}
+.value::before{content:counter(hi,word) counter(lo,word)}
+.status::before{content:if(
+ style(--up:0):"Starting";
+ style(--st:0):"Running";
+ style(--flt:1):"Not an instruction";
+ style(--flt:2):"Stack full";
+ style(--flt:3):"Stack empty";
+ style(--flt:4):"Copy out of range";
+ style(--st:1):"Halted";
+ style(--st > 3):"Waiting for a key";
+ style(--st:3):"Ready";
+ else:"Paused")}

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cascade C32 · Clocked</title>
+<!-- @head -->
+</head>
+<body>
+<main class="app">
+<header><h1>Cascade <em>C32</em></h1><span>262,144 WORDS × 32 BITS</span></header>
+<p class="unsupported">This doesn't work in this browser, because it uses new CSS. Please open it in a recent version of Chrome.</p>
+<div class="columns">
+ <section class="left">
+  <div class="title">Text file 0 <span class="slot length"></span></div>
+  <div class="slot code"></div>
+  <div class="keypad"><!-- @keypad --></div>
+  <div class="row"><b class="key45">:</b><b class="key46">@</b><b class="key44">Space</b><b class="key47">Enter</b><b class="key5">⌫</b><b class="key4">Clear</b></div>
+ </section>
+ <section class="right">
+  <div class="title">Processor <span class="slot free"></span></div>
+  <div class="slot message"></div>
+  <div class="row controls"><b class="key1">Run</b><b class="key2">Step</b><b class="key3">Restart</b><b class="rewind">Undo</b></div>
+  <div class="title">Registers <span>R0 – RF</span></div>
+  <div class="slot registers"></div>
+  <div class="title">Memory <span class="slot address"></span></div>
+  <div class="slot memory"></div>
+  <div class="row browse"><b class="key48">−1000</b><b class="key6">← Prev</b><b class="key7">Next →</b><b class="key49">+1000</b></div>
+  <div class="title result">Output · 3FFFF <span class="slot output"></span></div>
+ </section>
+</div>
+<p><strong>Run</strong> starts the loaded image. <strong>Step</strong> executes one instruction. Restart keeps memory. Undo replays the earlier clicks from boot.</p>
+<p>The keys edit the end of text file 0. Registers and memory show eight hexadecimal digits per word. The output is the last word in memory.</p>
+<a href="README.md">How it works ↗</a>
+</main>
+<!-- @machine -->
+</body></html>
