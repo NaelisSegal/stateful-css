@@ -158,7 +158,6 @@ impl Compiler {
     }
 
     fn derived(&mut self, t: u16, derives: u16) {
-        self.compares = derives & 2 != 0;
         self.can_copy[t as usize] = derives & 1 != 0;
         self.can_compare[t as usize] = derives & 2 != 0;
         self.can_clone[t as usize] = derives & 5 == 4;
@@ -708,7 +707,7 @@ impl Compiler {
             }
             self.can_clone[t as usize] = false;
         }
-        if self.compares && !self.can_compare[p] {
+        if self.can_compare[t as usize] && !self.can_compare[p] {
             if !made {
                 self.fail(Why::NotYet);
             }

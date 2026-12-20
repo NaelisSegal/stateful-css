@@ -219,11 +219,11 @@ impl Compiler {
         let ty = self.both(left.ty, right.ty);
         self.check_value(left, ty);
         self.check_value(right, ty);
-        if !self.can_compare[ty as usize] {
+        if !self.can_compare[ty as usize] && ty != STR {
             self.fail(Why::Mismatch);
         }
         let equal = op == Tok::Same || op == Tok::NotSame;
-        let wide = !self.one[ty as usize];
+        let wide = !self.one[ty as usize] || ty == STR;
         if (wide || self.shape[ty as usize] == Shape::Enum) && !equal {
             self.fail(Why::Mismatch);
         }
@@ -231,9 +231,19 @@ impl Compiler {
         if wide {
             // Word after word. The words that a variant doesn't use are 0 in a type that can be
             // compared, so two that are equal have the same words.
-            self.address_in(1, left.val);
-            self.address_in(2, right.val);
-            self.number(3, self.size[ty as usize]);
+            if ty == STR {
+                // its length, and as many characters as that says
+                let a = self.left_reg(left);
+                let b = self.any_reg(right);
+                self.emit_bc(MV, 1, a);
+                self.emit_bc(MV, 2, b);
+                self.emit_abc(LD, 3, 1, 0);
+                self.emit_a(AI, 3, 1);
+            } else {
+                self.address_in(1, left.val);
+                self.address_in(2, right.val);
+                self.number(3, self.size[ty as usize]);
+            }
             self.copies[0] = self.jump(CX, self.copies[0]);
             self.calls = true;
             self.top = base;
@@ -550,6 +560,15 @@ impl Compiler {
     // what a reference points to
     pub fn follow(&mut self, e: Expr) -> Expr {
         let ty = self.real(e.ty);
+        if self.is_from(ty, N_BOX) {
+            // a Box is the address of what is in it
+            let mut first = e;
+            first.ty = USIZE;
+            let r = self.any_reg(first);
+            let mut to = plain(Val::At(r, 0), self.bind[self.bound[ty as usize] as usize]);
+            to.can_set = e.can_set;
+            return to;
+        }
         if !self.is_ref(ty) {
             self.fail(Why::Mismatch);
         }
@@ -561,7 +580,7 @@ impl Compiler {
 
     pub fn follow_all(&mut self, e: Expr) -> Expr {
         let mut e = e;
-        while self.is_ref(e.ty) {
+        while self.is_ref(e.ty) || self.is_from(e.ty, N_BOX) {
             e = self.follow(e);
         }
         e
@@ -636,16 +655,16 @@ impl Compiler {
         value
     }
 
-    // Is it a Vec? Its first word is the address of its length, and what is in it comes after
-    // that, as with the bytes of a str.
-    pub fn is_vec(&self, ty: u16) -> bool {
-        self.is_made(ty) && self.inner[ty as usize] == self.global_val[N_VEC as usize]
+    // Is it a Box, or a Vec? The first word of a Vec is the address of its length, and what is
+    // in it comes after that, as with the bytes of a str.
+    pub fn is_from(&self, ty: u16, name: u16) -> bool {
+        self.is_made(ty) && self.inner[ty as usize] == self.global_val[name as usize]
     }
 
     fn element(&mut self, e: Expr, base: u16) -> Expr {
         let may_change = e.can_set && e.in_var();
         let e = self.follow_all(e);
-        let vec = self.is_vec(e.ty);
+        let vec = self.is_from(e.ty, N_VEC);
         // its length is not known here, and comes before it in memory
         let bytes = e.ty == BYTES || vec;
         if !bytes && !self.is_array(e.ty) {

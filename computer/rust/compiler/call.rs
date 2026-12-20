@@ -10,6 +10,11 @@ impl Compiler {
         while self.is_ref(ty) {
             ty = self.real(self.inner[ty as usize]);
         }
+        if self.is_from(ty, N_BOX) && self.has_method(ty, name) == 0 {
+            // it is a method of what is in the Box
+            let e = self.follow_all(e);
+            return self.method(e, name, base);
+        }
         if name == N_LEN && (ty == STR || ty == BYTES || self.is_array(ty)) {
             self.no_arguments();
             if self.is_array(ty) {
@@ -185,11 +190,35 @@ impl Compiler {
     //
     // A fn with type parameters is made for the types it is called with. What they are shows as
     // the arguments are read, so until then it isn't known what it gives.
+    // A call that doesn't come back, with what it is given, was written from `start` on. If the
+    // same words are not far back, going there does the same.
+    fn same_end(&mut self, start: u16) {
+        let n = self.pc - start;
+        let slot = (load(OUT + start) & 31) as usize;
+        let at = self.ends[slot];
+        if n > 4 || self.landed > start {
+            return;
+        }
+        self.ends[slot] = start;
+        if at == 0 || at + n > start || start - at > 2040 {
+            return;
+        }
+        for k in 0..n {
+            if load(OUT + at + k) != load(OUT + start + k) {
+                return;
+            }
+        }
+        self.ends[slot] = at;
+        self.pc = start;
+        self.jump_back(at);
+    }
+
     pub fn call(&mut self, f: u16, first: Expr, base: u16) -> Expr {
         let mut i = f as usize;
         if f == self.main {
             self.fail(Why::NotYet);
         }
+        let start = self.pc;
         let made = self.fn_at[i] == TEMPLATE;
         let own = self.tps;
         let result = self.want;
@@ -346,6 +375,9 @@ impl Compiler {
             } else {
                 self.emit(CX);
                 self.emit(ORIGIN + place - PLACED);
+                if ty == NEVER {
+                    self.same_end(start);
+                }
             }
         } else {
             self.fn_at[i] = self.jump(CX, place);
@@ -663,7 +695,7 @@ impl Compiler {
                 self.close_angle();
             }
             self.expect(Tok::LParen);
-            let mut e = plain(Val::Const(self.size[ty as usize]), USIZE);
+            let mut e = plain(Val::Const(self.size[ty as usize]), U16);
             if name == N_HEAP {
                 let r = self.new_reg();
                 self.heaps = self.jump(LW | r, self.heaps);

@@ -784,6 +784,8 @@ impl Compiler {
         plain(Val::Unit, NEVER)
     }
 
+    // `for i in a..b`, or `for x in v`: each of what is in an array or a Vec, or a reference to
+    // each if v is one. That is a count too, which is not seen.
     fn for_expr(&mut self) -> Expr {
         let before = self.mark();
         let locals = self.locals;
@@ -793,11 +795,49 @@ impl Compiler {
         let name = if can_set { self.expect_name() } else { self.new_name() };
         self.expect(Tok::In);
         let start = self.at;
-        let from = self.before_brace();
-        let from = self.hold(from);
-        self.expect(Tok::DotDot);
-        let to = self.before_brace();
-        let mut to = self.hold(to);
+        let mut from = self.before_brace();
+        let mut to = from;
+        let each = self.tok != Tok::DotDot;
+        let mut first = Val::Unit;
+        let mut inner = USIZE;
+        let mut shape = Shape::Named;
+        if each {
+            if self.is_ref(from.ty) {
+                shape = self.shape[self.real(from.ty) as usize];
+                from = self.follow(from);
+            } else {
+                self.used_up(from);
+            }
+            let all = from.ty as usize;
+            to.val = Val::Const(self.count[all]);
+            // where the first one is. A Vec has its length there, and they come after it.
+            first = self.new_home(0, USIZE);
+            if self.is_from(from.ty, N_VEC) {
+                inner = self.bind[self.bound[all] as usize];
+                from.ty = USIZE;
+                let r = self.any_reg(from);
+                to.val = self.new_home(0, USIZE);
+                self.emit_abc(LD, 2, r, 0);
+                self.put(2, to.val);
+                self.emit_a(AI, r, 1);
+                self.put(r, first);
+            } else {
+                if !self.is_array(from.ty) {
+                    self.fail(Why::Mismatch);
+                }
+                inner = self.inner[all];
+                let r = self.address(from.val);
+                self.put(r, first);
+            }
+            from.val = Val::Const(0);
+            from.ty = USIZE;
+            to.ty = USIZE;
+        } else {
+            from = self.hold(from);
+            self.expect(Tok::DotDot);
+            to = self.before_brace();
+            to = self.hold(to);
+        }
         self.no_struct = no_struct;
         let mut ty = self.both(from.ty, to.ty);
         if !self.is_number(ty) {
@@ -810,7 +850,7 @@ impl Compiler {
             self.at = end;
         }
         // if the body may change its variable, the count is kept apart
-        let count = self.new_home(if can_set { 0 } else { name }, ty);
+        let count = self.new_home(if can_set || each { 0 } else { name }, ty);
         self.set(count, plain(from.val, ty));
         if let Val::Reg(_) = to.val {
             let home = self.new_home(0, ty);
@@ -826,12 +866,33 @@ impl Compiler {
         self.top = before.top;
         let start = self.here();
         let mut own = count;
-        if can_set {
+        if each {
+            // the place of this one
+            let size = self.size[inner as usize];
+            let r = self.new_reg();
+            self.fetch(r, count);
+            if size != 1 {
+                self.number(1, size);
+                self.emit_abc(MU, r, r, 1);
+            }
+            self.fetch(1, first);
+            self.emit_abc(AD, r, r, 1);
+            let mut item = plain(Val::At(r, 0), inner);
+            if shape != Shape::Named {
+                item.val = Val::Reg(r);
+                item.ty = self.make_type(shape, inner, 0);
+            }
+            item.owner = Owner::Fresh;
+            ty = item.ty;
+            own = self.new_home(name, ty);
+            self.set(own, item);
+            self.top = before.top;
+        } else if can_set {
             own = self.new_home(name, ty);
             self.set(own, plain(count, ty));
         }
         self.declare(name, ty, own, can_set);
-        if !can_set {
+        if !can_set && !each {
             // in the body it is below the limit
             if let Val::Const(n) = to.val {
                 self.note_below(steady_key(Expr { val: own, ty, can_set: false, owner: Owner::Steady, yes: 0, no: 0 }), n);

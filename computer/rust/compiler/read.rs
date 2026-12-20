@@ -172,18 +172,11 @@ impl Compiler {
             if link & 0xFC00 == key & 0xFC00 {
                 let at = self.name_at[n as usize];
                 let mut i = 0;
-                if n <= N_WORDS {
-                    let words = WORDS.as_bytes();
-                    while i < len && words[(at + i) as usize] as u16 == self.word[i as usize] {
-                        i += 1;
-                    }
-                } else {
-                    self.choose(self.name_member[n as usize] >> 12);
-                    while i < len && text(at + i) == self.word[i as usize] {
-                        i += 1;
-                    }
-                    self.choose(self.file);
+                self.choose(self.name_member[n as usize] >> 12);
+                while i < len && text(at + i) == self.word[i as usize] {
+                    i += 1;
                 }
+                self.choose(self.file);
                 if i == len {
                     return n;
                 }
@@ -321,14 +314,17 @@ impl Compiler {
 
     // Number the words that mean something to the compiler.
     pub fn add_words(&mut self) {
-        let words = WORDS.as_bytes();
+        self.choose(PRELUDE);
         let mut hash = 0;
-        let mut at = 0;
-        for i in 0..words.len() {
-            let c = words[i] as u16;
+        let mut at = 3;
+        for i in 3..text_len() {
+            let c = text(i);
+            if c == 10 {
+                break;
+            }
             if c == 32 {
-                let i = i as u16;
-                self.add_name(at, name_key(hash, i - at));
+                let n = self.add_name(at, name_key(hash, i - at));
+                self.name_member[n as usize] = PRELUDE << 12;
                 at = i + 1;
                 hash = 0;
             } else {

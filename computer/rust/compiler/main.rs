@@ -35,7 +35,7 @@ const TYPES: usize = 90;
 const MEMBERS: usize = 620;
 const PAYLOADS: usize = 40;
 const FNS: usize = 300;
-const PARAMS: usize = 680;
+const PARAMS: usize = 700;
 const TAKEN: usize = 60;
 const LOCALS: usize = 64;
 const STRINGS: usize = 64;
@@ -113,11 +113,9 @@ const CL: u16 = 0xE000;
 const IE: u16 = 0xF000;
 const NOT: u16 = 0x0080; // in IE: jump if it is not equal
 
-// The keywords, in the order of `keyword` in read.rs, and then the names the compiler knows.
-// They are the first names in the table, so a name's number says what it is.
-const WORDS: &str = "as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while \
-self Self static super crate _ u8 u16 usize bool char str machine main derive Clone Copy PartialEq len as_bytes \
-text text_len text_file load store copy halt call key os allow path clone Option Result Vec Box heap size_of cast take panic assert ";
+// The keywords, in the order of `keyword` in read.rs, and then the names the compiler knows:
+// they are the first line of the prelude, which is a text file and not in memory. They are the
+// first names in the table, so a name's number says what it is.
 const KEYWORDS: u16 = 24;
 const N_SELF: u16 = 25;
 const N_SELF_TYPE: u16 = 26;
@@ -163,7 +161,7 @@ const N_CAST: u16 = 64;
 const N_TAKE: u16 = 65;
 const N_PANIC: u16 = 66;
 const N_ASSERT: u16 = 67;
-const N_WORDS: u16 = 67; // how many there are in WORDS
+const N_WORDS: u16 = 67; // how many there are
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tok {
@@ -422,7 +420,6 @@ struct Compiler {
     sees: u16, // the ones that can be seen from this file
     is_pub: bool, // the item that is next
     traits: bool,
-    compares: bool, // the type has derive(PartialEq)
     is_static: bool, // false after a reference type without 'static
     files: u16,
     source: u16, // the text file that is the first, or its address
@@ -435,7 +432,7 @@ struct Compiler {
     taken: u16,
     derives: u16, // 1 for Copy, 2 for PartialEq
 
-    name_at: [u16; NAMES],   // where it was first seen in its file. The first ones are in WORDS
+    name_at: [u16; NAMES],   // where it was first seen in its file
     name_link: [u16; NAMES], // the next name with the same hash, and above that its length and a bit of the hash
     word: [u16; 32],        // the letters of the name that was just read
     buckets: [u16; BUCKETS],
@@ -486,6 +483,7 @@ struct Compiler {
     string_use: [u16; STRINGS], // the word of code that wants its address
     fix: [u16; FIXES], // words of code that are a place in main's memory
     copies: [u16; 17], // calls to copy this many words
+    ends: [u16; 32],   // where calls are that don't come back, to go to again
     saves: [u16; 25],  // calls from where a fn starts, to save registers and take arguments
     moves: u16,        // how many arguments of the fn being written go to the registers for variables, in order
     local_val: [Val; LOCALS],
@@ -527,7 +525,7 @@ fn main() {
         back_file: 0, back_this: 0, back_base: 0, back_end: 0, far: false, bad: [0; 4], bads: 0, bad_new: NONE, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_struct: false,
         moved: 0, owned: 0, revive: 0, unmatched: 0, left: 0, loop_from: 0, loop_locals: 0, prelude: false, heaps: 0, part_key: NONE, part_seen: no_seen(), in_loop: false, broke: false, breaks: 0, continues: 0,
         noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],
-        sees: 0, is_pub: false, traits: false, compares: false, is_static: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u16, names: 0, types: 0, members: 0, payloads: 0,
+        sees: 0, is_pub: false, traits: false, is_static: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u16, names: 0, types: 0, members: 0, payloads: 0,
         fns: 0, params: 0, taken: 0, derives: 0,
         name_at: [0; NAMES], name_link: [0; NAMES], word: [0; 32],
         buckets: [0; BUCKETS], global_val: [0; NAMES],
@@ -542,7 +540,7 @@ fn main() {
         fn_name: [0; FNS],
         fn_taken: [0; FNS], param_ty: [0; PARAMS], taken_name: [0; TAKEN],
         local_name: [0; LOCALS], local_ty: [0; LOCALS], local_mut: [false; LOCALS], local_own: [0; LOCALS],
-        string_at: [0; STRINGS], string_file: [0; STRINGS], string_use: [0; STRINGS], fix: [0; FIXES], copies: [0; 17], saves: [0; 25], moves: 0,
+        string_at: [0; STRINGS], string_file: [0; STRINGS], string_use: [0; STRINGS], fix: [0; FIXES], copies: [0; 17], ends: [0; 32], saves: [0; 25], moves: 0,
         local_val: [Val::Unit; LOCALS], checked_at: [0; CHECKED], checked_below: [0; CHECKED], checked_pc: [0; CHECKED],
         filled_from: 0, filled_to: 0, filled_fixes: 0, filled_at: Val::Unit, filled_words: 0, filled_with: 0,
     };
