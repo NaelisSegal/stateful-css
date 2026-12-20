@@ -280,7 +280,7 @@ impl Compiler {
                 // What the program has under this name is the program's, and this isn't noted.
                 let mark = self.mark();
                 self.skip_angles();
-                let has = self.global_ty[self.num as usize];
+                let has = if self.tok == Tok::LBracket { 0 } else { self.global_ty[self.num as usize] };
                 let known = has & KIND != NOTHING && (has & KIND != IS_TYPE || self.shape[self.global_val[self.num as usize] as usize] != Shape::Named
                     && (tok != Tok::Impl || has >> HOME & 15 != PRELUDE));
                 self.reread(&mark);
@@ -507,15 +507,28 @@ impl Compiler {
         self.expect(Tok::Colon);
         let ty = self.read_type();
         self.expect(Tok::Assign);
-        if ty == STR && self.tok == Tok::Str {
+        let array = self.is_array(ty);
+        if ty == STR && self.tok == Tok::Str || array {
             self.global_val[name] = self.strings;
-            self.string_at[self.strings as usize] = self.num;
-            self.string_file[self.strings as usize] = self.file;
+            self.string_at[self.strings as usize] = if array { self.at } else { self.num };
+            self.string_file[self.strings as usize] = self.file | if array { ITEMS } else { 0 };
             self.strings += 1;
             if self.strings as usize >= STRINGS {
                 self.fail(Why::TooMany);
             }
-            self.advance();
+            if array {
+                if self.tok != Tok::LBracket {
+                    self.fail(Why::NotYet);
+                }
+                self.locals = 0;
+                let is = self.items(self.inner[ty as usize], false);
+                if is == UNIT {
+                    self.fail(Why::NotConst);
+                }
+                self.check(is, ty);
+            } else {
+                self.advance();
+            }
         } else {
             let e = self.expr();
             self.check_value(e, ty);
@@ -581,7 +594,14 @@ impl Compiler {
         let is_trait = to != 0;
         let mut ty = 0;
         if self.impl_at != 0 {
-            let name = self.expect_name();
+            let mut name = self.num;
+            if self.file == PRELUDE && self.take(Tok::LBracket) {
+                // `impl<T> [T]`
+                name = N_SLICE;
+                self.skip_to(Tok::RBracket);
+            } else {
+                self.expect_name();
+            }
             ty = self.named_type(name);
             if self.shape[ty as usize] != Shape::Template {
                 self.fail(Why::NotYet);
@@ -647,9 +667,19 @@ impl Compiler {
         if a == SELF {
             return b == this;
         }
-        a == b || self.shape[a as usize] == self.shape[b as usize] && (self.is_ref(a) || self.is_array(a))
-            && self.count[a as usize] == self.count[b as usize]
-            && self.like(self.inner[a as usize], self.inner[b as usize], this)
+        let shape = self.shape[a as usize];
+        if a == b || shape != self.shape[b as usize] || self.count[a as usize] != self.count[b as usize] {
+            return a == b;
+        }
+        if shape == Shape::Tuple {
+            for k in 0..self.count[a as usize] {
+                if !self.like(self.tuple_part(a, k), self.tuple_part(b, k), this) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        (self.is_ref(a) || self.is_array(a) || shape == Shape::Slice) && self.like(self.inner[a as usize], self.inner[b as usize], this)
     }
 
     // A fn's name, parameters and result. `of` is the type of its impl.
@@ -698,7 +728,19 @@ impl Compiler {
             if can_set && self.this == SELF {
                 self.fail(Why::Expected);
             }
-            let name = if can_set { self.expect_name() } else { self.new_name() };
+            let mut name = N_ANY;
+            let mark = self.mark();
+            // one with a capital can be a pattern like None, and what there is isn't known yet
+            let simple = self.tok == Tok::Name && text(self.at) > 94 && { self.advance(); self.tok == Tok::Colon };
+            self.reread(&mark);
+            if !simple && !can_set {
+                if self.this == SELF {
+                    self.fail(Why::Expected);
+                }
+                self.skip_pattern();
+            } else {
+                name = if can_set { self.expect_name() } else { self.new_name() };
+            }
             if !self.noted {
                 // its names have to be different
                 if self.locals as usize >= LOCALS {
@@ -795,9 +837,9 @@ impl Compiler {
                 }
                 Tok::Trait => {
                     f = self.global_ty[self.num as usize] - IS_TRAIT;
-                    self.skip_past_braces();
+                    self.skip_type();
                 }
-                Tok::Struct | Tok::Enum => self.skip_past_braces(),
+                Tok::Struct | Tok::Enum => self.skip_type(),
                 Tok::Const => {
                     // a type like [u32; 4] has a ; too
                     self.skip_to(Tok::Assign);
@@ -829,9 +871,28 @@ impl Compiler {
         f
     }
 
-    // There are no braces inside these.
-    pub fn skip_past_braces(&mut self) {
-        self.skip_to(Tok::RBrace);
+    // Skip what comes after the name of a struct, enum or trait.
+    pub fn skip_type(&mut self) {
+        let mut depth = 0u32;
+        loop {
+            match self.tok {
+                Tok::LBrace | Tok::LParen => depth += 1,
+                Tok::RBrace | Tok::RParen => {
+                    depth -= 1;
+                    if depth == 0 && self.tok == Tok::RBrace {
+                        self.advance();
+                        return;
+                    }
+                }
+                Tok::Semi => if depth == 0 {
+                    self.advance();
+                    return;
+                },
+                Tok::End => self.fail(Why::Expected),
+                _ => {}
+            }
+            self.advance();
+        }
     }
 
     // A fn that was made from one with type parameters: go to where that is, and say what its
@@ -1021,7 +1082,12 @@ impl Compiler {
         self.locals = 0;
         self.moved = 0;
         self.owned = 0;
-        self.in_loop = false;
+        self.loops = 0;
+        self.label = 0;
+        self.pats_used = 1;
+        self.rows_used = 0;
+        self.cells_used = 0;
+        self.alt = 0;
         self.no_struct = false;
         self.expect_name();
         self.tps = self.impl_tps;
@@ -1081,10 +1147,36 @@ impl Compiler {
         let all = self.arguments(i);
         let mut n = 0;
         let mut from = FIRST;
+        // the ones that are patterns, for when all are out of the registers
+        let mut patterns = [no_mark(); 3];
+        let mut their = [0u32; 3];
+        let mut many = 0;
         while !self.take(Tok::RParen) {
-            let by_ref = self.take(Tok::And);
-            let can_set = self.take(Tok::Mut);
-            let name = if self.take_name(N_SELF) { N_SELF } else { self.new_name() };
+            let mark = self.mark();
+            let mut by_ref = false;
+            let mut can_set = false;
+            let mut name = N_ANY;
+            let mut simple = self.tok == Tok::Mut || self.is(N_SELF) || self.is_any() || self.is_new_name() && { self.advance(); self.tok == Tok::Colon || self.tok == Tok::Comma || self.tok == Tok::RParen };
+            self.reread(&mark);
+            if !simple && self.tok == Tok::And {
+                self.advance();
+                self.take(Tok::Mut);
+                simple = self.is(N_SELF);
+                self.reread(&mark);
+            }
+            if simple {
+                by_ref = self.take(Tok::And);
+                can_set = self.take(Tok::Mut);
+                name = if self.take_name(N_SELF) { N_SELF } else { self.new_name() };
+            } else {
+                if many == 3 {
+                    self.fail(Why::TooMany);
+                }
+                patterns[many] = mark;
+                their[many] = self.locals;
+                many += 1;
+                self.skip_pattern();
+            }
             if self.take(Tok::Colon) {
                 self.read_type();
             }
@@ -1122,6 +1214,7 @@ impl Compiler {
                 }
                 if let Val::Var(r) = pointer {
                     self.declare(name, ty, Val::At(r, 0), false);
+                    self.check_names(0);
                     self.take(Tok::Comma);
                     continue;
                 }
@@ -1129,12 +1222,32 @@ impl Compiler {
                 self.copy_words(place, Val::At(from, 0), self.size[ty as usize]);
             }
             self.declare(name, ty, place, can_set && !by_ref);
+            self.check_names(0);
             self.take(Tok::Comma);
         }
         if from - FIRST != all {
             self.result_at = if all > ARGS { self.new_local(1) } else { self.new_home(0, U32) };
             self.put_argument(from, self.result_at);
         }
+        let end = self.mark();
+        for k in 0..many {
+            let i = their[k] as usize;
+            self.reread(&patterns[k]);
+            let mut e = plain(self.local_val[i], self.local_ty[i]);
+            e.owner = Owner::Fresh;
+            let s = self.matched(e);
+            self.pat_first = 0;
+            let no = self.one_pattern(&s);
+            if self.tok != Tok::Colon {
+                self.fail(Why::Expected);
+            }
+            if !self.always(e.ty) {
+                self.fail(Why::Missing);
+            }
+            self.land(no);
+            self.top = FIRST - 1;
+        }
+        self.reread(&end);
     }
 
     fn put_argument(&mut self, from: u32, place: Val) {
@@ -1151,20 +1264,52 @@ impl Compiler {
         }
     }
 
+    // What comes after a fn: the strings in it, and numbers that it has references to.
     fn write_strings(&mut self) {
         let mark = self.mark();
+        let this_file = self.file;
         for i in self.const_strings as usize..self.strings as usize {
-            store(OUT + self.string_use[i], ORIGIN + self.pc);
-            let start = self.pc;
-            self.emit(0);
-            self.choose(self.string_file[i]);
-            self.next = self.string_at[i];
-            let mut c = self.string_char();
-            while c != 4294967295 {
-                self.emit(c);
-                c = self.string_char();
+            let mut k = i;
+            let place = ORIGIN + self.pc;
+            if self.string_file[i] == CONST {
+                // it may be there by now
+                k = self.string_at[i] as usize;
+                if self.string_use[k] != 0 {
+                    store(OUT + self.string_use[i], self.string_use[k]);
+                    continue;
+                }
+                self.string_use[k] = place;
             }
-            store(OUT + start, self.pc - start - 1);
+            store(OUT + self.string_use[i], place);
+            let file = self.string_file[k];
+            if file == WORD {
+                self.emit(self.string_at[k]);
+            } else if file & ITEMS != 0 {
+                let want = self.want_at;
+                self.go_to(file - ITEMS, self.string_at[k]);
+                let types = self.types;
+                let locals = self.locals;
+                self.locals = 0;
+                let is = self.items(NONE, true);
+                self.locals = locals;
+                if is == UNIT {
+                    self.fail(Why::NotConst);
+                }
+                self.types = types;
+                self.come_back(&mark, this_file);
+                self.want_at = want;
+            } else {
+                let start = self.pc;
+                self.emit(0);
+                self.choose(file);
+                self.next = self.string_at[k];
+                let mut c = self.string_char();
+                while c != 4294967295 {
+                    self.emit(c);
+                    c = self.string_char();
+                }
+                store(OUT + start, self.pc - start - 1);
+            }
         }
         self.choose(self.file);
         self.reread(&mark);

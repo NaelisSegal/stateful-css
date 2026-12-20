@@ -20,6 +20,22 @@ It adds what people who write Rust would miss first:
   a few more. The wrapping_ ones are single instructions. The others are in the
   [prelude](prelude.rs), in Rust.
 
+* **Tuples, and structs like `struct P(u32, i8);` and `struct Unit;`.** Variants can have names
+  for their parts: `Line { from: u32, to: u32 }`.
+* **Patterns inside patterns**, in match, if let, while let, let, `let … else`, for and
+  parameters: tuples, structs, arrays, variants, `&a`, `a @ 1..=5`, `A(x, 1) | B { x, .. }`,
+  and references that are looked through. The compiler finds out exactly whether the arms
+  take everything, number ranges too, as rustc does.
+* **Slices.** `&a[1..3]`, `&mut a[..]`, `&[1, 2, 3]`, and `&Vec<T>`, `&[T; 4]`, `&String` and
+  `&Box<T>` where a `&[T]`, `&str` or `&T` is wanted. The methods that slices have are in the
+  prelude: first, last, get, swap, reverse, fill, contains, sort, split_at and a few more.
+  There can be a `const` array, and an array of numbers after an & is written once, next to
+  the code.
+* **Labels**, on loops and on blocks, and `break` with a value.
+
+A part of a `&str` (`&s[1..3]`) is not there yet, and neither are patterns for slices, `<` on
+tuples, and tuples of which a part is `()`.
+
 abs_diff and the rotates are only there for types without a sign. If a trait of the program
 gives a number type a method that numbers have already, the compiler says it can't do that.
 
@@ -34,8 +50,8 @@ gives a number type a method that numbers have already, the compiler says it can
 | 38000–3FFFE | stack |
 | 3FFFF | output panel |
 
-The [layout](compiler/place.rs) leaves about 72,000 words free below the report
-with the current 27,988 words of code and 31,201 words of tables. The
+The [layout](compiler/place.rs) leaves about 54,000 words free below the report
+with the current 37,393 words of code and 39,071 words of tables. The
 compiler can grow until either the first region or the output region fills.
 The OS has a [separate layout](../c32/os-image.mjs).
 
@@ -51,15 +67,18 @@ allow 2,048 slots each, 600 functions and 512 types. A type's number can have
 
 * `node computer/tests/c32.mjs model` builds A with the host version,
   executes A on the model using the same source files and compares B with A.
-  The model reproduced all 27,988 words in 47,529,970 instructions.
+  The model reproduced all 37,393 words in 67,901,770 instructions.
 * `node computer/tests/c32.mjs compiler` boots A in Chrome with a short Rust
   program as input. It compares the result to the host compiler and checks
   the CSS machine against the model, including all 262,144 memory words.
 * `node computer/tests/rust32.mjs` builds every program with rustc too, as a debug build. Both
   have to leave the same memory, or both have to panic. There are the examples in
-  [tests/](tests) and the old ones, 524 programs of which most are wrong, random programs over
-  all eight number types, and a 67,031-word program. 860 random programs agreed. Programs over
-  usize and isize are built for wasm32, where those have 32 bits as well.
+  [tests/](tests) and the old ones, 631 small programs of which most are wrong, random programs
+  over all eight number types, random patterns, and a 67,031-word program. 286 of the last 300
+  random programs agreed; the others need a borrow checker or more registers. Of 520 random
+  matches, lets and parameters, about a third left something out, and the compiler said so
+  each time that rustc did. Programs over usize and isize are built for wasm32, where those
+  have 32 bits as well.
 * `C32=1 node computer/tests/os.mjs` types at the operating system on the model: random keys
   in the editor, random files, and programs compared with rustc.
 * `node computer/tests/c32.mjs itself` runs the full self-build in Chrome.
@@ -71,18 +90,13 @@ These changes are future work. Keep testing each addition both with rustc
 and with the compiler compiling itself. An unsupported case should produce
 a diagnostic before a program runs.
 
-1. **Tuples and slices.** Reuse aggregate layout for tuple fields and
-   patterns. Pass a slice as an address and element count. Check both ends
-   of a subslice and scale offsets by the element's word size. Migrate
-   strings, byte slices and prelude calls together so their layouts agree.
-2. **Control flow and ownership.** Build a temporary graph per function
+1. **Control flow and ownership.** Build a temporary graph per function
    with places for individual fields, reads, moves, writes and borrows.
-   Resolve labelled break and continue to edges on the correct enclosing
-   loop. Intersect definite initialization at joins for `let x;` and iterate
+   Intersect definite initialization at joins for `let x;` and iterate
    loop edges until stable. Track live loans backwards from uses, reject
    overlapping mutable access and references escaping a local, and check
    reborrows and returned references. Reuse the space after each function.
-3. **Closures and iterators.** Lower a closure to a capture struct and
+2. **Closures and iterators.** Lower a closure to a capture struct and
    a function with an environment argument. Infer shared, mutable and
    by-value captures with the same place analysis. Specialize iterator
    state and `next` for concrete types, then implement adapters in the

@@ -3,6 +3,11 @@ use super::*;
 use code::*;
 use expr::*;
 
+// What `loop_kind` can be.
+const LOOP: u32 = 0;
+const WHILE: u32 = 1; // or for: a break in it has no value
+const BLOCK: u32 = 2; // only a break with its label leaves it
+
 // For `+=` this is `+`, for `=` it is `=`, and for anything else it is the end.
 fn set_operator(tok: Tok) -> Tok {
     match tok {
@@ -23,15 +28,25 @@ fn set_operator(tok: Tok) -> Tok {
 
 impl Compiler {
     pub fn flow(&mut self) -> Expr {
-        let tok = self.tok;
         let want = self.wanted();
+        let mut label = 0;
+        if self.tok == Tok::Life {
+            label = self.num;
+            self.advance();
+            self.expect(Tok::Colon);
+        }
+        let tok = self.tok;
+        if label != 0 && tok == Tok::LBrace {
+            return self.labelled_block(label, want);
+        }
         self.advance();
         match tok {
-            Tok::If => self.if_expr(want),
-            Tok::Match => self.match_expr(want),
-            Tok::While => self.while_expr(),
-            Tok::Loop => self.loop_expr(),
-            _ => self.for_expr(),
+            Tok::While => self.while_expr(label),
+            Tok::Loop => self.loop_expr(label, want),
+            Tok::For => self.for_expr(label),
+            Tok::If => if label == 0 { self.if_expr(want) } else { self.fail(Why::Expected) },
+            Tok::Match => if label == 0 { self.match_expr(want) } else { self.fail(Why::Expected) },
+            _ => self.fail(Why::Expected),
         }
     }
 
@@ -55,9 +70,6 @@ impl Compiler {
         self.data = before.data;
         let mut value = plain(self.new_place(ty), ty);
         if e.owner != Owner::Fresh || !same_place(e.val, value.val) {
-            if self.has_ref[ty as usize] {
-                self.fail(Why::NotYet);
-            }
             self.used_up(e);
             self.move_words(value.val, e.val, self.size[ty as usize]);
         }
@@ -138,18 +150,22 @@ impl Compiler {
     fn leave(&mut self, locals: u32, vars: u32) {
         while self.locals > locals {
             self.locals -= 1;
-            let own = !self.local_own[self.locals as usize];
-            self.owned &= own;
-            self.moved &= own;
-            self.left &= own;
+            let bit = self.local_own[self.locals as usize];
+            if bit != 0 {
+                self.owned &= !bit;
+                self.moved &= !bit;
+                for i in 1..self.loops as usize + 1 {
+                    self.loop_left[i] &= !bit;
+                }
+            }
         }
         self.vars = vars;
     }
 
-    // The loop goes round again. What was given away in it is not there the next time.
-    pub fn again(&mut self) {
-        let new = self.moved & !self.loop_from;
-        for i in 0..self.loop_locals as usize {
+    // This loop goes round again. What was given away in it is not there the next time.
+    fn again(&mut self, i: usize) {
+        let new = self.moved & !self.loop_moved[i];
+        for i in 0..self.loop_locals[i] as usize {
             if self.local_own[i] & new != 0 {
                 self.fail(Why::Moved);
             }
@@ -158,6 +174,9 @@ impl Compiler {
 
     // Returns true if what comes after it is not reached.
     fn let_statement(&mut self) -> bool {
+        if !self.is_variable() {
+            return self.let_pattern();
+        }
         let can_set = self.take(Tok::Mut);
         let name = if can_set { self.expect_name() } else { self.new_name() };
         let mut ty = NEVER;
@@ -175,16 +194,33 @@ impl Compiler {
         if typed {
             self.wants(ty);
         }
-        let e = self.expr();
+        let mut e = self.expr();
+        if self.tok == Tok::Else {
+            self.else_after();
+            // a name always matches
+            let on = self.jump_on(0);
+            let moved = self.moved;
+            let other = self.block();
+            if other.ty != NEVER {
+                self.fail(Why::Mismatch);
+            }
+            self.moved = moved;
+            self.land(on);
+        }
         self.expect(Tok::Semi);
         if typed {
-            self.check_value(e, ty);
+            e = self.suit(e, ty);
         } else {
             let end = self.at;
             self.at = start;
             ty = self.open_value(e);
             ty = self.real(ty);
             self.at = end;
+        }
+        if name == N_ANY {
+            // a value that is somewhere stays there
+            self.drop_value(e);
+            return e.ty == NEVER;
         }
         if e.ty == NEVER || ty == UNIT {
             self.drop_value(e);
@@ -219,12 +255,101 @@ impl Compiler {
         false
     }
 
+    // After `let`: is this only a name, or is it a pattern?
+    fn is_variable(&mut self) -> bool {
+        if self.tok == Tok::Mut || self.tok != Tok::Name {
+            return self.tok == Tok::Mut;
+        }
+        let mark = self.mark();
+        self.advance();
+        let simple = self.tok == Tok::Colon || self.tok == Tok::Assign || self.tok == Tok::Semi;
+        self.reread(&mark);
+        simple && (self.is_any() || self.is_new_name())
+    }
+
+    // `let (a, b) = e;`, or `let Some(a) = e else { return };`
+    fn let_pattern(&mut self) -> bool {
+        let mark = self.mark();
+        self.skip_pattern();
+        let typed = self.take(Tok::Colon);
+        let mut ty = UNIT;
+        if typed {
+            ty = self.read_type();
+        }
+        self.expect(Tok::Assign);
+        if typed {
+            self.wants(ty);
+        }
+        let mut e = self.expr();
+        if typed {
+            e = self.suit(e, ty);
+        }
+        if e.ty == NEVER {
+            self.fail(Why::NotYet);
+        }
+        let s = self.matched(e);
+        let end = self.mark();
+        self.reread(&mark);
+        let pats = self.pats_now();
+        let first = self.locals;
+        self.single = true;
+        let no = self.pattern(&s);
+        if self.tok != Tok::Colon && self.tok != Tok::Assign {
+            self.fail(Why::Expected);
+        }
+        let all = self.always(s.whole.ty);
+        self.pats_back(pats);
+        self.reread(&end);
+        if self.tok == Tok::Else {
+            self.else_after();
+            // the names mean nothing there
+            for i in first..self.locals {
+                self.local_name[i as usize] += HIDDEN;
+            }
+            let on = self.jump_on(0);
+            self.land(no);
+            let moved = self.moved;
+            let e = self.block();
+            if e.ty != NEVER {
+                self.fail(Why::Mismatch);
+            }
+            self.moved = moved;
+            self.land(on);
+            for i in first..self.locals {
+                self.local_name[i as usize] -= HIDDEN;
+            }
+        } else if !all {
+            self.fail(Why::Missing);
+        } else if no != 0 {
+            self.drop_jumps(no);
+        }
+        self.expect(Tok::Semi);
+        false
+    }
+
+    // The else of a let. Rust doesn't allow one after a }.
+    fn else_after(&mut self) {
+        let mut at = self.at - 1;
+        while text(at) == 32 || text(at) == 10 {
+            at -= 1;
+        }
+        if text(at) == 125 {
+            self.fail(Why::Expected);
+        }
+        self.advance();
+    }
+
+    // These jumps are never taken.
+    fn drop_jumps(&mut self, no: u32) {
+        self.land(no);
+    }
+
     // Up to and with its ; if it has one.
     fn statement(&mut self) -> Expr {
         let frame = self.frame;
         let data = self.data;
         let e = match self.tok {
-            Tok::If | Tok::Match | Tok::While | Tok::Loop | Tok::For | Tok::LBrace => {
+            Tok::If | Tok::Match | Tok::While | Tok::Loop | Tok::For | Tok::LBrace | Tok::Life => {
                 let e = if self.tok == Tok::LBrace { self.block() } else { self.flow() };
                 if self.tok == Tok::RBrace {
                     return e;
@@ -291,7 +416,7 @@ impl Compiler {
             return e;
         }
         if op == Tok::Assign {
-            self.check_value(e, place.ty);
+            let e = self.suit(e, place.ty);
             self.set(place.val, e);
             self.moved &= !revive;
         } else {
@@ -330,15 +455,16 @@ impl Compiler {
     // What comes before the { of an if or while. Gives the jumps for when it is false.
     fn condition(&mut self) -> u32 {
         if self.take(Tok::Let) {
-            self.take(Tok::Or);
             let mark = self.mark();
             self.skip_pattern();
+            self.expect(Tok::Assign);
             let s = self.subject();
             self.unmatched = self.moved;
             let end = self.mark();
             self.reread(&mark);
-            let mut seen = no_seen();
-            let no = self.pattern(&s, &mut seen);
+            let pats = self.pats_now();
+            let no = self.pattern(&s);
+            self.pats_back(pats);
             self.expect(Tok::Assign);
             self.reread(&end);
             return no;
@@ -348,15 +474,26 @@ impl Compiler {
         self.unless(e)
     }
 
-    // In `if let` the pattern comes before the value it is about.
-    fn skip_pattern(&mut self) {
-        while self.tok != Tok::Assign {
-            if self.tok == Tok::End || self.tok == Tok::LBrace {
-                self.fail(Why::Expected);
+    // Skip a pattern that comes before the value it is about, up to the = or : or `in`.
+    pub fn skip_pattern(&mut self) {
+        let mut depth = 0u32;
+        if self.tok == Tok::Assign || self.tok == Tok::Colon || self.tok == Tok::In {
+            self.fail(Why::Expected);
+        }
+        while depth != 0 || self.tok != Tok::Assign && self.tok != Tok::Colon && self.tok != Tok::In {
+            match self.tok {
+                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                    if depth == 0 {
+                        self.fail(Why::Expected);
+                    }
+                    depth -= 1;
+                }
+                Tok::End | Tok::Semi => self.fail(Why::Expected),
+                _ => {}
             }
             self.advance();
         }
-        self.advance();
     }
 
     fn if_expr(&mut self, want: u32) -> Expr {
@@ -405,46 +542,16 @@ impl Compiler {
 
     // ---- match ----
 
-    // Read what a match is about.
-    fn subject(&mut self) -> Subject {
-        let e = self.before_brace();
-        let mut e = e;
-        e.ty = self.real(e.ty);
-        let by_ref = self.is_ref(e.ty);
-        while self.is_ref(e.ty) {
-            e = self.follow(e);
-        }
-        e.ty = self.open_value(e);
-        let ty = self.real(e.ty);
-        self.used(ty);
-        if self.one[ty as usize] && !by_ref {
-            let r = self.any_reg(e);
-            if let Val::Var(_) = e.val {
-            } else {
-                e = plain(Val::Reg(r), ty);
-            }
-            return Subject { e, r, by_ref, own: 0 };
-        }
-        if ty == UNIT || ty == NEVER {
-            self.fail(Why::NotYet);
-        }
-        let own = if e.owner == Owner::Fresh { FREE } else { self.owner_of(e.val) };
-        self.first_word(e, by_ref, own)
-    }
-
-    // Keep the address if it is in a register, and get the first word into the next one.
-    fn first_word(&mut self, e: Expr, by_ref: bool, own: u32) -> Subject {
-        let r = self.new_reg();
-        self.fetch(r, e.val);
-        Subject { e, r, by_ref, own }
-    }
-
     fn match_expr(&mut self, want: u32) -> Expr {
         let before = self.mark();
-        let s = self.subject();
-        let top = self.top;
+        let mut s = self.subject();
         let start = self.mark();
         self.expect(Tok::LBrace);
+        if self.tok != Tok::And && self.tok != Tok::AndAnd {
+            self.look_through(&mut s);
+        }
+        let top = self.top;
+        let pats = self.pats_now();
         let locals = self.locals;
         let vars = self.vars;
         let mut seen = no_seen();
@@ -452,26 +559,20 @@ impl Compiler {
         let mut end = 0;
         let unmatched = self.moved;
         let mut moved = 0;
-        let mut part_key = NONE;
-        let mut part_seen = no_seen();
+        let mut last = 0;
         while !self.take(Tok::RBrace) {
-            self.take(Tok::Or);
             self.moved = unmatched;
-            let before_seen = seen;
-            self.part_key = part_key;
-            self.part_seen = part_seen;
-            let mut no = self.pattern(&s, &mut seen);
+            let mut no = self.pattern(&s);
+            if self.tok != Tok::If {
+                self.note_arm(&mut seen);
+            }
             if self.take(Tok::If) {
                 let top = self.top;
                 let e = self.before_brace();
                 let more = self.unless(e);
                 self.top = top;
                 no = self.join(more, no);
-                seen = before_seen;
-                self.part_key = NONE;
             }
-            part_key = self.part_key;
-            part_seen = self.part_seen;
             self.expect(Tok::FatArrow);
             self.top = before.top;
             let no_struct = self.no_struct;
@@ -495,316 +596,181 @@ impl Compiler {
             if e.ty != NEVER && self.tok != Tok::RBrace {
                 end = self.jump_on(end);
             }
-            self.land(no);
+            if self.tok == Tok::RBrace {
+                last = no;
+            } else {
+                self.land(no);
+            }
             self.top = top;
         }
+        self.drop_jumps(last);
         self.land(end);
         self.moved = moved;
-        if !self.is_all(s.e.ty, &seen) {
+        if !self.is_all(s.e.ty, &seen, pats.1) {
             self.fail(Why::Missing);
         }
+        self.pats_back(pats);
         let mut place = start;
         place.top = before.top;
         self.joined(ty, &place)
     }
 
-    // Is the token `_`?
-    fn is_any(&self) -> bool {
-        self.is(N_ANY)
-    }
-
-    // Do the patterns that were seen take every value of this type?
-    fn is_all(&self, ty: u32, seen: &Seen) -> bool {
-        let count = if ty == BOOL { 2 } else { self.count[ty as usize] };
-        seen.all || count != 0 && seen.count == count
-    }
-
-    // One pattern, with what it names. Gives the jumps for when it doesn't match.
-    fn pattern(&mut self, s: &Subject, seen: &mut Seen) -> u32 {
-        if self.is_any() {
-            self.advance();
-            seen.all = true;
-            return 0;
-        }
-        let ty = self.real(s.e.ty);
-        let is_enum = self.shape[ty as usize] == Shape::Enum;
-        if self.tok == Tok::Mut || self.tok == Tok::Name && self.num > N_SELF_TYPE {
-            let kind = self.what_is(self.num);
-            if self.tok == Tok::Mut || kind != IS_CONST && kind != IS_TYPE && kind != IS_VARIANT {
-                seen.all = true;
-                let can_set = self.take(Tok::Mut);
-                let name = self.expect_name();
-                self.bind(name, s, can_set);
-                return 0;
-            }
-        }
-        let mut yes = 0;
-        loop {
-            let mut low = 0;
-            let mut high = 0;
-            if is_enum {
-                let mut name = self.num;
-                if self.tok == Tok::Name && self.global_ty[name as usize] & KIND == IS_VARIANT {
-                    // Some, and not Option::Some
-                    if self.global_val[name as usize] != self.inner[ty as usize] {
-                        self.fail(Why::Mismatch);
-                    }
-                    self.advance();
-                } else {
-                    self.hint = ty;
-                    let of = self.read_type();
-                    if self.real(of) != ty {
-                        self.fail(Why::Mismatch);
-                    }
-                    self.expect(Tok::PathSep);
-                    name = self.expect_name();
-                }
-                let m = self.find_member(ty, name, Member::Variant) as usize;
-                if m == 0 {
-                    self.fail(Why::Unknown);
-                }
-                low = self.member_at[m];
-                high = low;
-                let count = self.payloads_of(m);
-                if count != 0 {
-                    self.expect(Tok::LParen);
-                    let part = self.skip_any(count);
-                    if part != count {
-                        if yes != 0 {
-                            self.fail(Why::NotYet);
-                        }
-                        return self.parts(s, m, part, seen);
-                    }
-                }
-                seen.add(low);
-            } else {
-                low = self.constant(ty);
-                high = low;
-                if self.take(Tok::DotDotSame) {
-                    high = self.constant(ty);
-                    if self.kind(ty) & 1 == 0 && (high as i32) < low as i32 || self.kind(ty) & 1 == 1 && high < low {
-                        self.fail(Why::Number);
-                    }
-                }
-                if ty == BOOL {
-                    seen.add(low);
-                }
-            }
-            let more = self.take(Tok::Or);
-            if low == high {
-                if more {
-                    yes = self.jump_if(s.r, low, true, yes);
-                } else {
-                    let no = self.jump_if(s.r, low, false, 0);
-                    self.land(yes);
-                    return no;
-                }
-            } else {
-                let mut no = 0;
-                let sign = if self.kind(ty) & 1 == 0 { 6 << KIND_AT } else { 0 };
-                if low != 0 || sign != 0 {
-                    self.number(1, low);
-                    no = self.jump(sign | BL | s.r << 4 | 1, 0);
-                }
-                self.number(1, high);
-                if !more {
-                    no = self.jump(sign | BL | 1 << 4 | s.r, no);
-                    self.land(yes);
-                    return no;
-                }
-                yes = self.jump(sign | BA | 1 << 4 | s.r, yes);
-                self.land(no);
-            }
-        }
-    }
-
-    // A number in a pattern.
-    fn constant(&mut self, ty: u32) -> u32 {
-        let less = self.take(Tok::Minus);
-        if less {
-            self.minus_at = self.at;
-        }
-        let mut e = self.primary();
-        if less {
-            e = self.minus(e);
-        }
-        self.check_value(e, ty);
-        self.const_value(e)
-    }
-
-    // Skip `_` for parts of a variant. Gives the number of the first part that is something
-    // else, or if there is none, how many there are, with the ) read too.
-    fn skip_any(&mut self, count: u32) -> u32 {
-        for i in 0..count {
-            if !self.is_any() {
-                return i;
-            }
-            self.advance();
-            if i + 1 != count {
-                self.expect(Tok::Comma);
-            }
-        }
-        self.take(Tok::Comma);
-        self.expect(Tok::RParen);
-        count
-    }
-
-    // The parts of a variant in a pattern, from this one on.
-    fn parts(&mut self, s: &Subject, m: usize, from: u32, seen: &mut Seen) -> u32 {
-        let mut no = self.jump_if(s.r, self.member_at[m], false, 0);
-        let first = self.locals;
-        let mut at = 1;
-        let mut sure = true;
-        let count = self.payloads_of(m);
-        for i in 0..count {
-            let part = self.payload_ty[(self.member_ty[m] + i) as usize];
-            if i >= from {
-                let mut e = s.e;
-                e.val = offset(s.e.val, at);
-                e.ty = part;
-                e.owner = Owner::Shared;
-                if self.is_any() {
-                    self.advance();
-                } else if self.tok == Tok::Name && self.num >= N_MACHINE && self.what_is(self.num) == NOTHING || self.tok == Tok::Mut {
-                    let can_set = self.take(Tok::Mut);
-                    let name = self.expect_name();
-                    self.bind(name, &Subject { e, r: 0, by_ref: s.by_ref, own: s.own }, can_set);
-                    self.check_names(first);
-                } else {
-                    if self.is_ref(part) {
-                        self.fail(Why::NotYet);
-                    }
-                    let top = self.top;
-                    let inner = self.first_word(e, s.by_ref, s.own);
-                    // The arms of a match can take a variant between them, like Err(A) and
-                    // Err(B), when it is in one part that they differ.
-                    let key = (m as u32) << 4 | i;
-                    let mut inner_seen = no_seen();
-                    if key == self.part_key {
-                        inner_seen = self.part_seen;
-                    }
-                    let more = self.pattern(&inner, &mut inner_seen);
-                    self.check_names(first);
-                    if !self.is_all(self.real(part), &inner_seen) {
-                        self.part_key = if sure { key } else { NONE };
-                        self.part_seen = inner_seen;
-                        sure = false;
-                    }
-                    no = self.join(more, no);
-                    self.top = top;
-                }
-                if i + 1 != count {
-                    self.expect(Tok::Comma);
-                }
-            }
-            at += self.size[part as usize];
-        }
-        self.take(Tok::Comma);
-        self.expect(Tok::RParen);
-        if self.tok == Tok::Or {
-            self.fail(Why::NotYet);
-        }
-        if sure {
-            seen.add(self.member_at[m]);
-        }
-        no
-    }
-
-    // The variables from this one on are from one pattern, so they need different names.
-    pub fn check_names(&mut self, first: u32) {
-        let mut i = first;
-        while i + 1 < self.locals {
-            if self.local_name[i as usize] == self.local_name[self.locals as usize - 1] && self.local_name[i as usize] != N_ANY {
-                self.fail(Why::Twice);
-            }
-            i += 1;
-        }
-    }
-
-    // A name in a pattern: a new variable with the value, or a reference if what is matched was
-    // reached through one.
-    fn bind(&mut self, name: u32, s: &Subject, can_set: bool) {
-        if name < N_MACHINE {
-            self.fail(Why::Expected);
-        }
-        let top = self.top;
-        let mut e = s.e;
-        if s.by_ref {
-            // the register with the address is still wanted, so this takes another
-            let ty = self.make_type(if e.can_set { Shape::RefMut } else { Shape::Ref }, e.ty, 0);
-            let home = self.new_home(name, ty);
-            let r = if let Val::Var(v) = home { v } else { self.new_reg() };
-            self.address_in(r, e.val);
-            self.put(r, home);
-            self.top = top;
-            self.declare(name, ty, home, can_set);
-            return;
-        }
-        let ty = self.real(e.ty);
-        let home = self.new_home(name, ty);
-        e.owner = Owner::Shared;
-        if !self.one[ty as usize] && !self.can_copy[ty as usize] {
-            // it is taken out of what is matched
-            if s.own == 0 {
-                self.fail(Why::NotCopy);
-            }
-            if s.own != FREE {
-                self.give_away(s.own);
-            }
-            e.owner = Owner::Fresh;
-        }
-        if let Val::Var(v) = home {
-            // the register is still wanted if this doesn't match after all
-            if let Val::Reg(r) = e.val {
-                self.emit_bc(MV, v, r);
-                self.var_writes += 1;
-                e.val = home;
-            }
-        }
-        if let Val::Var(_) = e.val {
-            if let Val::Var(_) = s.e.val {
-                self.set(home, e);
-            }
-        } else {
-            self.set(home, e);
-        }
-        self.top = top;
-        self.declare(name, ty, home, can_set);
-    }
-
     // ---- loops ----
 
-    fn while_expr(&mut self) -> Expr {
+    fn while_expr(&mut self, label: u32) -> Expr {
         let locals = self.locals;
         let vars = self.vars;
         let before = self.mark();
         let start = self.here();
         let no = self.condition();
         self.top = before.top;
-        self.body(start, no, Val::Unit, plain(Val::Unit, UNIT), before.moved, locals, self.unmatched);
+        self.enter_loop(label, WHILE, NONE, &before, locals);
+        self.body(start, no, Val::Unit, plain(Val::Unit, UNIT), self.unmatched);
         self.leave(locals, vars);
         self.frame = before.frame;
         self.data = before.data;
         plain(Val::Unit, UNIT)
     }
 
-    fn loop_expr(&mut self) -> Expr {
+    fn loop_expr(&mut self, label: u32, want: u32) -> Expr {
+        let before = self.mark();
         let start = self.here();
-        if self.body(start, 0, Val::Unit, plain(Val::Unit, UNIT), self.moved, self.locals, 0) {
-            return plain(Val::Unit, UNIT);
+        self.enter_loop(label, LOOP, want, &before, self.locals);
+        let ty = self.body(start, 0, Val::Unit, plain(Val::Unit, UNIT), 0);
+        self.joined(ty, &before)
+    }
+
+    // `'a: { ... }`
+    fn labelled_block(&mut self, label: u32, want: u32) -> Expr {
+        let before = self.mark();
+        self.enter_loop(label, BLOCK, want, &before, self.locals);
+        let i = self.loops as usize;
+        self.wants(want);
+        let e = self.block();
+        let mut moved = self.loop_left[i];
+        let mut ty = e.ty;
+        if ty != NEVER {
+            let e = self.settle_value(e, &before);
+            ty = e.ty;
+            moved |= self.moved;
         }
+        let ty = self.both(self.loop_ty[i], ty);
+        self.land(self.loop_breaks[i]);
+        self.moved = moved;
+        self.loops -= 1;
+        self.joined(ty, &before)
+    }
+
+    // ---- leaving a loop ----
+
+    // `before` is where it began, with what was in use there, and `outside` are the variables
+    // that were there.
+    fn enter_loop(&mut self, label: u32, kind: u32, want: u32, before: &Mark, outside: u32) {
+        self.loops += 1;
+        let i = self.loops as usize;
+        if i >= LOOPS {
+            self.fail(Why::TooMany);
+        }
+        self.loop_label[i] = label;
+        self.loop_kind[i] = kind;
+        self.loop_breaks[i] = 0;
+        self.loop_continues[i] = 0;
+        self.loop_left[i] = 0;
+        self.loop_moved[i] = before.moved;
+        self.loop_locals[i] = outside;
+        self.loop_ty[i] = NEVER;
+        self.loop_want[i] = want;
+        self.loop_mark[i] = *before;
+    }
+
+    // The loop that a break or continue is about: the one with the label that is next, or the
+    // innermost one.
+    fn which_loop(&mut self) -> usize {
+        let labelled = self.tok == Tok::Life;
+        let label = self.num;
+        if labelled {
+            self.advance();
+        }
+        let mut i = self.loops as usize;
+        while i != 0 && if labelled { self.loop_label[i] != label } else { self.loop_kind[i] == BLOCK } {
+            i -= 1;
+        }
+        if i == 0 {
+            self.fail(Why::Break);
+        }
+        i
+    }
+
+    pub fn continue_expr(&mut self) -> Expr {
+        let i = self.which_loop();
+        if self.loop_kind[i] == BLOCK {
+            self.fail(Why::Break);
+        }
+        self.again(i);
+        self.loop_continues[i] = self.jump_on(self.loop_continues[i]);
+        plain(Val::Unit, NEVER)
+    }
+
+    pub fn break_expr(&mut self) -> Expr {
+        let i = self.which_loop();
+        let top = self.top;
+        let frame = self.frame;
+        let data = self.data;
+        let mut ty = UNIT;
+        if !ends(self.tok) {
+            if self.loop_kind[i] == WHILE {
+                self.fail(Why::Mismatch);
+            }
+            self.wants(self.loop_want[i]);
+            let e = self.expr();
+            if e.ty == NEVER {
+                return e;
+            }
+            let mark = self.loop_mark[i];
+            let e = if self.one[self.real(e.ty) as usize] {
+                // it goes in the register that is next where the loop began
+                let mut e = e;
+                e.ty = self.open_value(e);
+                let r = self.any_reg(e);
+                self.top = mark.top;
+                let to = self.new_reg();
+                self.send(to, r);
+                e
+            } else {
+                self.settle_value(e, &mark)
+            };
+            ty = e.ty;
+        }
+        self.loop_ty[i] = self.both(self.loop_ty[i], ty);
+        self.loop_left[i] |= self.moved;
+        self.loop_breaks[i] = self.jump_on(self.loop_breaks[i]);
+        self.top = top;
+        self.frame = frame;
+        self.data = data;
         plain(Val::Unit, NEVER)
     }
 
     // `for i in a..b`, or `for x in v`: each of what is in an array or a Vec, or a reference to
     // each if v is one. That is a count too, which is not seen.
-    fn for_expr(&mut self) -> Expr {
+    fn for_expr(&mut self, label: u32) -> Expr {
         let before = self.mark();
         let locals = self.locals;
         let vars = self.vars;
         let no_struct = self.no_struct;
-        let can_set = self.take(Tok::Mut);
-        let name = if can_set { self.expect_name() } else { self.new_name() };
+        let pattern = self.mark();
+        let simple = self.tok == Tok::Mut || self.is_any() || self.is_new_name();
+        let can_set = simple && self.take(Tok::Mut);
+        let mut name = 0;
+        if simple {
+            name = if can_set { self.expect_name() } else { self.new_name() };
+        }
+        // anything but a name is a pattern for a variable without one
+        let simple = simple && self.tok == Tok::In;
+        if !simple {
+            name = 0;
+            self.reread(&pattern);
+            self.skip_pattern();
+        }
         self.expect(Tok::In);
         let start = self.at;
         let mut from = self.before_brace();
@@ -817,9 +783,14 @@ impl Compiler {
             if self.is_ref(from.ty) {
                 shape = self.shape[self.real(from.ty) as usize];
                 from = self.follow(from);
+                // a reference to a reference isn't something to go over
+                if self.is_ref(from.ty) {
+                    self.fail(Why::Mismatch);
+                }
             } else {
                 self.used_up(from);
             }
+            from.ty = self.real(from.ty);
             let all = from.ty as usize;
             to.val = Val::Const(self.count[all]);
             // where the first one is. A Vec has its length there, and they come after it.
@@ -833,6 +804,13 @@ impl Compiler {
                 self.put(2, to.val);
                 self.emit_a(AI, r, 1);
                 self.put(r, first);
+            } else if self.shape[all] == Shape::Slice {
+                inner = self.inner[all];
+                self.fetch(2, from.val);
+                self.put(2, first);
+                to.val = self.new_home(0, USIZE);
+                self.fetch(2, offset(from.val, 1));
+                self.put(2, to.val);
             } else {
                 if !self.is_array(from.ty) {
                     self.fail(Why::Mismatch);
@@ -874,6 +852,8 @@ impl Compiler {
         to.ty = ty;
         self.top = before.top;
         let from = self.moved;
+        let mut began = self.mark();
+        began.moved = from;
         let outside = self.locals;
         let all = self.compare_less(count, to);
         let no = self.unless(all);
@@ -906,13 +886,34 @@ impl Compiler {
             self.set(own, plain(count, ty));
         }
         self.declare(name, ty, own, can_set);
+        if !simple {
+            // take it apart, before the body
+            let body = self.mark();
+            self.reread(&pattern);
+            let mut item = plain(own, ty);
+            item.owner = Owner::Fresh;
+            let s = self.matched(item);
+            let pats = self.pats_now();
+            let no = self.pattern(&s);
+            if self.tok != Tok::In {
+                self.fail(Why::Expected);
+            }
+            if !self.always(ty) {
+                self.fail(Why::Missing);
+            }
+            self.drop_jumps(no);
+            self.pats_back(pats);
+            self.top = before.top;
+            self.reread(&body);
+        }
         if !can_set && !each {
             // in the body it is below the limit
             if let Val::Const(n) = to.val {
                 self.note_below(steady_key(Expr { val: own, ty, can_set: false, owner: Owner::Steady, yes: 0, no: 0 }), n);
             }
         }
-        self.body(start, no, count, to, from, outside, from);
+        self.enter_loop(label, WHILE, NONE, &began, outside);
+        self.body(start, no, count, to, from);
         self.forget(before.pc);
         self.leave(locals, vars);
         self.frame = before.frame;
@@ -921,36 +922,22 @@ impl Compiler {
     }
 
     // The body of a loop, and the way back to its start. `no` are the jumps out. A for loop has
-    // a count that goes up to a limit. Says if there was a break.
-    // `from` is what was moved where it began, `outside` the variables that were there then, and
-    // `out` what is moved when it ends without a break.
-    fn body(&mut self, start: u32, no: u32, count: Val, limit: Expr, from: u32, outside: u32, out: u32) -> bool {
-        let in_loop = self.in_loop;
-        let breaks = self.breaks;
-        let continues = self.continues;
-        let broke = self.broke;
-        let left = self.left;
-        let loop_from = self.loop_from;
-        let loop_locals = self.loop_locals;
-        self.in_loop = true;
-        self.breaks = 0;
-        self.continues = 0;
-        self.broke = false;
-        self.left = 0;
-        self.loop_from = from;
-        self.loop_locals = outside;
+    // a count that goes up to a limit. `out` is what is moved when it ends without a break. Gives
+    // the type of what its breaks give, NEVER if there is none.
+    fn body(&mut self, start: u32, no: u32, count: Val, limit: Expr, out: u32) -> u32 {
+        let i = self.loops as usize;
         let top = self.top;
         let e = self.block();
         self.check_value(e, UNIT);
         if e.ty != NEVER {
-            self.again();
+            self.again(i);
         }
         self.top = top;
         if let Val::Unit = count {
-            self.point(self.continues, start);
+            self.point(self.loop_continues[i], start);
             self.jump_back(start);
         } else {
-            self.land(self.continues);
+            self.land(self.loop_continues[i]);
             if let Val::Var(v) = count {
                 self.emit_a(AI, v, 1);
                 self.var_writes += 1;
@@ -965,16 +952,9 @@ impl Compiler {
             self.top = top;
         }
         self.land(no);
-        self.land(self.breaks);
-        self.moved = out | self.left;
-        self.left = left;
-        self.loop_from = loop_from;
-        self.loop_locals = loop_locals;
-        let left = self.broke;
-        self.in_loop = in_loop;
-        self.breaks = breaks;
-        self.continues = continues;
-        self.broke = broke;
-        left
+        self.land(self.loop_breaks[i]);
+        self.moved = out | self.loop_left[i];
+        self.loops -= 1;
+        self.loop_ty[i]
     }
 }

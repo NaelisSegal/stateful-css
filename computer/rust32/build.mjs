@@ -52,6 +52,6 @@ export const withPrelude = (files, place = alone) => {
 };
 export function compile(file, by = (usual ??= build()), files = sources(file)) {
   const out = path.join(tmp, 'out'), all = withPrelude(files, by.place);
-  execFileSync(by.exe, { env: { MACHINE_TEXT: all.join(':'), MACHINE_OUT: out } });
+  execFileSync(by.exe, { env: { MACHINE_TEXT: all.join(':'), MACHINE_OUT: out }, timeout: 30000 });
   return result(words(out), all, by.place);
 }

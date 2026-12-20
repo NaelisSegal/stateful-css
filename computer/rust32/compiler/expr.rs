@@ -216,10 +216,26 @@ impl Compiler {
         self.any_reg(right)
     }
 
+    // Is the text whose address is in this register the same as this one?
+    pub fn same_text(&mut self, r: u32, text: Expr) -> Expr {
+        if text.ty != STR {
+            self.fail(Why::Mismatch);
+        }
+        let base = match text.val {
+            Val::Reg(r) => r - 1,
+            _ => self.top,
+        };
+        self.compare(Tok::Same, plain(Val::Var(r), STR), text, base)
+    }
+
     fn compare(&mut self, op: Tok, left: Expr, right: Expr, base: u32) -> Expr {
         let ty = self.both(left.ty, right.ty);
         self.check_value(left, ty);
         self.check_value(right, ty);
+        let shape = self.shape[ty as usize];
+        if shape == Shape::Tuple && (!self.can_compare[ty as usize] || op != Tok::Same && op != Tok::NotSame) || self.is_ref(ty) {
+            self.fail(Why::NotYet);
+        }
         if !self.can_compare[ty as usize] && ty != STR {
             self.fail(Why::Mismatch);
         }
@@ -594,7 +610,7 @@ impl Compiler {
             let from = self.real(e.ty);
             let to = self.read_type();
             let number = from == NUM || from == NEG;
-            let small = self.one[from as usize] && !self.is_ref(from) && from != STR && from != BYTES && !self.is_made(from);
+            let small = self.one[from as usize] && !self.is_ref(from) && from != STR && !self.is_made(from);
             if !small || !self.is_number(to) && !(to == CHAR && (from == U8 || number)) && to != from {
                 self.fail(Why::Mismatch);
             }
@@ -641,28 +657,77 @@ impl Compiler {
                 self.follow(e)
             }
             Tok::And => {
+                let mut of = NONE;
+                if self.at == self.want_at && self.want != NONE && self.is_ref(self.real(self.want)) {
+                    let want = self.real(self.want);
+                    of = self.real(self.inner[want as usize]);
+                    if self.shape[of as usize] == Shape::Slice {
+                        of = NONE;
+                    }
+                }
+                self.advance();
+                let change = self.take(Tok::Mut);
+                if !change && self.tok == Tok::LBracket {
+                    let e = self.static_array();
+                    if e.ty != UNIT {
+                        return e;
+                    }
+                }
+                self.wants(of);
+                let e = self.unary();
+                self.reference(e, change)
+            }
+            Tok::AndAnd => {
+                // two of them
                 self.advance();
                 let change = self.take(Tok::Mut);
                 let e = self.unary();
-                if change && !e.can_set {
-                    self.fail(Why::NotMut);
-                }
-                self.reference(e, change)
+                let e = self.reference(e, change);
+                self.reference(e, false)
             }
-            Tok::AndAnd => self.fail(Why::NotYet),
             _ => self.postfix(),
         }
     }
 
     pub fn reference(&mut self, e: Expr, change: bool) -> Expr {
         let mut e = e;
+        // a value that isn't anywhere yet gets a place of its own
+        let new = match e.val {
+            Val::Const(_) | Val::Reg(_) | Val::Test(_) => true,
+            _ => false,
+        };
+        let new = new && e.owner != Owner::Steady;
+        if change && !e.can_set && !new {
+            self.fail(Why::NotMut);
+        }
+        if self.shape[self.real(e.ty) as usize] == Shape::Slice {
+            // where it is said where it is, is what a reference to it is
+            let mut place = e.val;
+            if e.owner != Owner::Fresh {
+                place = self.new_local(2);
+                self.fetch(2, e.val);
+                self.put(2, place);
+                self.fetch(2, offset(e.val, 1));
+                self.put(2, offset(place, 1));
+            }
+            let ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, e.ty, 0);
+            return self.temporary(place, ty);
+        }
         e.ty = self.open_value(e);
+        e.ty = self.real(e.ty);
+        if let Val::Const(n) = e.val {
+            if !change {
+                // a number that is there as long as the program runs
+                let r = self.after_fn(n, WORD);
+                return plain(Val::Reg(r), self.make_type(Shape::Ref, e.ty, 0));
+            }
+        }
         let ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, e.ty, 0);
         let r = match e.val {
             Val::Local(_) | Val::Fixed(_) | Val::At(_, _) => self.address(e.val),
             _ => {
                 // not in memory yet
-                if change || !self.one[e.ty as usize] {
+                if change && !new || !self.one[e.ty as usize] {
                     self.fail(Why::NotYet);
                 }
                 let top = self.top;
@@ -677,6 +742,105 @@ impl Compiler {
             }
         };
         plain(Val::Reg(r), ty)
+    }
+
+    // `[1, 2, 3]` after an &, when all of it is known now: it is written after the fn and stays
+    // there. Gives a value of type UNIT if it isn't like that.
+    fn static_array(&mut self) -> Expr {
+        let mark = self.mark();
+        let at = self.at;
+        let types = self.types;
+        let ty = self.items(NONE, false);
+        if ty == UNIT || !ends(self.tok) {
+            self.reread(&mark);
+            self.types = types;
+            return plain(Val::Unit, UNIT);
+        }
+        let r = self.after_fn(at, self.file | ITEMS);
+        plain(Val::Reg(r), self.make_type(Shape::Ref, ty, 0))
+    }
+
+    // An array of numbers that are known now, after the [ or with it. Gives its type, or UNIT if
+    // there is something else in it. `of` is the type of what is in it, or NONE. With `write`, its words are
+    // written.
+    pub fn items(&mut self, of: u32, write: bool) -> u32 {
+        self.advance();
+        let first = self.at;
+        let mut ty = NONE;
+        let mut n = 0;
+        loop {
+            let at = self.at;
+            let from = self.pc;
+            let mut is = UNIT;
+            let mut word = 0;
+            if self.tok == Tok::LBracket {
+                let inner = if of != NONE && self.is_array(of) { self.inner[of as usize] } else { NONE };
+                is = self.items(inner, write);
+            } else {
+                let less = self.tok == Tok::Minus;
+                let name = self.num;
+                let mark = self.mark();
+                if less {
+                    self.advance();
+                }
+                let known = match self.tok {
+                    Tok::Num | Tok::Char | Tok::Byte | Tok::True | Tok::False => true,
+                    Tok::Name => !less && self.find_local(name) as usize == LOCALS && self.what_is(name) == IS_CONST && self.one[(self.global_ty[name as usize] & 0xFFF) as usize]
+                        && self.global_ty[name as usize] & 0xFFF != STR,
+                    _ => false,
+                };
+                if known {
+                    self.reread(&mark);
+                    let e = self.unary();
+                    if let Val::Const(n) = e.val {
+                        word = n;
+                        is = e.ty;
+                    }
+                }
+                if of != NONE && is != UNIT {
+                    self.check_value(plain(Val::Const(word), is), of);
+                    is = of;
+                } else if is == NUM || is == NEG {
+                    let end = self.at;
+                    self.at = if ty == NONE { first } else { at };
+                    let open = if ty == NONE { self.open(is) } else { ty };
+                    self.at = end;
+                    self.check_value(plain(Val::Const(word), is), open);
+                    is = open;
+                }
+                if write {
+                    self.emit(word);
+                }
+            }
+            if is == UNIT || self.tok != Tok::Comma && self.tok != Tok::RBracket && self.tok != Tok::Semi {
+                return UNIT;
+            }
+            ty = if ty == NONE { is } else { self.both(ty, is) };
+            n += 1;
+            if n == 1 && self.take(Tok::Semi) {
+                // as many as this of the one before
+                if self.tok != Tok::Num && self.tok != Tok::Name || self.tok == Tok::Name && self.what_is(self.num) != IS_CONST {
+                    return UNIT;
+                }
+                let count = self.const_word();
+                if count == 0 || count > 0xFFFF || !self.take(Tok::RBracket) {
+                    return UNIT;
+                }
+                if write {
+                    for at in self.pc..from + count * self.size[ty as usize] {
+                        self.emit(load(OUT + at - self.size[ty as usize]));
+                    }
+                }
+                return self.make_type(Shape::Array, ty, count);
+            }
+            let more = self.take(Tok::Comma);
+            if self.take(Tok::RBracket) {
+                return self.make_type(Shape::Array, ty, n);
+            }
+            if !more {
+                return UNIT;
+            }
+        }
     }
 
     fn not(&mut self, e: Expr, hint: u32) -> Expr {
@@ -732,6 +896,14 @@ impl Compiler {
         if !self.is_ref(ty) {
             self.fail(Why::Mismatch);
         }
+        if !self.one[ty as usize] {
+            // a slice: it goes on being where it is said where it is
+            let mut to = e;
+            to.ty = self.inner[ty as usize];
+            to.can_set = self.shape[ty as usize] == Shape::RefMut;
+            to.owner = Owner::Shared;
+            return to;
+        }
         let r = self.any_reg(e);
         let mut to = plain(Val::At(r, 0), self.inner[ty as usize]);
         to.can_set = self.shape[ty as usize] == Shape::RefMut;
@@ -758,13 +930,39 @@ impl Compiler {
                 e = self.try_value(e);
             } else if self.tok == Tok::Dot {
                 self.advance();
-                let name = self.expect_name();
-                if self.tok == Tok::LParen || self.tok == Tok::PathSep {
+                let mut name = self.num;
+                if self.take(Tok::Num) {
+                    // `.0`, of a tuple or of a struct without names
+                    e = self.follow_all(e);
+                    let ty = self.real(e.ty);
+                    if self.shape[ty as usize] == Shape::Tuple {
+                        if name >= self.count[ty as usize] {
+                            self.fail(Why::Unknown);
+                        }
+                        let mut at = 0;
+                        for k in 0..name {
+                            at += self.size[self.tuple_part(ty, k) as usize];
+                        }
+                        e.val = offset(e.val, at);
+                        e.ty = self.tuple_part(ty, name);
+                        continue;
+                    }
+                    if name > N_WORDS - N_0 {
+                        self.fail(Why::Unknown);
+                    }
+                    name += N_0;
+                } else {
+                    self.expect_name();
+                }
+                if (name < N_0 || name > N_WORDS) && (self.tok == Tok::LParen || self.tok == Tok::PathSep) {
                     e = self.method(e, name, base);
                 } else {
                     e = self.follow_all(e);
                     let m = self.find_member(e.ty, name, Member::Field);
                     self.check_member(m);
+                    if let Val::Unit = e.val {
+                        self.fail(Why::NotYet);
+                    }
                     e.val = offset(e.val, self.member_at[m as usize]);
                     e.ty = self.member_ty[m as usize] & 0xFFF;
                 }
@@ -825,19 +1023,18 @@ impl Compiler {
         let may_change = e.can_set && e.in_var();
         let e = self.follow_all(e);
         let vec = self.is_from(e.ty, N_VEC);
-        // its length is not known here, and comes before it in memory
-        let bytes = e.ty == BYTES || vec;
+        let slice = self.shape[e.ty as usize] == Shape::Slice;
+        // the length of these is not known here. For a Vec it comes before what is in it
+        let bytes = slice || vec;
         if !bytes && !self.is_array(e.ty) {
             self.fail(Why::Mismatch);
         }
         let mut from = e.val;
         // the address may have to wait on the stack
         let mut parked = Val::Unit;
-        if bytes {
+        if vec {
             let mut first = e;
-            if vec {
-                first.ty = USIZE;
-            }
+            first.ty = USIZE;
             from = Val::At(self.any_reg(first), 0);
         }
         if let Val::At(r, at) = from {
@@ -850,16 +1047,24 @@ impl Compiler {
             }
         }
         let writes = self.var_writes;
-        let i = self.inside();
-        if self.var_writes != writes && may_change {
-            self.fail(Why::NotYet);
-        }
-        self.check(i.ty, USIZE);
-        self.expect(Tok::RBracket);
-        let mut inner = if bytes { U8 } else { self.inner[e.ty as usize] };
+        let mut inner = self.inner[e.ty as usize];
         if vec {
             inner = self.bind[self.bound[e.ty as usize] as usize];
         }
+        let mut i = plain(Val::Const(0), USIZE);
+        if self.tok != Tok::DotDot && self.tok != Tok::DotDotSame {
+            i = self.inside();
+        }
+        if self.var_writes != writes && may_change {
+            self.fail(Why::NotYet);
+        }
+        self.check_value(i, USIZE);
+        if self.tok == Tok::DotDot || self.tok == Tok::DotDotSame {
+            let mut all = e;
+            all.val = from;
+            return self.range(all, parked, i, inner, base);
+        }
+        self.expect(Tok::RBracket);
         self.used(inner);
         let count = self.count[e.ty as usize];
         // an index that was checked against this length before needs no second look
@@ -867,8 +1072,8 @@ impl Compiler {
         let known = key != 0 && self.is_below(key, count);
         let size = self.size[inner as usize];
         let mut to = plain(from, inner);
-        to.can_set = e.can_set && (vec || !bytes);
-        to.owner = if vec { Owner::Shared } else { e.owner };
+        to.can_set = e.can_set;
+        to.owner = if bytes { Owner::Shared } else { e.owner };
         if let Val::Const(n) = i.val {
             if !bytes {
                 if n >= count {
@@ -884,10 +1089,10 @@ impl Compiler {
         if let Val::Local(_) = parked {
             self.fetch(2, parked);
         }
-        if bytes {
-            if let Val::At(p, _) = from {
-                self.fetch(1, Val::At(p, 0));
-            }
+        if vec {
+            self.fetch(1, from);
+        } else if slice {
+            self.fetch(1, offset(from, 1));
         } else if !known {
             self.number(1, count);
         }
@@ -895,6 +1100,10 @@ impl Compiler {
             self.emit_bc(BA, r, 1);
             self.emit(ORIGIN + self.panic_at());
             self.note_below(key, count);
+        }
+        if slice {
+            self.fetch(2, from);
+            from = Val::At(2, 0);
         }
         self.top = base;
         let dst = self.new_reg();
@@ -919,10 +1128,91 @@ impl Compiler {
             }
             _ => self.fail(Why::NotPlace),
         }
-        if bytes {
+        if vec {
             to.val = offset(to.val, 1);
         }
         to
+    }
+
+    // `e[low..high]`, from the .. on: where it is and how many there are go in two new words.
+    fn range(&mut self, e: Expr, parked: Val, low: Expr, inner: u32, base: u32) -> Expr {
+        let low = self.hold(low);
+        let low = self.park(low);
+        let same = self.tok == Tok::DotDotSame;
+        self.advance();
+        let mut high = plain(Val::Unit, UNIT);
+        if self.tok != Tok::RBracket {
+            high = self.inside();
+            self.check_value(high, USIZE);
+            high = self.hold(high);
+        } else if same {
+            self.fail(Why::Expected);
+        }
+        self.expect(Tok::RBracket);
+        let place = self.new_local(2);
+        let mut from = e.val;
+        if let Val::Local(_) = parked {
+            self.fetch(2, parked);
+            from = Val::At(2, 0);
+        }
+        // all there is: the address in R2, the length in R1
+        if self.is_from(e.ty, N_VEC) {
+            self.fetch(1, from);
+            self.address_in(2, offset(from, 1));
+        } else if self.is_array(e.ty) {
+            self.address_in(2, from);
+            self.number(1, self.count[e.ty as usize]);
+        } else {
+            self.fetch(3, from);
+            self.fetch(1, offset(from, 1));
+            self.emit_bc(MV, 2, 3);
+        }
+        let panic = ORIGIN + self.panic_at();
+        if high.ty != UNIT {
+            self.simple_to(3, high);
+            if same {
+                self.step(3, Tok::Plus, 1, 5, true);
+            }
+            self.emit_bc(BL, 1, 3);
+            self.emit(panic);
+            self.emit_bc(MV, 1, 3);
+        }
+        let mut l = 0;
+        if let Val::Const(0) = low.val {
+        } else {
+            let waits = match low.val {
+                Val::Const(_) | Val::Var(_) | Val::Reg(_) => false,
+                _ => true,
+            };
+            if waits {
+                // getting it from the stack can take R1
+                self.emit_bc(MV, 3, 1);
+                self.put(3, offset(place, 1));
+            }
+            l = self.any_reg(low);
+            if waits {
+                self.fetch(1, offset(place, 1));
+            }
+            self.emit_bc(BL, 1, l);
+            self.emit(panic);
+        }
+        self.emit_abc(SU, 3, 1, l);
+        self.put(3, offset(place, 1));
+        if l != 0 {
+            let size = self.size[inner as usize];
+            if size != 1 {
+                self.number(1, size);
+                self.emit_abc(MU, 3, l, 1);
+                l = 3;
+            }
+            self.emit_abc(AD, 2, 2, l);
+        }
+        self.put(2, place);
+        self.top = base;
+        let of = self.make_type(Shape::Slice, inner, 0);
+        let mut part = self.temporary(place, of);
+        part.can_set = e.can_set;
+        part
     }
 
     // The place n words after the sum of two registers, with the address in `to`.
@@ -941,7 +1231,7 @@ impl Compiler {
         let at = self.at;
         match tok {
             Tok::LBrace => return self.block(),
-            Tok::If | Tok::Match | Tok::While | Tok::Loop | Tok::For => return self.flow(),
+            Tok::If | Tok::Match | Tok::While | Tok::Loop | Tok::For | Tok::Life => return self.flow(),
             _ => self.advance(),
         }
         match tok {
@@ -977,38 +1267,89 @@ impl Compiler {
                 if self.take(Tok::RParen) {
                     return plain(Val::Unit, UNIT);
                 }
-                let e = self.inside();
-                self.expect(Tok::RParen);
-                e
+                let want = if at == self.want_at && self.want != NONE { self.real(self.want) } else { UNIT };
+                self.tuple_value(want)
             }
             Tok::LBracket => self.array(Val::Unit, if at == self.want_at { self.want } else { NONE }),
             Tok::Return => self.return_expr(),
-            Tok::Break => {
-                if !self.in_loop {
-                    self.fail(Why::Break);
-                }
-                if !ends(self.tok) {
-                    self.fail(Why::NotYet);
-                }
-                self.broke = true;
-                self.left |= self.moved;
-                self.breaks = self.jump_on(self.breaks);
-                plain(Val::Unit, NEVER)
-            }
-            Tok::Continue => {
-                if !self.in_loop {
-                    self.fail(Why::Break);
-                }
-                self.again();
-                self.continues = self.jump_on(self.continues);
-                plain(Val::Unit, NEVER)
-            }
+            Tok::Break => self.break_expr(),
+            Tok::Continue => self.continue_expr(),
             _ => self.fail_at(Why::Expression, at),
         }
     }
 
+    // After a (: a value in brackets, or a tuple. `want` is the type that is wanted.
+    fn tuple_value(&mut self, want: u32) -> Expr {
+        let top = self.top;
+        let count = if self.shape[want as usize] == Shape::Tuple { self.count[want as usize] } else { 0 };
+        if count != 0 && self.count_items() == count {
+            let place = self.new_place(want);
+            let mut at = 0;
+            for k in 0..count {
+                let part = self.tuple_part(want, k);
+                self.value_to(offset(place, at), part);
+                at += self.size[part as usize];
+                if k + 1 != count || count == 1 {
+                    self.expect(Tok::Comma);
+                }
+            }
+            self.take(Tok::Comma);
+            self.expect(Tok::RParen);
+            return self.temporary(place, want);
+        }
+        let mut e = self.inside();
+        if self.tok != Tok::Comma {
+            self.expect(Tok::RParen);
+            return e;
+        }
+        // Where it goes depends on how big each part is, so they wait until all are there.
+        let mut parts = [Val::Unit; 12];
+        let mut n = 0;
+        loop {
+            let ty = self.open_value(e);
+            let ty = self.real(ty);
+            e.ty = ty;
+            if n == 12 || ty == NEVER {
+                self.fail(Why::NotYet);
+            }
+            if ty == UNIT {
+                self.drop_value(e);
+            } else if self.one[ty as usize] {
+                let e = self.hold(e);
+                parts[n] = self.park(e).val;
+            } else if e.owner == Owner::Fresh {
+                parts[n] = e.val;
+            } else {
+                parts[n] = self.new_place(ty);
+                self.set(parts[n], e);
+            }
+            self.give_type(ty);
+            n += 1;
+            if !self.take(Tok::Comma) || self.tok == Tok::RParen {
+                break;
+            }
+            e = self.inside();
+        }
+        self.expect(Tok::RParen);
+        let all = self.tuple_type(n as u32);
+        let place = self.new_place(all);
+        let mut at = 0;
+        for k in 0..n {
+            let ty = self.tuple_part(all, k as u32);
+            self.set(offset(place, at), self.temporary(parts[k], ty));
+            at += self.size[ty as usize];
+        }
+        self.top = top;
+        self.temporary(place, all)
+    }
+
     // The characters go after the fn, and this is their address.
     fn string(&mut self, at: u32, file: u32) -> Expr {
+        plain(Val::Reg(self.after_fn(at, file)), STR)
+    }
+
+    // Something that is written after the fn. Gives a register with its address.
+    fn after_fn(&mut self, at: u32, file: u32) -> u32 {
         let i = self.strings as usize;
         if i >= STRINGS {
             self.fail(Why::TooMany);
@@ -1020,7 +1361,18 @@ impl Compiler {
         self.string_use[i] = self.pc;
         self.strings += 1;
         self.emit(0);
-        plain(Val::Reg(r), STR)
+        r
+    }
+
+    // The address of a const that isn't a number: a string or an array.
+    fn const_place(&mut self, i: usize) -> u32 {
+        if self.string_use[i] == 0 {
+            // not written yet, so it will be after this fn
+            return self.after_fn(i as u32, CONST);
+        }
+        let r = self.new_reg();
+        self.number(r, self.string_use[i]);
+        r
     }
 
     pub fn find_local(&self, name: u32) -> u32 {
@@ -1089,7 +1441,11 @@ impl Compiler {
             IS_CONST => {
                 let ty = self.global_ty[name as usize] & 0xFFF;
                 if ty == STR {
-                    return self.string(self.string_at[val as usize], self.string_file[val as usize]);
+                    return plain(Val::Reg(self.const_place(val as usize)), STR);
+                }
+                if self.is_array(ty) {
+                    let r = self.const_place(val as usize);
+                    return plain(Val::At(r, 0), ty);
                 }
                 plain(Val::Const(val), ty)
             }
@@ -1150,8 +1506,18 @@ impl Compiler {
         }
         let mut name = bare;
         if bare == 0 {
-            if self.tok == Tok::LBrace && self.shape[ty as usize] == Shape::Struct && !self.no_struct {
-                return self.struct_value(ty);
+            if self.shape[ty as usize] == Shape::Struct {
+                if self.tok == Tok::LBrace && !self.no_struct {
+                    return self.struct_value(ty);
+                }
+                if self.tok == Tok::LParen && self.find_member(ty, N_0, Member::Field) != 0 {
+                    return self.unnamed_value(ty);
+                }
+                if self.tok != Tok::PathSep && self.count[ty as usize] == 0 {
+                    let place = self.new_place(ty);
+                    self.put(0, place);
+                    return self.temporary(place, ty);
+                }
             }
             if !self.take(Tok::PathSep) {
                 self.fail(Why::Expression);
@@ -1215,9 +1581,10 @@ impl Compiler {
                 self.reread(&mark);
                 return tmpl;
             }
-        } else if self.tok != Tok::LBrace || self.no_struct {
+        } else if self.tok != Tok::LParen && (self.tok != Tok::LBrace || self.no_struct) {
             return tmpl;
         }
+        let unnamed = variant == 0 && self.tok == Tok::LParen;
         self.advance();
         let base = self.tps;
         let file = self.inner[tmpl as usize];
@@ -1227,7 +1594,7 @@ impl Compiler {
         self.exit();
         let mut key = 0;
         while self.tok != Tok::RParen && self.tok != Tok::RBrace {
-            if variant == 0 {
+            if variant == 0 && !unnamed {
                 let before = self.mark();
                 key = self.expect_name();
                 if !self.take(Tok::Colon) {
@@ -1240,8 +1607,16 @@ impl Compiler {
             // the type of this part where the type is written, which says what the value's type means
             self.enter_file(file, at, base, UNIT);
             self.skip_angles();
-            self.expect(Tok::LBrace);
-            if variant == 0 {
+            self.expect(if unnamed { Tok::LParen } else { Tok::LBrace });
+            if unnamed {
+                self.take(Tok::Pub);
+                for _ in 0..key {
+                    self.read_type();
+                    self.expect(Tok::Comma);
+                    self.take(Tok::Pub);
+                }
+                key += 1;
+            } else if variant == 0 {
                 self.take(Tok::Pub);
                 while self.expect_name() != key {
                     self.expect(Tok::Colon);
@@ -1311,10 +1686,28 @@ impl Compiler {
         } else {
             self.wants(ty);
             let e = self.inside();
-            self.check_value(e, ty);
+            let e = self.suit(e, ty);
             self.set(place, e);
         }
         self.top = top;
+    }
+
+    // `A(1, 2)`, for `struct A(u32, u32);`
+    fn unnamed_value(&mut self, ty: u32) -> Expr {
+        self.advance();
+        let place = self.new_place(ty);
+        let count = self.count[ty as usize];
+        for k in 0..count {
+            let m = self.field_at(ty, k);
+            self.check_member(m as u32);
+            self.value_to(offset(place, self.member_at[m]), self.member_ty[m] & 0xFFF);
+            if k + 1 != count {
+                self.expect(Tok::Comma);
+            }
+        }
+        self.take(Tok::Comma);
+        self.expect(Tok::RParen);
+        self.temporary(place, ty)
     }
 
     fn struct_value(&mut self, ty: u32) -> Expr {
@@ -1322,6 +1715,26 @@ impl Compiler {
         let place = self.new_place(ty);
         let mut seen = no_seen();
         while !self.take(Tok::RBrace) {
+            if self.take(Tok::DotDot) {
+                // the rest as in this one
+                self.wants(ty);
+                let e = self.inside();
+                self.check_value(e, ty);
+                for k in 0..self.count[ty as usize] {
+                    if seen.add(k) {
+                        let m = self.field_at(ty, k);
+                        self.check_member(m as u32);
+                        let mut part = e;
+                        part.val = offset(e.val, self.member_at[m]);
+                        part.ty = self.member_ty[m] & 0xFFF;
+                        let top = self.top;
+                        self.set(offset(place, self.member_at[m]), part);
+                        self.top = top;
+                    }
+                }
+                self.expect(Tok::RBrace);
+                break;
+            }
             let mark = self.mark();
             let name = self.expect_name();
             let m = self.find_member(ty, name, Member::Field) as usize;
@@ -1342,6 +1755,9 @@ impl Compiler {
         if seen.count != self.count[ty as usize] {
             self.fail(Why::Missing);
         }
+        if seen.count == 0 {
+            self.put(0, place);
+        }
         self.temporary(place, ty)
     }
 
@@ -1352,7 +1768,35 @@ impl Compiler {
         }
         let place = self.new_place(ty);
         let count = self.payloads_of(m);
-        if count != 0 {
+        if count != 0 && self.payload_name[self.member_ty[m] as usize] != 0 {
+            // `E::A { a: 1, b: 2 }`
+            let mut seen = no_seen();
+            self.expect(Tok::LBrace);
+            let mut size = 1;
+            for i in 0..count {
+                size += self.size[self.payload_ty[(self.member_ty[m] + i) as usize] as usize];
+            }
+            while !self.take(Tok::RBrace) {
+                let mark = self.mark();
+                let name = self.expect_name();
+                let part = self.named_part(ty, m, name);
+                if !seen.add(part.0) {
+                    self.fail(Why::Twice);
+                }
+                if !self.take(Tok::Colon) {
+                    self.reread(&mark);
+                }
+                self.value_to(offset(place, part.1), part.2);
+                if !self.take(Tok::Comma) {
+                    self.expect(Tok::RBrace);
+                    break;
+                }
+            }
+            if seen.count != count {
+                self.fail(Why::Missing);
+            }
+            self.zeros(place, ty, size);
+        } else if count != 0 {
             self.expect(Tok::LParen);
             let mut at = 1;
             for i in 0..count {
@@ -1405,6 +1849,9 @@ impl Compiler {
         }
         self.wants(of);
         let mut first = self.inside();
+        if of != NONE {
+            first = self.suit(first, of);
+        }
         let mut ty = self.real(first.ty);
         if ty == NUM || ty == NEG {
             ty = if of != NONE { self.real(of) } else { self.open(ty) };
@@ -1441,8 +1888,11 @@ impl Compiler {
             if !self.take(Tok::Comma) || self.tok == Tok::RBracket {
                 break;
             }
-            self.wants(of);
+            self.wants(if of != NONE { of } else { ty });
             e = self.inside();
+            if of != NONE {
+                e = self.suit(e, of);
+            }
             ty = self.both(ty, e.ty);
             self.check_value(e, ty);
         }
@@ -1452,7 +1902,7 @@ impl Compiler {
     }
 
     // Look ahead to count the values up to the ], as their place is needed before the first is put.
-    fn count_items(&mut self) -> u32 {
+    pub fn count_items(&mut self) -> u32 {
         let mark = self.mark();
         let mut n = 1;
         let mut depth = 0u32;
@@ -1475,7 +1925,7 @@ impl Compiler {
             }
             let comma = self.tok == Tok::Comma && depth == 0;
             self.advance();
-            if comma && self.tok != Tok::RBracket {
+            if comma && self.tok != Tok::RBracket && self.tok != Tok::RParen {
                 n += 1;
             }
         }

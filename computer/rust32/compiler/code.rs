@@ -327,8 +327,10 @@ impl Compiler {
         self.filled_to = 0;
         self.returns = self.before(self.returns);
         self.heaps = self.before(self.heaps);
-        self.breaks = self.before(self.breaks);
-        self.continues = self.before(self.continues);
+        for i in 1..self.loops as usize + 1 {
+            self.loop_breaks[i] = self.before(self.loop_breaks[i]);
+            self.loop_continues[i] = self.before(self.loop_continues[i]);
+        }
         for n in 0..17 {
             self.copies[n] = self.before(self.copies[n]);
         }

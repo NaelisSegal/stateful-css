@@ -59,9 +59,7 @@ impl Compiler {
             self.add_type(Shape::Word, 0, 0, size);
         }
         self.has_ref[STR as usize] = true;
-        self.has_ref[BYTES as usize] = true;
         self.can_compare[STR as usize] = false;
-        self.can_compare[BYTES as usize] = false;
     }
 
     // An array or a reference. The same one is the same number.
@@ -88,12 +86,97 @@ impl Compiler {
             self.can_compare[i] = self.can_compare[inner as usize] && size != 0;
             self.can_copy[i] = self.can_copy[inner as usize];
             self.has_ref[i] = self.has_ref[inner as usize];
+        } else if shape == Shape::Slice {
+            // how big it is isn't known, so there is only a reference to it
+            self.add_type(shape, inner, 0, 0);
+            self.can_copy[t as usize] = false;
         } else {
-            self.add_type(shape, inner, 0, 1);
+            self.add_type(shape, inner, 0, if self.shape[inner as usize] == Shape::Slice { 2 } else { 1 });
             self.has_ref[t as usize] = true;
             self.can_compare[t as usize] = false;
         }
         t
+    }
+
+    // `(A, B)`: the last `n` types in `given_ty` are what is in it.
+    pub fn tuple_type(&mut self, n: u32) -> u32 {
+        self.given -= n;
+        let from = self.given;
+        let mut t = FIRST_TYPE;
+        while t < self.types {
+            let i = t as usize;
+            if self.shape[i] == Shape::Tuple && self.count[i] == n && self.same_types(self.bound[i], from, n) {
+                return t;
+            }
+            t += 1;
+        }
+        self.add_type(Shape::Tuple, 0, n, 0);
+        self.bound[t as usize] = self.binds;
+        self.one[t as usize] = false;
+        self.can_compare[t as usize] = true;
+        self.can_clone[t as usize] = false;
+        let mut size = 0;
+        for k in 0..n {
+            let part = self.given_ty[(from + k) as usize];
+            self.add_bind(part);
+            self.add_part(t, part);
+            size += self.size[part as usize];
+        }
+        if size == 0 || size > 0x1FFFF {
+            self.fail(Why::NotYet);
+        }
+        self.size[t as usize] = size;
+        t
+    }
+
+    // Are the types from `a` on in `bind` the ones from `b` on in `given_ty`?
+    fn same_types(&self, a: u32, b: u32, n: u32) -> bool {
+        for k in 0..n {
+            if self.bind[(a + k) as usize] != self.given_ty[(b + k) as usize] {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn give_type(&mut self, ty: u32) {
+        if self.given as usize >= GIVEN {
+            self.fail(Why::TooMany);
+        }
+        self.given_ty[self.given as usize] = ty;
+        self.given += 1;
+    }
+
+    // What is in a tuple at this place.
+    pub fn tuple_part(&self, ty: u32, n: u32) -> u32 {
+        self.real(self.bind[(self.bound[ty as usize] + n) as usize])
+    }
+
+    // The same type without open number types in it, for something that stays.
+    pub fn close(&mut self, ty: u32) -> u32 {
+        let ty = self.real(ty);
+        let shape = self.shape[ty as usize];
+        match shape {
+            Shape::Open => {
+                // rustc would wait for something that settles it
+                self.check(ty, I32);
+                I32
+            }
+            Shape::Array | Shape::Ref | Shape::RefMut | Shape::Slice => {
+                let inner = self.close(self.inner[ty as usize]);
+                self.make_type(shape, inner, self.count[ty as usize])
+            }
+            Shape::Tuple => {
+                let n = self.count[ty as usize];
+                for k in 0..n {
+                    let part = self.tuple_part(ty, k);
+                    let part = self.close(part);
+                    self.give_type(part);
+                }
+                self.tuple_type(n)
+            }
+            _ => ty,
+        }
     }
 
     // The type with this name, which may not have been seen yet.
@@ -159,7 +242,7 @@ impl Compiler {
             if shape == Shape::Enum && self.file == PRELUDE {
                 self.bare_variants(t);
             }
-            self.skip_past_braces();
+            self.skip_type();
             return NONE;
         }
         self.shape[i] = shape;
@@ -172,11 +255,12 @@ impl Compiler {
     fn bare_variants(&mut self, t: u32) {
         let mark = self.mark();
         self.until_brace();
+        self.advance();
         let mut depth = 0u32;
         while depth != 0 || self.tok != Tok::RBrace {
             match self.tok {
-                Tok::LParen => depth += 1,
-                Tok::RParen => depth -= 1,
+                Tok::LParen | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBrace => depth -= 1,
                 Tok::Name => {
                     let n = self.num as usize;
                     if depth == 0 && self.global_ty[n] & KIND == NOTHING {
@@ -229,11 +313,7 @@ impl Compiler {
                 self.hint = self.bind[(hints + n) as usize];
             }
             let ty = self.read_type();
-            if self.given as usize >= GIVEN {
-                self.fail(Why::TooMany);
-            }
-            self.given_ty[self.given as usize] = self.real(ty);
-            self.given += 1;
+            self.give_type(self.real(ty));
             n += 1;
             if !self.take(Tok::Comma) {
                 break;
@@ -264,16 +344,8 @@ impl Compiler {
         let mut t = FIRST_TYPE;
         while t < self.types {
             let i = t as usize;
-            if self.inner[i] == tmpl && self.is_made(t) {
-                let mut same = true;
-                for k in 0..n {
-                    if self.bind[(self.bound[i] + k) as usize] != self.given_ty[(from + k) as usize] {
-                        same = false;
-                    }
-                }
-                if same {
-                    return t;
-                }
+            if self.inner[i] == tmpl && self.is_made(t) && self.same_types(self.bound[i], from, n) {
+                return t;
             }
             t += 1;
         }
@@ -412,6 +484,8 @@ impl Compiler {
     // `hint` is what the type is expected to be, if anything is. A type parameter that stands
     // for nothing yet takes its meaning from it.
     pub fn read_type(&mut self) -> u32 {
+        let after_ref = self.after_ref;
+        self.after_ref = false;
         let mut hint = self.hint;
         self.hint = NONE;
         if hint != NONE {
@@ -448,30 +522,32 @@ impl Compiler {
                 return STR;
             }
             let shape = if self.take(Tok::Mut) { Shape::RefMut } else { Shape::Ref };
-            if shape == Shape::Ref && self.tok == Tok::LBracket {
-                let mark = self.mark();
-                self.advance();
-                if self.take_name(N_U8) && self.take(Tok::RBracket) {
-                    return BYTES;
-                }
-                self.reread(&mark);
-            }
             if hint != NONE && self.is_ref(hint) {
                 self.hint = self.inner[hint as usize];
             }
+            self.after_ref = true;
             let inner = self.read_type();
+            self.after_ref = false;
             if inner == NEVER && self.binding {
                 return NEVER;
             }
             return self.make_type(shape, inner, 0);
         }
         if self.take(Tok::LBracket) {
-            if hint != NONE && self.is_array(hint) {
+            if hint != NONE && (self.is_array(hint) || self.shape[hint as usize] == Shape::Slice) {
                 self.hint = self.inner[hint as usize];
+            } else if hint != NONE && self.is_from(hint, N_VEC) {
+                self.hint = self.bind[self.bound[hint as usize] as usize];
             }
             let inner = self.read_type();
-            if self.tok == Tok::RBracket {
-                self.fail(Why::NotYet);
+            if self.take(Tok::RBracket) {
+                if inner == NEVER && self.binding {
+                    return NEVER;
+                }
+                if !after_ref && self.file != PRELUDE {
+                    self.fail(Why::NotYet);
+                }
+                return self.make_type(Shape::Slice, inner, 0);
             }
             self.expect(Tok::Semi);
             let count = self.const_word();
@@ -482,8 +558,38 @@ impl Compiler {
             return self.make_type(Shape::Array, inner, count);
         }
         if self.take(Tok::LParen) {
-            self.expect(Tok::RParen);
-            return UNIT;
+            let tuple = hint != NONE && self.shape[hint as usize] == Shape::Tuple;
+            let mut n = 0;
+            let mut known = true;
+            while !self.take(Tok::RParen) {
+                if tuple && n < self.count[hint as usize] {
+                    self.hint = self.tuple_part(hint, n);
+                }
+                let ty = self.read_type();
+                if n == 0 && self.take(Tok::RParen) {
+                    return ty;
+                }
+                if ty == NEVER {
+                    known = false;
+                }
+                self.give_type(ty);
+                n += 1;
+                if !self.take(Tok::Comma) {
+                    self.expect(Tok::RParen);
+                    break;
+                }
+            }
+            if n == 0 {
+                return UNIT;
+            }
+            if !known {
+                if !self.binding {
+                    self.fail(Why::NotYet);
+                }
+                self.given -= n;
+                return NEVER;
+            }
+            return self.tuple_type(n);
         }
         if self.take(Tok::Not) {
             return NEVER;
@@ -500,9 +606,7 @@ impl Compiler {
                 if self.tp_ty[k] == NONE {
                     // A number without a type says too little about what it stands for.
                     let mut hint = hint;
-                    if hint != NONE && self.shape[hint as usize] == Shape::Open || self.any_number && (hint == NUM || hint == NEG) {
-                        // rustc would wait for something that settles it
-                        self.check(hint, I32);
+                    if self.any_number && (hint == NUM || hint == NEG) {
                         hint = I32;
                     }
                     if hint == NONE || hint == NUM || hint == NEG || hint == NEVER {
@@ -511,7 +615,10 @@ impl Compiler {
                         }
                         self.fail(Why::NoType);
                     }
-                    self.tp_ty[k] = hint;
+                    if self.shape[hint as usize] == Shape::Slice {
+                        self.fail(Why::NotYet);
+                    }
+                    self.tp_ty[k] = self.close(hint);
                 }
                 return self.tp_ty[k];
             }
@@ -563,6 +670,10 @@ impl Compiler {
     // The same for a value, which may be a number that is too big for what it is.
     pub fn open_value(&mut self, e: Expr) -> u32 {
         let ty = self.open(e.ty);
+        if self.shape[ty as usize] == Shape::Slice {
+            // it isn't known how big it is
+            self.fail(Why::NotYet);
+        }
         self.check_value(e, ty);
         ty
     }
@@ -667,17 +778,31 @@ impl Compiler {
         // a &mut can be used as a &
         match a {
             Shape::Array => if b != a || self.count[is as usize] != self.count[want as usize] { return false; },
-            Shape::Ref => if b != a { return false; },
+            Shape::Tuple => {
+                let n = self.count[is as usize];
+                if b != a || n != self.count[want as usize] {
+                    return false;
+                }
+                for k in 0..n {
+                    if !self.fits_in(self.tuple_part(is, k), self.tuple_part(want, k)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            Shape::Ref | Shape::Slice => if b != a { return false; },
             Shape::RefMut => if b != a && b != Shape::Ref { return false; },
             _ => return false,
         }
-        let inner = self.inner[is as usize];
-        let other = self.inner[want as usize];
-        // further in, they have to be the same
-        if self.is_ref(inner) && self.shape[inner as usize] != self.shape[other as usize] {
+        self.fits_in(self.inner[is as usize], self.inner[want as usize])
+    }
+
+    // Further in, they have to be the same.
+    fn fits_in(&mut self, is: u32, want: u32) -> bool {
+        if self.is_ref(is) && self.shape[is as usize] != self.shape[want as usize] {
             return false;
         }
-        inner != NEVER && self.fits(inner, other)
+        is != NEVER && self.fits(is, want)
     }
 
     pub fn check(&mut self, is: u32, want: u32) {
@@ -748,6 +873,9 @@ impl Compiler {
         if m == 0 && self.is_made(ty) {
             m = self.find_member(self.inner[ty as usize], name, Member::Method);
         }
+        if self.shape[ty as usize] == Shape::Slice && self.global_ty[N_SLICE as usize] & KIND == IS_TYPE {
+            return self.find_member(self.global_val[N_SLICE as usize], name, Member::Method);
+        }
         if self.is_number(ty) && self.global_ty[N_INT as usize] & KIND == IS_TYPE {
             let mut own = self.find_member(self.global_val[N_INT as usize], name, Member::Method);
             if own == 0 {
@@ -801,7 +929,7 @@ impl Compiler {
             self.has_ref[t as usize] = true;
         }
         // a made type is Copy, or can be compared, if what it was made with can
-        let made = self.is_made(t);
+        let made = self.is_made(t) || self.shape[t as usize] == Shape::Tuple;
         if self.can_copy[t as usize] && (!self.can_copy[p] || self.shape[p] == Shape::RefMut) {
             if !made {
                 self.fail(Why::NotCopy);
@@ -837,40 +965,69 @@ impl Compiler {
     pub fn struct_item(&mut self) {
         let t = self.new_type(Shape::Struct);
         if t != NONE {
+            let braces = self.tok == Tok::LBrace;
             self.struct_body(t);
+            if !braces {
+                self.expect(Tok::Semi);
+            }
         }
     }
 
+    // `{ a: A }`, `(A, B);` or nothing but a ;. In the second, the names are numbers.
     fn struct_body(&mut self, t: u32) {
         self.one[t as usize] = false;
-        self.expect(Tok::LBrace);
+        let close = if self.take(Tok::LParen) { Tok::RParen } else { Tok::RBrace };
         let mut at = 0;
         let mut order = 0;
-        while !self.take(Tok::RBrace) {
-            self.is_pub = self.take(Tok::Pub);
-            let name = self.expect_name();
-            let m = self.add_member(t, name, Member::Field, at);
-            self.expect(Tok::Colon);
-            let ty = self.part_type();
-            self.add_part(t, ty);
-            self.member_ty[m as usize] = ty | order << 12;
-            self.member_link[m as usize] |= self.home();
-            order += 1;
-            let size = self.size[ty as usize];
-            if size > 0x1FFFF - at {
-                self.fail(Why::TooMuchData);
+        if close == Tok::RBrace && !self.take(Tok::LBrace) {
+            if self.tok != Tok::Semi {
+                self.fail(Why::Expected);
             }
-            at += size;
-            if !self.take(Tok::Comma) {
-                self.expect(Tok::RBrace);
-                break;
+        } else {
+            while !self.take(close) {
+                self.is_pub = self.take(Tok::Pub);
+                let mut name = N_0 + order;
+                if close == Tok::RBrace {
+                    name = self.expect_name();
+                } else if name > N_WORDS {
+                    self.fail(Why::TooMany);
+                }
+                let m = self.add_member(t, name, Member::Field, at);
+                if close == Tok::RBrace {
+                    self.expect(Tok::Colon);
+                }
+                let ty = self.part_type();
+                self.add_part(t, ty);
+                self.member_ty[m as usize] = ty | order << 12;
+                self.member_link[m as usize] |= self.home();
+                order += 1;
+                let size = self.size[ty as usize];
+                if size > 0x1FFFF - at {
+                    self.fail(Why::TooMuchData);
+                }
+                at += size;
+                if !self.take(Tok::Comma) {
+                    self.expect(close);
+                    break;
+                }
             }
         }
-        if order == 0 || order > 224 {
-            self.fail(Why::NotYet);
+        if close == Tok::RParen && self.tok != Tok::Semi || order > 224 || order != 0 && at == 0 {
+            self.fail(if order > 224 || at == 0 { Why::NotYet } else { Why::Expected });
         }
         self.count[t as usize] = order;
-        self.size[t as usize] = at;
+        // one without fields still takes a word, so that it is somewhere
+        self.size[t as usize] = if order == 0 { 1 } else { at };
+    }
+
+    // The field of a struct with this number.
+    pub fn field_at(&self, ty: u32, order: u32) -> usize {
+        for m in 1..self.members as usize + 1 {
+            if self.member_of[m] == ty | (Member::Field as u32) << 12 && self.member_ty[m] >> 12 == order {
+                return m;
+            }
+        }
+        0
     }
 
     // The first word says which variant it is. If no variant holds anything, that is all.
@@ -892,8 +1049,21 @@ impl Compiler {
             let mut count = 0;
             // a type in it may be made here, with payloads of its own, so these wait
             let mut parts = [0u32; 6];
-            if self.take(Tok::LParen) {
-                while !self.take(Tok::RParen) {
+            let mut names = [0u32; 6];
+            let named = self.take(Tok::LBrace);
+            if named || self.take(Tok::LParen) {
+                let close = if named { Tok::RBrace } else { Tok::RParen };
+                while !self.take(close) {
+                    let mut name = 0;
+                    if named {
+                        name = self.expect_name();
+                        for i in 0..count {
+                            if names[i] == name {
+                                self.fail(Why::Twice);
+                            }
+                        }
+                        self.expect(Tok::Colon);
+                    }
                     let ty = self.part_type();
                     self.add_part(t, ty);
                     size += self.size[ty as usize];
@@ -901,9 +1071,10 @@ impl Compiler {
                         self.fail(Why::TooMany);
                     }
                     parts[count] = ty;
+                    names[count] = name;
                     count += 1;
                     if !self.take(Tok::Comma) {
-                        self.expect(Tok::RParen);
+                        self.expect(close);
                         break;
                     }
                 }
@@ -917,6 +1088,7 @@ impl Compiler {
                     self.fail(Why::TooMany);
                 }
                 self.payload_ty[self.payloads as usize] = parts[i];
+                self.payload_name[self.payloads as usize] = names[i];
                 self.payloads += 1;
             }
             self.member_link[m] |= (count as u32) << 12;

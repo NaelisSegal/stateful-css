@@ -1,4 +1,4 @@
-// as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while self Self static super crate _ u8 u32 usize bool char str u16 i8 i16 i32 isize machine main derive Clone Copy PartialEq len as_bytes text text_len text_file load store copy halt call key __int __signed __unsigned os allow path clone Option Result Vec Box heap size_of cast take panic assert wrapping_add wrapping_sub wrapping_mul wrapping_neg wrapping_div wrapping_rem wrapping_shl wrapping_shr MIN MAX BITS
+// as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while self Self static super crate _ u8 u32 usize bool char str u16 i8 i16 i32 isize machine main derive Clone Copy PartialEq len as_bytes text text_len text_file load store copy halt call key __int __signed __unsigned os allow path clone Option Result Vec Box String heap size_of cast take panic assert wrapping_add wrapping_sub wrapping_mul wrapping_neg wrapping_div wrapping_rem wrapping_shl wrapping_shr MIN MAX BITS __slice 0 1 2 3 4 5 6 7 8 9 10 11
 // The line above is the compiler's: the words it knows, in the order of their numbers in main.rs.
 //
 // What a program can use without saying where it is from: Option, Result, Box, Vec and String. The compiler
@@ -236,32 +236,6 @@ impl<T> Vec<T> {
         }
     }
 
-    pub fn get(&self, i: usize) -> Option<&T> {
-        if (i as u32) < load(self.at) {
-            Some(&self[i])
-        } else {
-            None
-        }
-    }
-
-    pub fn last(&self) -> Option<&T> {
-        let len = load(self.at);
-        if len == 0 {
-            return None;
-        }
-        Some(&self[len as usize - 1])
-    }
-
-    pub fn swap(&mut self, a: usize, b: usize) {
-        let size = size_of::<T>();
-        if a as u32 >= load(self.at) {
-            panic!();
-        }
-        let first = take::<T>(self.at + 1 + a as u32 * size);
-        self[a] = take::<T>(self.at + 1 + b as u32 * size);
-        self[b] = first;
-    }
-
     // Takes one out, and the ones after it move up.
     pub fn remove(&mut self, i: usize) -> T {
         let len = load(self.at);
@@ -326,7 +300,7 @@ impl String {
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        cast::<&[u8]>(self.at)
+        self.as_str().as_bytes()
     }
 
     pub fn clear(&mut self) {
@@ -625,5 +599,112 @@ impl __unsigned {
 
     pub fn rotate_right(self, by: u32) -> Self {
         self.wrapping_shr(by) | self.wrapping_shl(Self::BITS - by % Self::BITS)
+    }
+}
+
+// ---- slices ----
+
+pub struct __slice<T> {
+    n: T,
+}
+
+impl<T> [T] {
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(&self, i: usize) -> Option<&T> {
+        if i < self.len() { Some(&self[i]) } else { None }
+    }
+
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut T> {
+        if i < self.len() { Some(&mut self[i]) } else { None }
+    }
+
+    pub fn first(&self) -> Option<&T> {
+        self.get(0)
+    }
+
+    pub fn last(&self) -> Option<&T> {
+        if self.len() == 0 { None } else { Some(&self[self.len() - 1]) }
+    }
+
+    pub fn swap(&mut self, a: usize, b: usize) {
+        let size = size_of::<T>();
+        let one = cast::<u32>(&self[a]);
+        let two = cast::<u32>(&self[b]);
+        for i in 0..size {
+            let word = load(one + i);
+            store(one + i, load(two + i));
+            store(two + i, word);
+        }
+    }
+
+    pub fn reverse(&mut self) {
+        let len = self.len();
+        for i in 0..len / 2 {
+            self.swap(i, len - 1 - i);
+        }
+    }
+
+    pub fn fill(&mut self, value: T) {
+        for i in 0..self.len() {
+            self[i] = value;
+        }
+    }
+
+    pub fn contains(&self, value: &T) -> bool {
+        for i in 0..self.len() {
+            if self[i] == *value {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn copy_from_slice(&mut self, other: &[T]) {
+        assert!(self.len() == other.len());
+        for i in 0..other.len() {
+            self[i] = other[i];
+        }
+    }
+
+    pub fn to_vec(&self) -> Vec<T> {
+        let mut all: Vec<T> = Vec::with_capacity(self.len());
+        for i in 0..self.len() {
+            all.push(self[i].clone());
+        }
+        all
+    }
+
+    pub fn split_at(&self, at: usize) -> (&[T], &[T]) {
+        (&self[..at], &self[at..])
+    }
+
+    pub fn starts_with(&self, other: &[T]) -> bool {
+        if other.len() > self.len() {
+            return false;
+        }
+        for i in 0..other.len() {
+            if self[i] != other[i] {
+                return false;
+            }
+        }
+        true
+    }
+
+    // Equal ones stay in their order.
+    pub fn sort(&mut self) {
+        for i in 1..self.len() {
+            let mut j = i;
+            while j > 0 && self[j] < self[j - 1] {
+                self.swap(j, j - 1);
+                j -= 1;
+            }
+        }
+    }
+
+    pub fn sort_unstable(&mut self) {
+        self.sort();
     }
 }

@@ -372,15 +372,15 @@ impl Compiler {
         self.num = n;
     }
 
-    // After a '. 'static is the only lifetime there is here.
+    // After a ': a character, 'static, or the name of a loop or lifetime.
     fn read_quote(&mut self) -> Tok {
         let c = text(self.next);
         if is_letter(c) && text(self.next + 1) != 39 {
             self.read_name(c);
-            if self.tok != Tok::Name || self.num != N_STATIC {
-                self.fail(Why::NotYet);
+            if self.tok != Tok::Name {
+                self.fail(Why::Expected);
             }
-            return Tok::Static;
+            return if self.num == N_STATIC { Tok::Static } else { Tok::Life };
         }
         self.read_char();
         Tok::Char
@@ -475,6 +475,7 @@ impl Compiler {
         match c {
             46 => if self.also(46) { self.with_set(Tok::DotDotSame, Tok::DotDot) } else { Tok::Dot },
             44 => Tok::Comma,
+            64 => Tok::At,
             59 => Tok::Semi,
             40 => Tok::LParen,
             41 => Tok::RParen,

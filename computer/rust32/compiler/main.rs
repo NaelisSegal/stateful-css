@@ -11,6 +11,7 @@
 //   expr.rs    operators, and everything else that gives a value
 //   call.rs    calls, and functions with type parameters
 //   flow.rs    blocks, statements, if, match and loops
+//   pattern.rs patterns, and whether a match takes everything
 //   items.rs   consts, structs, enums, traits and functions
 //
 // Whatever it accepts should be Rust that means the same to rustc. If it can't do something it
@@ -25,6 +26,7 @@ mod code;
 mod expr;
 mod call;
 mod flow;
+mod pattern;
 mod items;
 use machine::*;
 use place::*;
@@ -33,15 +35,23 @@ const NAMES: usize = 2048;
 const BUCKETS: usize = 256; // find_name counts on this
 const TYPES: usize = 512;
 const MEMBERS: usize = 2048;
-const PAYLOADS: usize = 40;
+const PAYLOADS: usize = 160;
 const FNS: usize = 600;
 const PARAMS: usize = 1800;
-const TAKEN: usize = 60;
+const TAKEN: usize = 160;
 const LOCALS: usize = 64;
-const STRINGS: usize = 64;
+const STRINGS: usize = 96;
+const WORD: u32 = 0x100; // in string_file: not a string, but one word, which is in string_at
+const CONST: u32 = 0x400; // or a const, whose number is in string_at
+const ITEMS: u32 = 0x200; // or an array of numbers in the file with the rest of the number
 const FIXES: usize = 256;
 const CHECKED: usize = 6;
 const KNOWN: usize = 48;
+const HIDDEN: u32 = 0x10000; // with the name of a variable: it can't be seen now
+const PATS: usize = 640;
+const ROWS: usize = 512;
+const CELLS: usize = 2048;
+const LOOPS: usize = 12; // loops inside each other
 const TPS: usize = 12; // type parameters that mean something at one time
 const BINDS: usize = 512; // the types that all made types and functions were made with
 const GIVEN: usize = 16; // types between < and > that are being read
@@ -166,28 +176,32 @@ const N_OPTION: u32 = 66;
 const N_RESULT: u32 = 67;
 const N_VEC: u32 = 68;
 const N_BOX: u32 = 69;
-const N_HEAP: u32 = 70; // from here on: what only the prelude can ask for
-const N_SIZE_OF: u32 = 71;
-const N_CAST: u32 = 72;
-const N_TAKE: u32 = 73;
-const N_PANIC: u32 = 74;
-const N_ASSERT: u32 = 75;
-const N_WRAPPING_ADD: u32 = 76;
-const N_WRAPPING_SUB: u32 = 77;
-const N_WRAPPING_MUL: u32 = 78;
-const N_WRAPPING_NEG: u32 = 79;
-const N_WRAPPING_DIV: u32 = 80;
-const N_WRAPPING_REM: u32 = 81;
-const N_WRAPPING_SHL: u32 = 82;
-const N_WRAPPING_SHR: u32 = 83;
-const N_MIN: u32 = 84;
-const N_MAX: u32 = 85;
-const N_BITS: u32 = 86;
-const N_WORDS: u32 = 86; // how many there are
+const N_STRING: u32 = 70;
+const N_HEAP: u32 = 71; // from here on: what only the prelude can ask for
+const N_SIZE_OF: u32 = 72;
+const N_CAST: u32 = 73;
+const N_TAKE: u32 = 74;
+const N_PANIC: u32 = 75;
+const N_ASSERT: u32 = 76;
+const N_WRAPPING_ADD: u32 = 77;
+const N_WRAPPING_SUB: u32 = 78;
+const N_WRAPPING_MUL: u32 = 79;
+const N_WRAPPING_NEG: u32 = 80;
+const N_WRAPPING_DIV: u32 = 81;
+const N_WRAPPING_REM: u32 = 82;
+const N_WRAPPING_SHL: u32 = 83;
+const N_WRAPPING_SHR: u32 = 84;
+const N_MIN: u32 = 85;
+const N_MAX: u32 = 86;
+const N_BITS: u32 = 87;
+const N_SLICE: u32 = 88; // what the methods of slices belong to, in the prelude
+const N_0: u32 = 89; // from here on the names of the fields of `struct A(u32, u32)`
+const N_WORDS: u32 = 100; // how many there are
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tok {
     End, Name, Num, Char, Byte, Str, Static,
+    Life, At,
     As, Break, Const, Continue, Else, Enum, False, Fn, For, If, Impl, In, Let, Loop, Match, Mod, Mut, Pub,
     Return, Struct, Trait, True, Use, While,
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Comma, Semi, Colon, PathSep, Arrow, FatArrow,
@@ -214,7 +228,6 @@ const USIZE: u32 = 5; // 32 bits here
 const NUM: u32 = 6; // a number written without a type
 const U8: u32 = 7;
 const STR: u32 = 8; // &str, the address of its length, which the characters come after
-const BYTES: u32 = 9; // &[u8], the same thing
 const SELF: u32 = 10; // Self, inside a trait
 const U16: u32 = 11;
 const I32: u32 = 12; // also what a number is if nothing says its type
@@ -242,6 +255,8 @@ enum Shape {
     Array,  // of `inner`, `count` of them
     Ref,    // to `inner`
     RefMut,
+    Slice,  // of `inner`, behind a reference, which is two words then: where it is, and how many there are
+    Tuple,  // of `count` types, from `bound` on in `bind`
     Struct, // with `count` fields. `inner` is what it was made from, if it was
     Enum,   // with `count` variants
     Template, // a struct or enum with type parameters: `inner` is its file and `count` its place
@@ -322,6 +337,15 @@ struct Seen {
     all: bool,
 }
 
+fn no_mark() -> Mark {
+    Mark { tok: Tok::End, num: 0, at: 0, next: 0, pc: 0, top: 0, frame: 0, data: 0, strings: 0, fixes: 0, moved: 0 }
+}
+
+// This one takes anything.
+fn no_pat() -> Pat {
+    Pat { is: NONE, first: 0, count: 0, of: 0 }
+}
+
 fn no_seen() -> Seen {
     Seen { bits: [0; 14], count: 0, all: false }
 }
@@ -343,12 +367,25 @@ fn plain(val: Val, ty: u32) -> Expr {
     Expr { val, ty, can_set: false, owner: Owner::Shared, yes: 0, no: 0 }
 }
 
-// What a match is about. `r` has its value, or its first word if it doesn't fit a register.
+// What a pattern is matched with. `r` has its value, or its first word if that says which variant
+// it is, or 0 if it isn't in a register yet.
+#[derive(Clone, Copy)]
 struct Subject {
     e: Expr,
+    whole: Expr, // before any reference was followed, for a name that takes all of it
     r: u32,
     by_ref: bool,
+    whole_ref: bool,
     own: u32, // one more than the variable that it is in, 0 if a value can't be moved out of it, or FREE
+}
+
+// What a pattern takes: see pattern.rs.
+#[derive(Clone, Copy)]
+struct Pat {
+    is: u32,
+    first: u32,
+    count: u32,
+    of: u32,
 }
 
 struct Compiler {
@@ -438,11 +475,22 @@ struct Compiler {
     impl_tps: u32,   // and how many type parameters its impl has
     keep: u32,       // the types up to here are used by something that stays
 
-    // the loop being written
-    in_loop: bool,
     prelude: bool,   // the prelude was read
-    part_key: u32,   // a variant and one of its parts, and what the arms of a match so far took of that part
-    part_seen: Seen,
+    // patterns
+    pat: Pat,
+    pats: [Pat; PATS],
+    pats_used: u32,
+    row: [u32; ROWS],
+    rows_used: u32,
+    cell_item: [u32; CELLS],
+    cell_next: [u32; CELLS],
+    cells_used: u32,
+    alt: u32, // in the second of two patterns with | between them: one more than the first variable of the first
+    alt_end: u32,
+    alt_names: u32, // which of those it has named so far, a bit each
+    after_ref: bool, // the type that is next is behind a reference
+    single: bool, // a | isn't part of the pattern that is next
+    pat_first: u32, // the variables from this one on need different names
     heaps: u32,      // the places in the code that want the address of the free memory
     // A variable whose value was given away, as its type isn't Copy, can't be used. It gets a bit
     // then, which is set here from where it is given away to where it gets a new value. If there
@@ -451,12 +499,20 @@ struct Compiler {
     owned: u32,      // the bits that variables have
     revive: u32,     // the bit of the variable that is before an =
     unmatched: u32,  // `moved` for when the condition that was just read is false
-    left: u32,       // `moved` at the breaks of this loop
-    loop_from: u32,  // `moved` where this loop began
-    loop_locals: u32, // the variables from outside it
-    broke: bool,
-    breaks: u32,
-    continues: u32,
+
+    // The loops that are being written, from 1 on, and blocks with a label.
+    loops: u32,
+    label: u32,      // the label of the one that is next, or 0
+    loop_label: [u32; LOOPS],
+    loop_kind: [u32; LOOPS],
+    loop_breaks: [u32; LOOPS],
+    loop_continues: [u32; LOOPS],
+    loop_left: [u32; LOOPS],   // `moved` at its breaks
+    loop_moved: [u32; LOOPS],  // `moved` where it began
+    loop_locals: [u32; LOOPS], // the variables from outside it
+    loop_ty: [u32; LOOPS],     // what its breaks give
+    loop_want: [u32; LOOPS],
+    loop_mark: [Mark; LOOPS],
 
     noted: bool, // it is the second time over the source
     machine: bool, // `mod machine` was there
@@ -498,7 +554,7 @@ struct Compiler {
     can_compare: [bool; TYPES],
     can_clone: [bool; TYPES], // it is Clone and not Copy, and a copy of its words is a clone
     has_ref: [bool; TYPES],  // there is a reference in it
-    bound: [u32; TYPES],     // for a made type: where in `bind` its types are
+    bound: [u32; TYPES],     // for a made type or a tuple: where in `bind` its types are
     bind: [u32; BINDS],
     tp_name: [u32; TPS],
     tp_ty: [u32; TPS], // NONE until it is known
@@ -510,6 +566,7 @@ struct Compiler {
     member_at: [u32; MEMBERS],
     member_ty: [u32; MEMBERS],    // a field's type, or the first of a variant's payloads
     payload_ty: [u32; PAYLOADS],
+    payload_name: [u32; PAYLOADS], // 0 for one without a name
 
     // A fn with type parameters has no types here. It keeps where its impl's type parameters are
     // in fn_first, where its name is in the source in fn_result, and its file above its name.
@@ -529,7 +586,7 @@ struct Compiler {
 
     string_at: [u32; STRINGS], // in the source, first the consts and then the fn's own
     string_file: [u32; STRINGS],
-    string_use: [u32; STRINGS], // the word of code that wants its address
+    string_use: [u32; STRINGS], // the word of code that wants its address. For a const: where it is, once it is written
     fix: [u32; FIXES], // words of code that are a place in main's memory
     copies: [u32; 17], // calls to copy this many words
     ends: [u32; 32],   // where calls are that don't come back, to go to again
@@ -571,9 +628,12 @@ fn main() {
         result: UNIT, result_at: Val::Unit, in_main: false, calls: false, this_used: false, this_place: false, f: 0, data: 0, data_most: 0,
         strings: 0, const_strings: 0, fixes: 0, this: UNIT, hint: NONE, want: NONE, want_at: NONE, of_type: NONE, binding: false, making: false,
         impl_at: 0, tps: 0, tp_base: 0, tp_end: 0,
-        back: Mark { tok: Tok::End, num: 0, at: 0, next: 0, pc: 0, top: 0, frame: 0, data: 0, strings: 0, fixes: 0, moved: 0 },
+        back: no_mark(),
         back_file: 0, back_this: 0, back_base: 0, back_end: 0, far: false, bad: [0; 4], bads: 0, bad_new: NONE, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_struct: false,
-        moved: 0, owned: 0, revive: 0, unmatched: 0, left: 0, loop_from: 0, loop_locals: 0, prelude: false, heaps: 0, part_key: NONE, part_seen: no_seen(), in_loop: false, broke: false, breaks: 0, continues: 0,
+        moved: 0, owned: 0, revive: 0, unmatched: 0, prelude: false, heaps: 0,
+        pat: no_pat(), pats: [no_pat(); PATS], pats_used: 1, row: [0; ROWS], rows_used: 0, cell_item: [0; CELLS], cell_next: [0; CELLS], cells_used: 0, alt: 0, alt_end: 0, alt_names: 0, after_ref: false, single: false, pat_first: 0,
+        loops: 0, label: 0, loop_label: [0; LOOPS], loop_kind: [0; LOOPS], loop_breaks: [0; LOOPS], loop_continues: [0; LOOPS], loop_left: [0; LOOPS], loop_moved: [0; LOOPS], loop_locals: [0; LOOPS],
+        loop_ty: [0; LOOPS], loop_want: [0; LOOPS], loop_mark: [no_mark(); LOOPS],
         noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],
         sees: 0, is_pub: false, traits: false, is_static: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u32, names: 0, types: 0, members: 0, payloads: 0,
         fns: 0, params: 0, taken: 0, derives: 0,
@@ -585,7 +645,7 @@ fn main() {
         bound: [0; TYPES], bind: [0; BINDS], tp_name: [0; TPS], tp_ty: [0; TPS], given_ty: [0; GIVEN],
         member_of: [0; MEMBERS], member_link: [0; MEMBERS],
         member_at: [0; MEMBERS], member_ty: [0; MEMBERS],
-        payload_ty: [0; PAYLOADS],
+        payload_ty: [0; PAYLOADS], payload_name: [0; PAYLOADS],
         fn_first: [0; FNS], fn_params: [0; FNS], fn_result: [0; FNS], fn_at: [0; FNS],
         fn_name: [0; FNS],
         fn_taken: [0; FNS], param_ty: [0; PARAMS], taken_name: [0; TAKEN],

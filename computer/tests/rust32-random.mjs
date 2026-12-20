@@ -9,7 +9,7 @@ struct P { x: u16, y: u16 }
 #[derive(Clone, Copy)]
 struct Q { n: u16, p: P, k: K, b: bool, a: [u16; 4] }
 #[derive(Clone, Copy)]
-enum E { None, One(u16), Two(P, bool), Big(Q), Kind(K) }
+enum E { None, One(u16), Two(P, bool), Big(Q), Kind(K), Line { from: u16, to: K } }
 trait Width { fn width(&self, by: u16) -> u16; fn grow(&mut self, by: u16) -> u16; }
 impl P {
     fn plus(self, o: P) -> P { P { x: self.x.wrapping_add(o.y), y: self.y ^ o.x } }
@@ -44,11 +44,15 @@ export function program(seed, type = numbers[seed % 8]) {
   const fns = [], out = [];
   let scope, calls, banned, inner, names = 0, result, budget;
   const vars = (ty, set = false) => scope.filter(v => v.ty === ty && (!set || v.mut) && !banned.includes(v.name));
+  const label = () => `'l${names++}`;
   const u16 = d => {
     const v = vars('u16'), leaf = () => v.length ? read(pick(v)) : `(load(${0xd000 + rnd(64)}) as u16)`;
     if (d <= 0) return leaf();
     const e = u16(d - 1);                         // never a constant
-    switch (rnd(17)) {
+    switch (rnd(20)) {
+      case 17: { const v = [...vars('sl'), ...vars('arr')]; if (!v.length) return e; const w = pick(v); return `(${w.name}${w.ty === 'arr' ? '[..]' : ''}.len() as u16)`; } // the length of an array is known, and then a wrong index is too
+      case 18: { const l = label(); return `(${l}: { ${maybe(5) ? `if ${bool(d - 1)} { break ${l} ${u16(d - 1)}; }` : `if ${bool(d - 1)} { if ${bool(0)} { break ${l} ${lit()}; } }`} ${e} })`.replace(/^\((.*)\)$/s, '({ let z = $1; z })'); }
+      case 19: return `(loop { if ${bool(d - 1)} { break ${e}; } break ${maybe(4) ? lit() : u16(d - 1)}; })`.replace(/^\((.*)\)$/s, '({ let z = $1; z })');
       case 13: return field(d) ?? e;
       case 14: return `${pick([p, q])(d - 1)}.width(${u16(d - 1)})`;
       case 15: { const t = match(d, 'u16'); return t ?? e; }
@@ -96,15 +100,16 @@ export function program(seed, type = numbers[seed % 8]) {
   const k = d => any('K', d) ?? (d > 0 && maybe(2) ? `${q(d - 1)}.k` : `K::${pick('ABC')}`);
   const p = d => any('P', d, () => pick([() => `${p(d - 1)}.plus(${p(d - 1)})`, () => `${q(d - 1)}.p`, () => `P::new(${u16(d - 1)}, ${u16(d - 1)})`])()) ?? (maybe(5) ? `(P { x: ${u16(d - 1)}, y: ${u16(d - 1)} })` : `(P { y: ${u16(d - 1)}, x: ${u16(d - 1)} })`);
   const q = d => any('Q', d) ?? `(Q { n: ${u16(d - 1)}, p: ${p(d - 1)}, ${maybe(5) ? `k: ${k(d - 1)}, b: ${bool(d - 1)}` : `b: ${bool(d - 1)}, k: ${k(d - 1)}`}, a: ${maybe(3) ? `[${u16(d - 1)}; 4]` : `[${u16(d - 1)}, ${lit()}, ${lit()}, ${u16(d - 1)}]`} })`;
-  const e_ = d => any('E', d) ?? pick([() => 'E::None', () => `E::One(${u16(d - 1)})`, () => `E::Two(${p(d - 1)}, ${bool(d - 1)})`, () => `E::Big(${q(d - 1)})`, () => `E::Kind(${k(d - 1)})`])();
+  const e_ = d => any('E', d) ?? pick([() => 'E::None', () => `E::One(${u16(d - 1)})`, () => `E::Two(${p(d - 1)}, ${bool(d - 1)})`, () => `E::Big(${q(d - 1)})`, () => `E::Kind(${k(d - 1)})`, () => maybe(5) ? `(E::Line { from: ${u16(d - 1)}, to: ${k(d - 1)} })` : `(E::Line { to: ${k(d - 1)}, from: ${u16(d - 1)} })`])();
+  const t = d => any('T', d) ?? `(${u16(d - 1)}, ${p(d - 1)}, ${bool(d - 1)})`;
   const u8 = d => {
     const v = vars('u8'); if (d <= 0) return v.length ? read(pick(v)) : `(${u16(0)} as u8)`;
     return pick([() => `(${u16(d - 1)} as u8)`, () => `${(() => { const a = u8(d - 1), b = maybe(5) ? rnd(256) : u8(d - 1); return maybe(5) ? `(${a} ${pick('&|^')} ${b})` : `(${a}).wrapping_${pick(['add', 'sub', 'mul'])}(${b})`; })()}`, () => `(${u8(d - 1)} ${pick(['<<', '>>'])} ${rnd(8)})`, () => `!${u8(d - 1)}`, () => `(${u8(d - 1)} / ${1 + rnd(9)})`])();
   };
-  const value = (ty, d) => ({ u16, bool, P: p, Q: q, E: e_, K: k, u8 })[ty](d);
+  const value = (ty, d) => ({ u16, bool, P: p, Q: q, E: e_, K: k, u8, T: t })[ty](d);
   const field = d => {
-    const v = [...vars('P'), ...vars('Q')]; if (!v.length) return;
-    const w = pick(v); return w.ty === 'P' ? `${w.name}.${pick('xy')}` : `${w.name}${pick(['.n', '.p.x', '.p.y', `.a[(${u16(d - 1)} & 3) as usize]`, `.half().${pick('xy')}`])}`;
+    const v = [...vars('P'), ...vars('Q'), ...vars('T')]; if (!v.length) return;
+    const w = pick(v); if (w.ty === 'T') return `${w.name}${pick(['.0', '.1.x', '.1.y'])}`; return w.ty === 'P' ? `${w.name}.${pick('xy')}` : `${w.name}${pick(['.n', '.p.x', '.p.y', `.a[(${u16(d - 1)} & 3) as usize]`, `.half().${pick('xy')}`])}`;
   };
   const hidden = () => `v${names++}`;
   // The arms of a match with a value. What they name is only there in their own arm.
@@ -112,7 +117,12 @@ export function program(seed, type = numbers[seed % 8]) {
   const match = (d, ty) => {
     if (d < 1) return;
     const out = (d2 = d - 1) => value(ty, d2);
-    switch (rnd(5)) {
+    switch (rnd(7)) {
+      case 5: { const [a, b] = [hidden(), hidden()]; return pick([
+        () => `(match (${k(d - 1)}, ${bool(d - 1)}) { (K::A, _) => ${out()}, (K::B | K::C, true) => ${out()}, (${a}, false) => ${inArm([[a, 'K']], () => out())} })`,
+        () => `(match ${t(d - 1)} { (0..=9, _, true) => ${out()}, (${a}, P { x: ${b}, .. }, true) => ${inArm([[a, 'u16'], [b, 'u16']], () => out())}, (_, ${a}, _) => ${inArm([[a, 'P']], () => out())} })`,
+        () => `(match (${u16(d - 1)}, ${u16(d - 1)}) { (1, ${a}) | (${a}, 1 | 2) => ${inArm([[a, 'u16']], () => out())}, (${a}, ${b}) if ${a} < ${b} => ${inArm([[a, 'u16'], [b, 'u16']], () => out())}, (${a}, _) => ${inArm([[a, 'u16']], () => out())} })`])(); }
+      case 6: { const v = vars('E'); if (!v.length) return; const w = pick(v), a = hidden(), b = hidden(); return `(match ${w.ref ? w.name : '&' + w.name} { E::One(${a}) | E::Line { from: ${a}, to: K::B } | E::Two(P { y: ${a}, .. }, false) => ${inArm([[a, 'u16', true]], () => out())}, E::Line { from: ${a} @ 3..=50, to: ${b} } => ${inArm([[a, 'u16', true], [b, 'K', true]], () => out())}, _ => ${out()} })`; }
       case 0: return `(match ${u16(d - 1)} { ${number()} => ${out()}, ${maybe(5) ? `7 | 9 | ${small(rnd(400) + 100)} => ${out()}, ` : ''}${maybe(5) ? `${low()}..=${small(100 + rnd(30000))} => ${out()}, ` : ''}${(() => { const x = hidden(); const guard = maybe(5); return inArm([[x, 'u16']], () => `${x}${guard ? ` if ${bool(d - 1)}` : ''} => ${out()}`) + (guard ? `, _ => ${out()}` : ''); })()} })`;
       case 1: return `(match ${k(d - 1)} { K::A => ${out()}, K::B${maybe(4) ? ` if ${bool(d - 1)} => ${out()}, K::B` : ''}${maybe(5) ? ` | K::C => ${out()}` : ` => ${out()}, K::C => ${out()}`} })`;
       case 2: return `(match ${bool(d - 1)} { true => ${out()}, false => ${out()} })`;
@@ -121,7 +131,8 @@ export function program(seed, type = numbers[seed % 8]) {
         const [a, b, c, g, h] = [hidden(), hidden(), hidden(), hidden(), hidden()], R = !!ref;
         const arms = [`E::None => ${out()}`, maybe(3) ? `E::One(${rnd(9)}) => ${out()}, E::One(_) => ${out()}` : (maybe(3) ? inArm([[a, 'u16', R]], () => `E::One(${a}) if ${bool(d - 1)} => ${out()}, `) : '') + inArm([[b, 'u16', R]], () => `E::One(${b}) => ${out()}`),
           inArm([[b, 'P', R], [c, 'bool', R]], () => `E::Two(${b}, ${c}) => ${out()}`), inArm([[g, 'Q', R]], () => `E::Big(${g}) => ${out()}`),
-          maybe(5) ? inArm([[h, 'K', R]], () => `E::Kind(${h}) => ${out()}`) : `E::Kind(K::B) => ${out()}, E::Kind(_) => ${out()}`];
+          maybe(5) ? inArm([[h, 'K', R]], () => `E::Kind(${h}) => ${out()}`) : `E::Kind(K::B) => ${out()}, E::Kind(_) => ${out()}`,
+          maybe(5) ? inArm([[a, 'u16', R], [c, 'K', R]], () => `E::Line { from: ${a}, to: ${c} } => ${out()}`) : `E::Line { .. } => ${out()}`];
         while (maybe(3)) arms.push(arms.shift());
         if (maybe(2)) { arms.length = 3; arms.push(`_ => ${out()}`); }
         return `(match ${subject} { ${arms.join(', ')} })`.replaceAll('One(_) if', 'One(_) if');
@@ -130,16 +141,24 @@ export function program(seed, type = numbers[seed % 8]) {
   };
   const read = v => v.ref ? `*${v.name}` : v.name, write = read;
   const index = d => maybe(1, 60) ? `(${u16(d)} & 15) as usize` : maybe(3) ? `${rnd(8)}` : `(${u16(d)} & 7) as usize`;
-  const element = d => { const a = [...vars('arr'), ...vars('grid')]; if (!a.length) return; const v = pick(a); return v.ty === 'grid' ? `${v.name}[${`(${u16(d - 1)} & 3) as usize`}][${index(d - 1)}]` : `${v.name}[${index(d - 1)}]`; };
+  const element = d => { const a = [...vars('arr'), ...vars('grid'), ...vars('sl')]; if (!a.length) return; const v = pick(a); if (v.ty === 'sl') return `${v.name}[(${u16(d - 1)} & 7) as usize % ${v.name}.len()]`; return v.ty === 'grid' ? `${v.name}[${`(${u16(d - 1)} & 3) as usize`}][${index(d - 1)}]` : `${v.name}[${index(d - 1)}]`; };
   const call = (ty, d) => {
     const can = fns.filter(f => f.ty === ty); if (!can.length || calls-- <= 0) return;
     const f = pick(can), before = banned.length;
     const args = f.params.map(p => {
-      if ('PQEK'.includes(p) || p === 'u8') return value(p, d - 1);
+      if ('PQEKT'.includes(p) || p === 'u8') return value(p, d - 1);
       if (p === 'u16') return maybe(2) ? `${lit()}` : u16(d - 1);
       if (p === 'bool') return bool(d - 1);
       const want = p.slice(p[1] === 'm' ? 5 : 1), v = vars(want, p[1] === 'm');
-      if (!v.length && 'PQE'.includes(want)) return p[1] === 'm' ? `&mut ${want === 'E' ? 'E::None' : value(want, 1)}`.replace('&mut E::None', '&mut [E::None][0]') : `&${want === 'E' ? '[E::None][0]' : value(want, 1)}`;
+      if (want === 'sl') {
+        const mut = p[1] === 'm' ? '&mut ' : '&', all = [...vars('arr', p[1] === 'm'), ...vars('grid', p[1] === 'm'), ...v];
+        if (!all.length) return `${mut}[${Array.from({ length: 1 + rnd(5) }, () => rnd(99)).join(', ')}]`;
+        const w = pick(all); banned.push(w.name);
+        if (w.ty === 'sl') return maybe(5) ? `${mut}${w.name}[..]` : `${mut}${w.name}[${w.name}.len() / 2..]`;
+        const from = w.ty === 'grid' ? `${w.name}[(${u16(0)} & 3) as usize]` : w.name, lo = rnd(7);
+        return mut + pick([w.ref && from === w.name ? `${from}[..]` : from, `${from}[${lo}..]`, `${from}[..${lo + 1}]`, `${from}[${lo}..${lo + 1 + rnd(8 - lo)}]`, `${from}[${lo}..=${lo + rnd(8 - lo)}]`, `${from}[(${u16(0)} & 3) as usize..4 + (${u16(0)} & 3) as usize]`]);
+      }
+      if (!v.length && 'PQET'.includes(want)) return p[1] === 'm' ? `&mut ${want === 'E' ? 'E::None' : value(want, 1)}`.replace('&mut E::None', '&mut [E::None][0]') : `&${want === 'E' ? '[E::None][0]' : value(want, 1)}`;
       if (!v.length) return p === '&arr' ? `&[${Array.from({ length: 8 }, () => rnd(99))}]` : p === '&mut arr' ? `&mut [${rnd(99)}; 8]` : `&mut [${rnd(99)}u16; 2][${rnd(2)}]`;
       const w = pick(v); banned.push(w.name);
       return w.ref ? (p[1] === 'm' ? `&mut *${w.name}` : `&*${w.name}`) : `${p[1] === 'm' ? '&mut ' : '&'}${w.name}`;
@@ -154,17 +173,22 @@ export function program(seed, type = numbers[seed % 8]) {
     return `{\n${lines.join('\n')}\n}`;
   };
   const place = d => {
-    const t = [...vars('P', true), ...vars('Q', true)];
-    if (t.length && maybe(4)) { const w = pick(t); return w.ty === 'P' ? `${w.name}.${pick('xy')}` : `${w.name}${pick(['.n', '.p.x', '.p.y', `.a[(${u16(d)} & 3) as usize]`, `.point().${pick('xy')}`])}`; }
-    const a = [...vars('arr', true), ...vars('grid', true)], u = vars('u16', true);
-    if (a.length && (maybe(5) || !u.length)) { const v = pick(a); return v.ty === 'grid' ? `${v.name}[${`(${u16(d)} & 3) as usize`}][${index(d)}]` : `${v.name}[${index(d)}]`; }
+    const t = [...vars('P', true), ...vars('Q', true), ...vars('T', true)];
+    if (t.length && maybe(4)) { const w = pick(t); if (w.ty === 'T') return `${w.name}${pick(['.0', '.1.x', '.1.y'])}`; return w.ty === 'P' ? `${w.name}.${pick('xy')}` : `${w.name}${pick(['.n', '.p.x', '.p.y', `.a[(${u16(d)} & 3) as usize]`, `.point().${pick('xy')}`])}`; }
+    const a = [...vars('arr', true), ...vars('grid', true), ...vars('sl', true)], u = vars('u16', true);
+    if (a.length && (maybe(5) || !u.length)) { const v = pick(a); if (v.ty === 'sl') return `${v.name}[(${u16(d)} & 7) as usize % ${v.name}.len()]`; return v.ty === 'grid' ? `${v.name}[${`(${u16(d)} & 3) as usize`}][${index(d)}]` : `${v.name}[${index(d)}]`; }
     return u.length ? write(pick(u)) : undefined;
   };
   const statement = (d, loop) => {
     const name = `v${names++}`, e = 1 + rnd(3);
-    switch (rnd(20)) {
-      case 14: case 15: { const ty = pick(['P', 'Q', 'E', 'K', 'u8', 'P', 'E']), m = maybe(6), l = `let ${m ? 'mut ' : ''}${name}${maybe(3) ? ': ' + ty : ''} = ${value(ty, 2)};`; scope.push({ name, ty, mut: m }); return l; }
-      case 16: { const ty = pick(['P', 'Q', 'E', 'K', 'u8']), v = vars(ty, true); if (v.length) return `${write(pick(v))} = ${value(ty, 2)};`; const w = vars('Q', true); return w.length ? `${pick(w).name}.p = ${p(2)};` : ''; }
+    switch (rnd(24)) {
+      case 20: { const [a, b, c] = [hidden(), hidden(), hidden()], m = maybe(5) ? 'mut ' : ''; const l = pick([() => { const l = `let (${m}${a}, P { x: ${b}, y: _ }, ${c}) = ${t(2)};`; scope.push({ name: a, ty: 'u16', mut: !!m }, { name: b, ty: 'u16' }, { name: c, ty: 'bool' }); return l; },
+        () => { const l = `let (${a}, ${m}${b}) = (${u16(1)}, ${p(1)});`; scope.push({ name: a, ty: 'u16' }, { name: b, ty: 'P', mut: !!m }); return l; }]); return l(); }
+      case 21: { const a = hidden(), v = e_(2), stop = loop ? pick(['break', 'continue']) + (maybe(5) ? ' ' + pick(loop) : '') : result ? `return ${value(result, 1)}` : ''; if (!stop) return ''; const l = `let E::One(${a}) = ${v} else { ${stop}; };`; scope.push({ name: a, ty: 'u16' }); return l; }
+      case 22: { const v = [...vars('sl'), ...vars('arr')]; if (!v.length || d < 1) return ''; const w = pick(v), x = hidden(), l = label(), by = maybe(5); banned.push(w.name); const b = inArm([[x, 'u16', !by]], () => block(d - 1, [...(loop || []), l])); banned.pop(); return `${l}: for ${by ? '&' : ''}${x} in ${w.mut && w.ref ? `&${w.name}[..]` : w.ref ? w.name : '&' + w.name} ${b}`; }
+      case 23: { const w = [...vars('sl', true), ...vars('arr', true)]; return w.length ? `${pick(w).name}.${pick([`reverse()`, `fill(${u16(1)})`, `swap(0, 0)`])};` : ''; }
+      case 14: case 15: { const ty = pick(['P', 'Q', 'E', 'K', 'u8', 'P', 'E', 'T', 'T']), m = maybe(6), l = `let ${m ? 'mut ' : ''}${name}${maybe(3) ? ': ' + (ty === 'T' ? tys.T : ty) : ''} = ${value(ty, 2)};`; scope.push({ name, ty, mut: m }); return l; }
+      case 16: { const ty = pick(['P', 'Q', 'E', 'K', 'u8', 'T']), v = vars(ty, true); if (v.length) return `${write(pick(v))} = ${value(ty, 2)};`; const w = vars('Q', true); return w.length ? `${pick(w).name}.p = ${p(2)};` : ''; }
       case 17: { const v = vars('E', true); if (!v.length) return ''; const w = pick(v); banned.push(w.name); const a = hidden(), b = hidden(), c = hidden();
         const t = `match ${w.ref ? w.name : '&mut ' + w.name} { E::One(${a}) => *${a} = ${u16(1)}, E::Two(${a}, ${b}) => { ${a}.x = ${u16(1)}; *${b} = !*${b}; } E::Big(${c}) => { ${c}.p.grow(${u16(1)}); ${c}.a[1] ^= ${5}; } E::Kind(${a}) => *${a} = ${k(1)}, _ => {} }`; banned.pop(); return t; }
       case 18: { const x = hidden(); const v = e_(2); return inArm([[x, 'u16', false]], () => `if let E::One(${x}) = ${v} ${block(d - 1, loop)}${maybe(5) ? ' else ' + `{ store(${0xd000 + rnd(64)}, 3); }` : ''}`); }
@@ -176,19 +200,19 @@ export function program(seed, type = numbers[seed % 8]) {
       case 5: case 6: { const p = place(2); return p ? `${p} ${changed()};` : ''; }
       case 7: { const p = place(1); return p ? `${p} ${pick(['<<= ', '>>= '])}${rnd(bits)};` : ''; }
       case 8: if (d > 0) return `if ${bool(2)} ${block(d - 1, loop)}${maybe(5) ? ` else ${block(d - 1, loop)}` : ''}`;
-      case 9: if (d > 0) { const m = maybe(3); scope.push({ name, ty: 'u16', mut: m }); const b = block(d - 1, true); scope = scope.filter(v => v.name !== name); return `for ${m ? 'mut ' : ''}${name} in ${maybe(5) ? rnd(3) + 'u16' : '(' + u16(1) + ' & 3)'}..${3 + rnd(4)} ${b}`; }
-      case 10: if (d > 0) return `{ let mut ${name} = 0u16; while ${name} < ${1 + rnd(6)} && ${bool(1)} { ${name} += 1; ${block(d - 1, true).slice(1)} }`;
-      case 11: if (loop && maybe(4)) return `if ${bool(1)} { ${pick(['break', 'continue'])}; }`; if (result && maybe(2)) return `if ${bool(1)} { return ${value(result, 1)}; }`;
+      case 9: if (d > 0) { const m = maybe(3); scope.push({ name, ty: 'u16', mut: m }); const l = label(); const b = block(d - 1, [...(loop || []), l]); scope = scope.filter(v => v.name !== name); return `${l}: for ${m ? 'mut ' : ''}${name} in ${maybe(5) ? rnd(3) + 'u16' : '(' + u16(1) + ' & 3)'}..${3 + rnd(4)} ${b}`; }
+      case 10: if (d > 0) { const l = label(); return `{ let mut ${name} = 0u16; ${l}: while ${name} < ${1 + rnd(6)} && ${bool(1)} { ${name} += 1; ${block(d - 1, [...(loop || []), l]).slice(1)} }`; }
+      case 11: if (loop && maybe(4)) return `if ${bool(1)} { ${pick(['break', 'continue'])}${maybe(5) ? ' ' + pick(loop) : ''}; }`; if (result && maybe(2)) return `if ${bool(1)} { return ${value(result, 1)}; }`;
       default: return `store(${0xd000 + rnd(64)}${maybe(3) ? ` + (${u16(1)} & 63) as u32` : ''}, ${u16(e)} as u32);`;
     }
   };
-  const tys = { u16: 'u16', bool: 'bool', '&arr': '&[u16; 8]', '&mut arr': '&mut [u16; 8]', '&mut u16': '&mut u16',
-    P: 'P', Q: 'Q', E: 'E', K: 'K', u8: 'u8', '&P': '&P', '&mut P': '&mut P', '&mut Q': '&mut Q', '&Q': '&Q', '&E': '&E', '&mut E': '&mut E' };
+  const tys = { T: '(u16, P, bool)', u16: 'u16', bool: 'bool', '&arr': '&[u16; 8]', '&mut arr': '&mut [u16; 8]', '&mut u16': '&mut u16',
+    P: 'P', Q: 'Q', E: 'E', K: 'K', u8: 'u8', '&P': '&P', '&mut P': '&mut P', '&mut Q': '&mut Q', '&Q': '&Q', '&E': '&E', '&mut E': '&mut E', '&T': '&(u16, P, bool)', '&sl': '&[u16]', '&mut sl': '&mut [u16]' };
   const count = 2 + rnd(4);
   for (let n = 0; n < count; n++) {
     const params = Array.from({ length: rnd(6) }, () => pick(Object.keys(tys)));
     scope = params.map((p, i) => ({ name: `p${i}`, ty: p.replace(/^&(mut )?/, ''), mut: p.startsWith('&mut') || (!p.startsWith('&') && i % 2 === 1), ref: p.startsWith('&') }));
-    banned = []; calls = 2; budget = 8; result = pick(['u16', 'bool', 'u16', 'P', 'Q', 'E', 'K', 'u8']);
+    banned = []; calls = 2; budget = 8; result = pick(['u16', 'bool', 'u16', 'P', 'Q', 'E', 'K', 'u8', 'T']);
     const head = params.map((p, i) => `${!p.startsWith('&') && i % 2 ? 'mut ' : ''}p${i}: ${tys[p]}`).join(', ');
     const body = Array.from({ length: 1 + rnd(4) }, () => statement(2, false)).join('\n');
     const last = value(result, 3);

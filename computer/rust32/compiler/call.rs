@@ -15,22 +15,29 @@ impl Compiler {
             let e = self.follow_all(e);
             return self.method(e, name, base);
         }
-        if name == N_LEN && (ty == STR || ty == BYTES || self.is_array(ty)) {
+        let slice = self.shape[ty as usize] == Shape::Slice;
+        if name == N_LEN && (ty == STR || slice || self.is_array(ty)) {
             self.no_arguments();
             if self.is_array(ty) {
                 self.top = base;
                 return plain(Val::Const(self.count[ty as usize]), USIZE);
             }
             let e = self.follow_all(e);
+            if slice {
+                self.top = base;
+                let r = self.new_reg();
+                self.fetch(r, offset(e.val, 1));
+                return plain(Val::Reg(r), USIZE);
+            }
             let r = self.any_reg(e);
             return plain(Val::Reg(self.load_from(r, 0, base)), USIZE);
         }
         if name == N_AS_BYTES && ty == STR {
             self.no_arguments();
-            let mut e = self.follow_all(e);
-            e.ty = BYTES;
-            e.can_set = e.can_set && e.in_var();
-            return e;
+            let e = self.follow_all(e);
+            let r = self.any_reg(e);
+            let of = self.make_type(Shape::Slice, U8, 0);
+            return self.after_length(r, of, false, base);
         }
         if name == N_CLONE_FN && self.has_method(ty, name) == 0 && (self.can_copy[ty as usize] || self.can_clone[ty as usize]) {
             // one more of the same words
@@ -57,6 +64,14 @@ impl Compiler {
                 self.load_prelude();
             }
         }
+        // an array and a Vec can do what a slice can
+        if (self.is_array(ty) || self.is_from(ty, N_VEC)) && self.has_method(ty, name) == 0 {
+            let inner = if self.is_array(ty) { self.inner[ty as usize] } else { self.bind[self.bound[ty as usize] as usize] };
+            ty = self.make_type(Shape::Slice, inner, 0);
+        }
+        if self.shape[ty as usize] == Shape::Slice && !self.prelude {
+            self.load_prelude();
+        }
         let f = self.find_method(ty, name);
         if !self.has_self(f as usize) {
             self.fail(Why::Unknown);
@@ -64,6 +79,106 @@ impl Compiler {
         self.of_type = ty;
         self.want = NONE;
         self.call(f, e, base)
+    }
+
+    // ---- values that turn into what is wanted ----
+
+    // A value where one of type `want` has to be. A reference can turn into another there.
+    pub fn suit(&mut self, e: Expr, want: u32) -> Expr {
+        let want = self.real(want);
+        let ty = self.real(e.ty);
+        let mut e = e;
+        if ty != want && self.is_ref(ty) && (want == STR || self.is_ref(want)) {
+            e = self.other_ref(e, ty, want);
+        }
+        self.check_value(e, want);
+        e
+    }
+
+    // A &Vec<T> or a & of an array can be a &[T], a &String a &str, and a &&T or &Box<T> a &T.
+    fn other_ref(&mut self, e: Expr, ty: u32, want: u32) -> Expr {
+        let mut of = self.real(self.inner[ty as usize]);
+        if want == STR {
+            if !self.prelude || of != self.global_val[N_STRING as usize] {
+                return e;
+            }
+            let mut text = self.follow(e);
+            text.ty = STR;
+            return plain(Val::Reg(self.to_reg(text)), STR);
+        }
+        let target = self.real(self.inner[want as usize]);
+        let change = self.shape[want as usize] == Shape::RefMut;
+        let slice = self.shape[target as usize] == Shape::Slice;
+        if change && self.shape[ty as usize] != Shape::RefMut || self.shape[of as usize] == Shape::Slice {
+            return e;
+        }
+        let mut far = 0;
+        while self.is_ref(of) && !self.is_ref(target) || self.is_from(of, N_BOX) && !self.is_from(target, N_BOX) {
+            of = self.real(if self.is_ref(of) { self.inner[of as usize] } else { self.bind[self.bound[of as usize] as usize] });
+            far += 1;
+        }
+        if slice && !self.is_array(of) && !self.is_from(of, N_VEC) && self.shape[of as usize] != Shape::Slice || !slice && far == 0 {
+            return e;
+        }
+        let mut to = self.follow(e);
+        for _ in 0..far {
+            to.ty = self.real(to.ty);
+            to = self.follow(to);
+        }
+        if change && !to.can_set {
+            return e;
+        }
+        if slice { self.slice_of(to, change) } else { self.reference(to, change) }
+    }
+
+    // A reference to all of an array, a Vec or a slice, as a slice.
+    pub fn slice_of(&mut self, e: Expr, change: bool) -> Expr {
+        let e = self.follow_all(e);
+        let ty = self.real(e.ty);
+        if change && !e.can_set {
+            self.fail(Why::NotMut);
+        }
+        if self.shape[ty as usize] == Shape::Slice {
+            return self.reference(e, change);
+        }
+        let mut base = self.top;
+        if let Val::At(r, _) = e.val {
+            if self.is_temp(r) {
+                base = r - 1;
+            }
+        }
+        if self.is_array(ty) {
+            let of = self.make_type(Shape::Slice, self.inner[ty as usize], 0);
+            let place = self.new_local(2);
+            let r = self.address(e.val);
+            self.put(r, place);
+            self.number(2, self.count[ty as usize]);
+            self.put(2, offset(place, 1));
+            self.top = base;
+            let ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, of, 0);
+            return self.temporary(place, ty);
+        }
+        if !self.is_from(ty, N_VEC) {
+            self.fail(Why::Mismatch);
+        }
+        let of = self.make_type(Shape::Slice, self.bind[self.bound[ty as usize] as usize], 0);
+        let mut first = e;
+        first.ty = USIZE;
+        let r = self.any_reg(first);
+        self.after_length(r, of, change, base)
+    }
+
+    // A slice of what comes after its length. The address of that is in a register.
+    fn after_length(&mut self, r: u32, of: u32, change: bool, base: u32) -> Expr {
+        let place = self.new_local(2);
+        self.fetch(2, Val::At(r, 0));
+        self.put(2, offset(place, 1));
+        self.emit_bc(MV, 2, r);
+        self.emit_a(AI, 2, 1);
+        self.put(2, place);
+        self.top = base;
+        let ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, of, 0);
+        self.temporary(place, ty)
     }
 
     pub fn no_arguments(&mut self) {
@@ -92,6 +207,9 @@ impl Compiler {
         }
         let mut e = e;
         e.ty = ty;
+        if self.shape[self.inner[want as usize] as usize] == Shape::Slice {
+            return self.slice_of(e, self.shape[want as usize] == Shape::RefMut);
+        }
         while self.is_ref(e.ty) && self.is_ref(self.inner[e.ty as usize]) {
             e = self.follow(e);
         }
@@ -285,7 +403,7 @@ impl Compiler {
                 // self, which the value before the dot is for
                 self.this_place = false;
                 let e = if open { self.receiver(first, want) } else { self.inside() };
-                self.check_value(e, want);
+                let e = self.suit(e, want);
                 this = self.this_value(e);
                 place = self.this_place;
                 self.top = FIRST - 1;
@@ -320,7 +438,7 @@ impl Compiler {
                         }
                     }
                 }
-                self.check_value(e, want);
+                let e = self.suit(e, want);
                 let r = self.argument(e);
                 if many {
                     self.put(r, offset(slots, k));
@@ -506,7 +624,10 @@ impl Compiler {
             self.fail(Why::Arguments);
         }
         self.exit();
-        self.binds = first;
+        // a type that was made just now has its own after these
+        if self.binds == first + n {
+            self.binds = first;
+        }
         this
     }
 
@@ -675,7 +796,7 @@ impl Compiler {
 
     // Put a fn's result where its caller looks for it.
     pub fn give(&mut self, e: Expr) {
-        self.check_value(e, self.result);
+        let e = self.suit(e, self.result);
         let ty = self.real(e.ty);
         if ty == UNIT || ty == NEVER {
             self.drop_value(e);

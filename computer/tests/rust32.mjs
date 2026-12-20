@@ -4,7 +4,7 @@
 // down here too, and what this compiler can't do it has to say.
 //
 //   node computer/tests/rust32.mjs                            everything, with 80 random programs
-//   node computer/tests/rust32.mjs programs wrong strict random large        some of it
+//   node computer/tests/rust32.mjs programs wrong strict random patterns large        some of it
 //   FUZZ=1000 SEED=5000 node computer/tests/rust32.mjs random
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -14,12 +14,13 @@ import path from 'node:path';
 import { cpu } from './processor.mjs';
 import { compile, home, rustcArgs, wasm32, tmp, words, withPrelude, sources, result, build } from '../rust32/build.mjs';
 import { program } from './rust32-random.mjs';
+import { patterns } from './rust32-patterns.mjs';
 import { single, modules, right, borrows } from './rust-strict.mjs';
 import { wrong, notYet } from './rust-wrong.mjs';
 
 const self = new URL(import.meta.url).pathname, only = process.argv.slice(2), part = n => !only.length || only.includes(n), odd = [];
 const LANES = +(process.env.LANES ?? Math.min(6, os.availableParallelism() - 2));
-const run = (exe, args, env = {}) => new Promise(done => execFile(exe, args, { env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env }, encoding: 'utf8' }, (e, stdout, stderr) => done({ status: e ? e.code ?? 'killed' : 0, stdout, stderr })));
+const run = (exe, args, env = {}, timeout = 0) => new Promise(done => execFile(exe, args, { timeout, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env }, encoding: 'utf8' }, (e, stdout, stderr) => done({ status: e ? e.code ?? 'killed' : 0, stdout, stderr })));
 // Do something with every item, a few at a time.
 async function each(list, f) {
   let next = 0; const out = [];
@@ -46,8 +47,8 @@ if (process.argv[2] === 'wasm') {
 const usual = build(), head = `#[path = "${home}/machine.rs"]\nmod machine;\nuse machine::*;\n`;
 async function here(file) {
   const out = file + '.out', all = withPrelude(sources(file));
-  const r = await run(usual.exe, [], { MACHINE_TEXT: all.join(':'), MACHINE_OUT: out });
-  if (r.status) return { error: 'the compiler broke: ' + r.stderr };
+  const r = await run(usual.exe, [], { MACHINE_TEXT: all.join(':'), MACHINE_OUT: out }, 10000);
+  if (r.status) return { error: 'the compiler broke: ' + (r.stderr || 'it went on and on') };
   return result(words(out), all);
 }
 // Run it both ways. Gives what is different, or the numbers of words and steps.
@@ -114,11 +115,26 @@ if (part('random')) {
     const text = program(seed), wasm = /\b[ui]size\b/.test(text.slice(text.indexOf('struct P'), text.indexOf('struct Q'))), file = write({ main: text }), keep = what => { odd.push(`random ${seed}: ${what}`); if (process.env.KEEP) fs.copyFileSync(file, path.join(process.env.KEEP, seed + '.rs')); };
     const [built, c] = await Promise.all([native(file, false, wasm), here(file)]);
     if (built.status) { if (/error\[E0(499|50\d|38\d|59\d)\]/.test(built.stderr)) note('borrowed'); else keep('rustc: ' + built.stderr.slice(0, 500)); }
-    else if (c.error) { if (cant.test(c.error)) { note(c.error); if (process.env.FIND === c.error) keep(`${c.error} on line ${c.line}`); } else if (/^(Zero|Number)$/.test(c.error) && (await native(file, true)).status) note('known to panic'); else keep(`${c.error} on line ${c.line}`); }
+    else if (c.error) { if (cant.test(c.error)) { note(c.error); if (process.env.FIND === c.error) keep(`${c.error} on line ${c.line}`); } else if (/^(Zero|Number|Index)$/.test(c.error) && (await native(file, true)).status) note('known to panic'); else keep(`${c.error} on line ${c.line}`); }
     else { const r = await same(file, c, 2e6, wasm); if (r.odd) keep(r.odd); else if (r.long) note('too long'); else { note('same'); panics += r.panics; steps += r.steps; } }
     tidy(file);
   });
   console.log(`random: ${n} programs, ${steps} instructions, ${panics} panic in both;`, seen);
+}
+
+if (part('patterns')) {
+  // What rustc says is missing has to be missing here, and nothing else.
+  const first = +(process.env.SEED ?? 1), n = +(process.env.FUZZ ?? 120), seen = {}, note = k => { seen[k] = (seen[k] ?? 0) + 1; };
+  await each(Array.from({ length: n }, (_, i) => first + i), async seed => {
+    const file = write({ main: head + patterns(seed) }), keep = what => { odd.push(`patterns ${seed}: ${what}`); if (process.env.KEEP) fs.copyFileSync(file, path.join(process.env.KEEP, 'p' + seed + '.rs')); };
+    const [built, c] = await Promise.all([native(file), here(file)]), missing = /error\[E000[45]\]/.test(built.stderr);
+    if (built.status && !missing) keep('rustc: ' + built.stderr.slice(0, 500));
+    else if (missing) { if (c.error === 'Missing') note('missing'); else if (cant.test(c.error ?? '')) note(c.error); else keep(`${c.error ?? 'taken'} and not Missing`); }
+    else if (c.error) { if (cant.test(c.error)) { note(c.error); if (process.env.FIND === c.error) keep(`${c.error} on line ${c.line}`); } else keep(`${c.error} on line ${c.line}`); }
+    else { const r = await same(file, c, 2e6); if (r.odd || r.long) keep(r.odd ?? 'runs on'); else note('same'); }
+    tidy(file);
+  });
+  console.log(`patterns: ${n} programs;`, seen);
 }
 
 if (part('large')) {
