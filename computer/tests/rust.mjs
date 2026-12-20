@@ -140,11 +140,24 @@ const notYet = [
   // rustc makes these i32, which isn't here
   ['fn main() { let mut a = 1; a += 1; if a > 2 { store(1, 1); } }', 'NoType'], ['fn main() { if 1 < 2 { store(1, 1); } }', 'NoType'],
   ['struct A { a: u16 }\nstruct B { a: A, b: u16 }\nfn main() { let b = B { a: A { a: 1 }, b: 2 }; let c = b.a; store(c.a, b.b); }', 'Moved'], ['struct A;\nfn main() {}', 'Expected'],
-  ['enum E { A(bool) }\nfn f(x: E) { match x { E::A(true) => {} E::A(false) => {} } }\nfn main() { f(E::A(true)); }', 'Missing'],
   ['trait T { fn f(&self) -> u16 { 1 } }\nfn main() {}', 'Expected'],
   ['fn main() { let (a, b) = (load(1), load(2)); store(a, b); }', 'Expected'], ['fn f(a: &[u16]) {}\nfn main() { f(&[1]); }', 'NotYet'],
 ];
 wrong.push(...more);
+// Option, Result and ?, and what can be compared
+wrong.push(
+  ['fn f(a: Option<u16>) -> u16 { a? }\nfn main() { f(Some(1)); }', 'Mismatch'], ['fn f(a: Option<u16>) -> Result<u16, u16> { let b = a?; Ok(b) }\nfn main() { f(Some(1)); }', 'Mismatch'],
+  ['fn f(a: Result<u16, u16>) -> Result<u16, bool> { let b = a?; Ok(b) }\nfn main() { f(Ok(1)); }', 'Mismatch'], ['fn main() { let a = None; }', 'NoType'],
+  ['fn f(a: Option<u16>) -> u16 { match a { Some(n) => n } }\nfn main() { f(None); }', 'Missing'], ['fn main() { let a: Option<u16> = Some(true); }', 'Mismatch'],
+  ['fn f(a: Option<bool>) -> u16 { match a { Some(true) => 1, None => 2 } }\nfn main() { f(None); }', 'Missing'],
+  ['fn f(a: Result<u16, bool>) -> u16 { match a { Ok(n) => n, Err(true) => 1 } }\nfn main() { f(Ok(1)); }', 'Missing'],
+  ['fn main() { let a: Option<u16> = Some(1); match load(1) { Some(n) => {} _ => {} } }', 'Mismatch Number Unknown'], ['fn main() { assert!(1u16); }', 'Mismatch'],
+  ['struct A { a: u16 }\nfn main() { let a = A { a: 1 }; let b = A { a: 1 }; if a == b {} }', 'Mismatch'],
+  ['#[derive(PartialEq)] struct A { a: u16 }\nfn main() { let a = A { a: 1 }; let b = A { a: 1 }; if a < b {} }', 'Mismatch'],
+  ['struct A { a: u16 }\nfn main() { let a = Some(A { a: 1 }); if a == None {} }', 'Mismatch'], ['fn main() { let a: Option<u16> = Ok(1); }', 'Mismatch NoType'],
+  ['fn main() { let a = Some(1u16); let b: u16 = a; }', 'Mismatch'], ['fn main() { let a: Option<u16> = None; a.unwrap_or(true); }', 'Mismatch'],
+  ['fn main() { let a = [1u16, 2]; let b = [1u16, 2, 3]; if a == b {} }', 'Mismatch'], ['fn main() { nothing!(); }', 'Unknown'],
+);
 if (!only.length || only.includes('wrong')) {
   const file = path.join(tmp, 'wrong.rs'), head = `#[path = "${home}/machine.rs"] mod machine; use machine::*; `, odd = [];
   for (const [list, status] of [[wrong, 1], [notYet, 0]]) for (const [body, why, line = 0] of list) {
@@ -174,6 +187,7 @@ if (!only.length || only.includes('random')) {
   for (let seed = first; seed < first + n; seed++) {
     fs.writeFileSync(file, program(seed));
     let r; try { r = both(`random program ${seed}`, file, true); } catch (e) { if (process.env.KEEP) fs.copyFileSync(file, process.env.KEEP); throw e; }
+    if (r === process.env.FIND) { fs.copyFileSync(file, process.env.KEEP); console.log('kept', seed); }
     if (typeof r === 'string') seen[r] = (seen[r] ?? 0) + 1; else { seen.same = (seen.same ?? 0) + 1; panics += r.panics; steps += r.steps; }
   }
   console.log(`random: ${n} programs, ${steps} instructions, ${panics} panic in both;`, seen);

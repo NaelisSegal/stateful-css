@@ -448,10 +448,14 @@ impl Compiler {
         let mut end = 0;
         let unmatched = self.moved;
         let mut moved = 0;
+        let mut part_key = NONE;
+        let mut part_seen = no_seen();
         while !self.take(Tok::RBrace) {
             self.take(Tok::Or);
             self.moved = unmatched;
             let before_seen = seen;
+            self.part_key = part_key;
+            self.part_seen = part_seen;
             let mut no = self.pattern(&s, &mut seen);
             if self.take(Tok::If) {
                 let top = self.top;
@@ -460,7 +464,10 @@ impl Compiler {
                 self.top = top;
                 no = self.join(more, no);
                 seen = before_seen;
+                self.part_key = NONE;
             }
+            part_key = self.part_key;
+            part_seen = self.part_seen;
             self.expect(Tok::FatArrow);
             self.top = before.top;
             let no_struct = self.no_struct;
@@ -489,8 +496,7 @@ impl Compiler {
         }
         self.land(end);
         self.moved = moved;
-        let count = if s.e.ty == BOOL { 2 } else { self.count[s.e.ty as usize] };
-        if !seen.all && seen.count != count || count == 0 && !seen.all {
+        if !self.is_all(s.e.ty, &seen) {
             self.fail(Why::Missing);
         }
         let mut place = start;
@@ -501,6 +507,12 @@ impl Compiler {
     // Is the token `_`?
     fn is_any(&self) -> bool {
         self.is(N_ANY)
+    }
+
+    // Do the patterns that were seen take every value of this type?
+    fn is_all(&self, ty: u16, seen: &Seen) -> bool {
+        let count = if ty == BOOL { 2 } else { self.count[ty as usize] };
+        seen.all || count != 0 && seen.count == count
     }
 
     // One pattern, with what it names. Gives the jumps for when it doesn't match.
@@ -514,7 +526,7 @@ impl Compiler {
         let is_enum = self.shape[ty as usize] == Shape::Enum;
         if self.tok == Tok::Mut || self.tok == Tok::Name && self.num > N_SELF_TYPE {
             let kind = self.what_is(self.num);
-            if self.tok == Tok::Mut || kind != IS_CONST && kind != IS_TYPE {
+            if self.tok == Tok::Mut || kind != IS_CONST && kind != IS_TYPE && kind != IS_VARIANT {
                 seen.all = true;
                 let can_set = self.take(Tok::Mut);
                 let name = self.expect_name();
@@ -527,23 +539,33 @@ impl Compiler {
             let mut low = 0;
             let mut high = 0;
             if is_enum {
-                self.hint = ty;
-                let of = self.read_type();
-                if self.real(of) != ty {
-                    self.fail(Why::Mismatch);
+                let mut name = self.num;
+                if self.tok == Tok::Name && self.global_ty[name as usize] & KIND == IS_VARIANT {
+                    // Some, and not Option::Some
+                    if self.global_val[name as usize] != self.inner[ty as usize] {
+                        self.fail(Why::Mismatch);
+                    }
+                    self.advance();
+                } else {
+                    self.hint = ty;
+                    let of = self.read_type();
+                    if self.real(of) != ty {
+                        self.fail(Why::Mismatch);
+                    }
+                    self.expect(Tok::PathSep);
+                    name = self.expect_name();
                 }
-                self.expect(Tok::PathSep);
-                let name = self.expect_name();
                 let m = self.find_member(ty, name, Member::Variant) as usize;
                 if m == 0 {
                     self.fail(Why::Unknown);
                 }
                 low = self.member_at[m];
                 high = low;
-                if self.member_info[m] != 0 {
+                let count = self.payloads_of(m);
+                if count != 0 {
                     self.expect(Tok::LParen);
-                    let part = self.skip_any(self.member_info[m]);
-                    if part != self.member_info[m] {
+                    let part = self.skip_any(count);
+                    if part != count {
                         if yes != 0 {
                             self.fail(Why::NotYet);
                         }
@@ -621,7 +643,8 @@ impl Compiler {
         let first = self.locals;
         let mut at = 1;
         let mut sure = true;
-        for i in 0..self.member_info[m] {
+        let count = self.payloads_of(m);
+        for i in 0..count {
             let part = self.payload_ty[(self.member_ty[m] + i) as usize];
             if i >= from {
                 let mut e = s.e;
@@ -641,16 +664,24 @@ impl Compiler {
                     }
                     let top = self.top;
                     let inner = self.first_word(e, s.by_ref, s.own);
+                    // The arms of a match can take a variant between them, like Err(A) and
+                    // Err(B), when it is in one part that they differ.
+                    let key = (m as u16) << 4 | i;
                     let mut inner_seen = no_seen();
+                    if key == self.part_key {
+                        inner_seen = self.part_seen;
+                    }
                     let more = self.pattern(&inner, &mut inner_seen);
                     self.check_names(first);
-                    if !inner_seen.all {
+                    if !self.is_all(self.real(part), &inner_seen) {
+                        self.part_key = if sure { key } else { NONE };
+                        self.part_seen = inner_seen;
                         sure = false;
                     }
                     no = self.join(more, no);
                     self.top = top;
                 }
-                if i + 1 != self.member_info[m] {
+                if i + 1 != count {
                     self.expect(Tok::Comma);
                 }
             }

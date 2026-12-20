@@ -83,11 +83,17 @@ impl Compiler {
                 left = self.park(left);
                 let mark = self.mark();
                 let writes = self.var_writes;
+                // what is on the right of an == is of the same type, if it doesn't say
+                self.wants(left.ty);
                 let mut right = self.binary(strength + 1);
                 if self.var_writes != writes && left.can_set {
                     // the right side may have changed the variable on the left
+                    if !self.one[left.ty as usize] {
+                        self.fail(Why::NotYet);
+                    }
                     self.go_back(&mark);
                     left = plain(Val::Reg(self.to_reg(left)), left.ty);
+                    self.wants(left.ty);
                     right = self.binary(strength + 1);
                 }
                 // a sum can have a reference on one side, but a comparison can't
@@ -146,7 +152,8 @@ impl Compiler {
             _ => {}
         }
         if !self.one[e.ty as usize] {
-            self.fail(Why::Mismatch);
+            // only == has a use for it, and takes it where it is
+            return e;
         }
         let r = self.to_reg(e);
         if r < LAST - 1 {
@@ -216,10 +223,24 @@ impl Compiler {
             self.fail(Why::Mismatch);
         }
         let equal = op == Tok::Same || op == Tok::NotSame;
-        if self.shape[ty as usize] == Shape::Enum && !equal {
+        let wide = !self.one[ty as usize];
+        if (wide || self.shape[ty as usize] == Shape::Enum) && !equal {
             self.fail(Why::Mismatch);
         }
         self.used(ty);
+        if wide {
+            // Word after word. The words that a variant doesn't use are 0 in a type that can be
+            // compared, so two that are equal have the same words.
+            self.address_in(1, left.val);
+            self.address_in(2, right.val);
+            self.number(3, self.size[ty as usize]);
+            self.copies[0] = self.jump(CX, self.copies[0]);
+            self.calls = true;
+            self.top = base;
+            let r = self.new_reg();
+            self.emit_bc(MV, r, 3);
+            return plain(Val::Test(IE | r << 8 | if op == Tok::Same { 0 } else { NOT }), BOOL);
+        }
         if let Val::Const(a) = left.val {
             if let Val::Const(b) = right.val {
                 if ty == NUM {
@@ -553,6 +574,9 @@ impl Compiler {
             if self.tok == Tok::LBracket {
                 self.advance();
                 e = self.element(e, base);
+            } else if self.tok == Tok::Question {
+                self.advance();
+                e = self.try_value(e);
             } else if self.tok == Tok::Dot {
                 self.advance();
                 let name = self.expect_name();
@@ -563,7 +587,7 @@ impl Compiler {
                     let m = self.find_member(e.ty, name, Member::Field);
                     self.check_member(m);
                     e.val = offset(e.val, self.member_at[m as usize]);
-                    e.ty = self.member_ty[m as usize];
+                    e.ty = self.member_ty[m as usize] & 0xFF;
                 }
             } else {
                 return e;
@@ -572,10 +596,58 @@ impl Compiler {
     }
 
     // `e[`, with the index still to come.
+    // `e?`: what is in a Some or an Ok. For a None or an Err the fn ends here and gives that.
+    fn try_value(&mut self, e: Expr) -> Expr {
+        let ty = self.real(e.ty);
+        let out = self.real(self.result);
+        let from = self.inner[ty as usize];
+        let is_result = from == self.global_val[N_RESULT as usize];
+        if !self.is_made(ty) || !self.is_made(out) || self.inner[out as usize] != from || !is_result && from != self.global_val[N_OPTION as usize] {
+            self.fail(Why::Mismatch);
+        }
+        // Ok is the first of its enum, and Some the second
+        let good = if is_result { 0 } else { 1 };
+        let top = self.top;
+        let r = self.new_reg();
+        self.fetch(r, e.val);
+        let ok = self.jump_if(r, good, true, 0);
+        self.top = top;
+        let place = self.new_place(out);
+        self.number(2, 1 - good);
+        self.put(2, place);
+        let mut size = 0;
+        if is_result {
+            let err = self.bind[self.bound[ty as usize] as usize + 1];
+            if err != self.bind[self.bound[out as usize] as usize + 1] {
+                self.fail(Why::Mismatch);
+            }
+            size = self.size[err as usize];
+            self.copy_words(offset(place, 1), offset(e.val, 1), size);
+        }
+        self.zeros(place, out, size + 1);
+        let gives = self.temporary(place, out);
+        self.give(gives);
+        self.returns = self.jump_on(self.returns);
+        self.land(ok);
+        let mut value = e;
+        value.val = offset(e.val, 1);
+        value.ty = self.bind[self.bound[ty as usize] as usize];
+        value.can_set = false;
+        value
+    }
+
+    // Is it a Vec? Its first word is the address of its length, and what is in it comes after
+    // that, as with the bytes of a str.
+    pub fn is_vec(&self, ty: u16) -> bool {
+        self.is_made(ty) && self.inner[ty as usize] == self.global_val[N_VEC as usize]
+    }
+
     fn element(&mut self, e: Expr, base: u16) -> Expr {
         let may_change = e.can_set && e.in_var();
         let e = self.follow_all(e);
-        let bytes = e.ty == BYTES;
+        let vec = self.is_vec(e.ty);
+        // its length is not known here, and comes before it in memory
+        let bytes = e.ty == BYTES || vec;
         if !bytes && !self.is_array(e.ty) {
             self.fail(Why::Mismatch);
         }
@@ -583,7 +655,11 @@ impl Compiler {
         // the address may have to wait on the stack
         let mut parked = Val::Unit;
         if bytes {
-            from = Val::At(self.any_reg(e), 0);
+            let mut first = e;
+            if vec {
+                first.ty = USIZE;
+            }
+            from = Val::At(self.any_reg(first), 0);
         }
         if let Val::At(r, at) = from {
             if self.is_temp(r) && r >= LAST - 1 {
@@ -601,7 +677,10 @@ impl Compiler {
         }
         self.check(i.ty, USIZE);
         self.expect(Tok::RBracket);
-        let inner = if bytes { U8 } else { self.inner[e.ty as usize] };
+        let mut inner = if bytes { U8 } else { self.inner[e.ty as usize] };
+        if vec {
+            inner = self.bind[self.bound[e.ty as usize] as usize];
+        }
         self.used(inner);
         let count = self.count[e.ty as usize];
         // an index that was checked against this length before needs no second look
@@ -609,8 +688,8 @@ impl Compiler {
         let known = key != 0 && self.is_below(key, count);
         let size = self.size[inner as usize];
         let mut to = plain(from, inner);
-        to.can_set = e.can_set && !bytes;
-        to.owner = e.owner;
+        to.can_set = e.can_set && (vec || !bytes);
+        to.owner = if vec { Owner::Shared } else { e.owner };
         if let Val::Const(n) = i.val {
             if !bytes {
                 if n >= count {
@@ -718,7 +797,7 @@ impl Compiler {
                 self.expect(Tok::RParen);
                 e
             }
-            Tok::LBracket => self.array(Val::Unit),
+            Tok::LBracket => self.array(Val::Unit, if at == self.want_at { self.want } else { NONE }),
             Tok::Return => self.return_expr(),
             Tok::Break => {
                 if !self.in_loop {
@@ -798,6 +877,9 @@ impl Compiler {
             }
             return e;
         }
+        if self.tok == Tok::Not {
+            return self.macro_call(name);
+        }
         if at != self.want_at {
             self.want = NONE;
         }
@@ -805,9 +887,16 @@ impl Compiler {
             if self.this == UNIT {
                 self.fail(Why::Unknown);
             }
-            return self.in_type(self.this);
+            return self.in_type(self.this, 0);
         }
-        let kind = self.what_is(name);
+        let mut kind = self.what_is(name);
+        if self.file == PRELUDE && name >= N_HEAP && name <= N_TAKE {
+            return self.machine_call(name);
+        }
+        if kind == NOTHING && !self.prelude && name >= N_OPTION {
+            self.load_prelude();
+            kind = self.what_is(name);
+        }
         let val = self.global_val[name as usize];
         if kind != NOTHING {
             self.check_seen(self.global_ty[name as usize]);
@@ -821,13 +910,43 @@ impl Compiler {
                 plain(Val::Const(val), ty)
             }
             IS_FN => self.call(val, plain(Val::Unit, UNIT), self.top),
-            IS_TYPE => self.in_type(val),
+            IS_TYPE => self.in_type(val, 0),
+            IS_VARIANT => self.in_type(val, name),
             _ => self.machine_call(name),
         }
     }
 
+    // panic!(...) and assert!(...). What they are given to say is not looked at.
+    fn macro_call(&mut self, name: u16) -> Expr {
+        self.advance();
+        self.expect(Tok::LParen);
+        let mut yes = 0;
+        if name == N_ASSERT {
+            let e = self.inside();
+            yes = self.when(e);
+        } else if name != N_PANIC {
+            self.fail(Why::Unknown);
+        }
+        let mut depth = 0u16;
+        while depth != 0 || self.tok != Tok::RParen {
+            match self.tok {
+                Tok::LParen => depth += 1,
+                Tok::RParen => depth -= 1,
+                Tok::End => self.fail(Why::Expected),
+                _ => {}
+            }
+            self.advance();
+        }
+        self.advance();
+        self.emit(JX);
+        self.emit(ORIGIN + self.panic_at());
+        self.land(yes);
+        plain(Val::Unit, if name == N_PANIC { NEVER } else { UNIT })
+    }
+
     // After the name of a type: a struct's value, a variant, or a function that belongs to it.
-    fn in_type(&mut self, ty: u16) -> Expr {
+    // Or after a variant that goes by its name alone, which is `bare`.
+    fn in_type(&mut self, ty: u16, bare: u16) -> Expr {
         let mut ty = ty;
         if self.shape[ty as usize] == Shape::Template {
             // Which of the types made from it: the one that is wanted here, if `::<` doesn't
@@ -836,27 +955,32 @@ impl Compiler {
             if want != NONE && self.inner[want as usize] == ty && self.is_made(want) {
                 ty = want;
             } else {
-                ty = self.guess(ty);
+                ty = self.guess(ty, bare);
             }
         }
-        if self.tok == Tok::LBrace && self.shape[ty as usize] == Shape::Struct && !self.no_struct {
-            return self.struct_value(ty);
-        }
-        if !self.take(Tok::PathSep) {
-            self.fail(Why::Expression);
-        }
-        if self.take(Tok::Less) {
-            if self.shape[ty as usize] != Shape::Template {
-                ty = self.inner[ty as usize];
-                if ty < FIRST_TYPE {
-                    self.fail(Why::Expected);
+        let mut name = bare;
+        if bare == 0 {
+            if self.tok == Tok::LBrace && self.shape[ty as usize] == Shape::Struct && !self.no_struct {
+                return self.struct_value(ty);
+            }
+            if !self.take(Tok::PathSep) {
+                self.fail(Why::Expression);
+            }
+            if self.take(Tok::Less) {
+                if self.shape[ty as usize] != Shape::Template {
+                    ty = self.inner[ty as usize];
+                    if ty < FIRST_TYPE {
+                        self.fail(Why::Expected);
+                    }
                 }
+                let n = self.type_list(NONE);
+                ty = self.made_from(ty, n);
+                self.expect(Tok::PathSep);
             }
-            let n = self.type_list(NONE);
-            ty = self.made_from(ty, n);
-            self.expect(Tok::PathSep);
+            name = self.expect_name();
+        } else if self.shape[ty as usize] == Shape::Template {
+            self.fail(Why::NoType);
         }
-        let name = self.expect_name();
         let m = self.find_member(ty, name, Member::Variant);
         if m != 0 {
             return self.variant(ty, m as usize);
@@ -869,10 +993,14 @@ impl Compiler {
     // A value of a type with type parameters is made, and nothing says what they stand for.
     // The values in it may: read them once for their types, take that code back, and go on with
     // the type that was made from them. A function of the type is left as it is.
-    fn guess(&mut self, tmpl: u16) -> u16 {
+    fn guess(&mut self, tmpl: u16, bare: u16) -> u16 {
         let mark = self.mark();
-        let mut variant = 0;
-        if self.take(Tok::PathSep) {
+        let mut variant = bare;
+        if bare != 0 {
+            if self.tok != Tok::LParen {
+                return tmpl;
+            }
+        } else if self.take(Tok::PathSep) {
             if self.tok == Tok::Name {
                 variant = self.num;
                 self.advance();
@@ -967,7 +1095,7 @@ impl Compiler {
         if self.tok == Tok::LBracket {
             // an array can be made where it has to go
             self.advance();
-            let e = self.array(place);
+            let e = self.array(place, ty);
             self.check_value(e, ty);
             if self.tok != Tok::Comma && self.tok != Tok::RBrace && self.tok != Tok::RParen {
                 self.fail(Why::NotYet);
@@ -990,14 +1118,14 @@ impl Compiler {
             let name = self.expect_name();
             let m = self.find_member(ty, name, Member::Field) as usize;
             self.check_member(m as u16);
-            if !seen.add(self.member_info[m] & 0xFF) {
+            if !seen.add(self.member_ty[m] >> 8) {
                 self.fail(Why::Twice);
             }
             // `a` is short for `a: a`
             if !self.take(Tok::Colon) {
                 self.reread(&mark);
             }
-            self.value_to(offset(place, self.member_at[m]), self.member_ty[m]);
+            self.value_to(offset(place, self.member_at[m]), self.member_ty[m] & 0xFF);
             if !self.take(Tok::Comma) {
                 self.expect(Tok::RBrace);
                 break;
@@ -1015,7 +1143,7 @@ impl Compiler {
             return plain(Val::Const(n), ty);
         }
         let place = self.new_place(ty);
-        let count = self.member_info[m];
+        let count = self.payloads_of(m);
         if count != 0 {
             self.expect(Tok::LParen);
             let mut at = 1;
@@ -1029,16 +1157,29 @@ impl Compiler {
             }
             self.take(Tok::Comma);
             self.expect(Tok::RParen);
+            self.zeros(place, ty, at);
+        } else {
+            self.zeros(place, ty, 1);
         }
         self.number(2, n);
         self.put(2, place);
         self.temporary(place, ty)
     }
 
+    // The words of an enum's value that its variant has no use for are 0, from this one on, if
+    // the type can be compared.
+    fn zeros(&mut self, place: Val, ty: u16, from: u16) {
+        if self.can_compare[ty as usize] {
+            for at in from..self.size[ty as usize] {
+                self.put(0, offset(place, at));
+            }
+        }
+    }
+
     // ---- arrays ----
 
     // After the [. It goes in a new place, or in the one given.
-    fn array(&mut self, place: Val) -> Expr {
+    fn array(&mut self, place: Val, want: u16) -> Expr {
         if self.tok == Tok::RBracket {
             self.fail(Why::NotYet);
         }
@@ -1049,6 +1190,12 @@ impl Compiler {
             given = false;
         }
         let items = self.count_items();
+        // what is in it can need to know its type, like a None
+        let mut of = NONE;
+        if want != NONE && self.is_array(want) {
+            of = self.inner[want as usize];
+        }
+        self.wants(of);
         let first = self.inside();
         let mut ty = self.real(first.ty);
         if self.take(Tok::Semi) {
@@ -1081,6 +1228,7 @@ impl Compiler {
             if !self.take(Tok::Comma) || self.tok == Tok::RBracket {
                 break;
             }
+            self.wants(of);
             e = self.inside();
             let before = ty;
             ty = self.both(ty, e.ty);

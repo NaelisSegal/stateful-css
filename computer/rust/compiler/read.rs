@@ -289,7 +289,7 @@ impl Compiler {
                     self.advance();
                     self.take(Tok::Mut);
                     at = self.at;
-                    if self.tok == Tok::Name && !self.noted {
+                    if self.tok == Tok::Name && !self.noted && self.file != PRELUDE {
                         if self.taken as usize >= TAKEN {
                             self.fail(Why::TooMany);
                         }
@@ -489,6 +489,7 @@ impl Compiler {
             58 => if self.also(58) { Tok::PathSep } else { Tok::Colon },
             61 => if self.also(62) { Tok::FatArrow } else { self.with_set(Tok::Same, Tok::Assign) },
             35 => Tok::Hash,
+            63 => Tok::Question,
             39 => self.read_quote(),
             34 => {
                 self.read_string();

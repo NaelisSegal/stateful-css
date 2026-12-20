@@ -40,7 +40,7 @@ impl Compiler {
             return self.temporary(place, ty);
         }
         let f = self.find_method(ty, name);
-        if !self.fn_self[f as usize] {
+        if !self.has_self(f as usize) {
             self.fail(Why::Unknown);
         }
         self.of_type = ty;
@@ -125,7 +125,7 @@ impl Compiler {
             e.val = self.owned(e);
             self.this_place = true;
         }
-        if self.fn_self[self.f as usize] {
+        if self.has_self(self.f as usize) {
             let own = match e.val {
                 Val::Var(THIS) => !self.this_place,
                 Val::At(THIS, 0) => self.this_place,
@@ -203,7 +203,7 @@ impl Compiler {
             let place = self.new_local(1);
             self.put(r, place);
         }
-        let params = self.fn_params[i];
+        let params = self.takes(i);
         let mut ty = self.fn_result[i];
         let mut wide = Val::Unit;
         let mut all = 0;
@@ -239,7 +239,7 @@ impl Compiler {
                 }
                 want = self.param_ty[(self.fn_first[i] + n) as usize];
             }
-            if n == 0 && self.fn_self[i] {
+            if n == 0 && self.has_self(i) {
                 // self, which the value before the dot is for
                 self.this_place = false;
                 let e = if open { self.receiver(first, want) } else { self.inside() };
@@ -330,7 +330,7 @@ impl Compiler {
         let mut pushed = false;
         if this.ty != UNIT {
             // this fn's own self is there, or a variable
-            pushed = self.fn_self[self.f as usize] || self.vars == LAST && self.last == LAST;
+            pushed = self.has_self(self.f as usize) || self.vars == LAST && self.last == LAST;
             if pushed {
                 self.emit(PU | THIS);
             } else {
@@ -538,7 +538,7 @@ impl Compiler {
         while g < self.fns && known {
             let j = g as usize;
             if self.fn_taken[j] == MADE | f as u16 {
-                let more = (self.fn_first[j] + self.fn_params[j]) as usize;
+                let more = (self.fn_first[j] + self.takes(j)) as usize;
                 let mut same = self.param_ty[more] == this;
                 for k in 0..count {
                     if self.bind[(self.param_ty[more + 1] + k) as usize] != self.tp_ty[(base + k) as usize] {
@@ -650,11 +650,46 @@ impl Compiler {
 
     // What machine.rs has. On the computer each of these is an instruction or so.
     pub fn machine_call(&mut self, name: u16) -> Expr {
-        if self.tok != Tok::LParen || name < N_TEXT || name > N_KEY || self.sees & MACHINE == 0 {
+        let base = self.top;
+        if name >= N_HEAP && name <= N_TAKE {
+            // What only the prelude can ask: heap() is where the free memory starts,
+            // size_of::<T>() is in words, cast::<T>(x) is the word x as a T, and take::<T>(at) is
+            // the T that is at an address.
+            let mut ty = UNIT;
+            if name != N_HEAP {
+                self.expect(Tok::PathSep);
+                self.expect(Tok::Less);
+                ty = self.read_type();
+                self.close_angle();
+            }
+            self.expect(Tok::LParen);
+            let mut e = plain(Val::Const(self.size[ty as usize]), USIZE);
+            if name == N_HEAP {
+                let r = self.new_reg();
+                self.heaps = self.jump(LW | r, self.heaps);
+                e.val = Val::Reg(r);
+            } else if name != N_SIZE_OF {
+                e = self.inside();
+                let r = self.to_reg(e);
+                e = plain(Val::Reg(r), ty);
+                if name == N_TAKE {
+                    if self.one[ty as usize] {
+                        e.val = Val::Reg(self.load_from(r, 0, base));
+                    } else {
+                        let place = self.new_place(ty);
+                        self.copy_words(place, Val::At(r, 0), self.size[ty as usize]);
+                        self.top = base;
+                        e = self.temporary(place, ty);
+                    }
+                }
+            }
+            self.expect(Tok::RParen);
+            return e;
+        }
+        if self.tok != Tok::LParen || name < N_TEXT || name > N_KEY || self.sees & MACHINE == 0 && self.file != PRELUDE {
             self.fail(Why::Unknown);
         }
         self.advance();
-        let base = self.top;
         match name {
             N_TEXT => {
                 let e = self.word_argument();

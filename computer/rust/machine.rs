@@ -1,7 +1,7 @@
 // What a program can ask of the computer, for when it is built by rustc and runs on a Mac or PC.
 // On the computer itself each of these is one instruction, and the compiler knows them by name.
 //
-//   MACHINE_TEXT   the files that text() reads, with : between them
+//   MACHINE_TEXT   the files that text() reads, with : between them. Nothing between two : is an empty file
 //   MACHINE_KEYS   the keys that are pressed
 //   MACHINE_OUT    where halt() writes all of memory, two bytes to a word
 #![allow(dead_code)]
@@ -17,7 +17,7 @@ struct Machine {
 thread_local! {
     static MACHINE: RefCell<Machine> = RefCell::new(Machine {
         memory: vec![0; 65536],
-        files: std::env::var("MACHINE_TEXT").map(|f| f.split(':').map(|f| std::fs::read(f).unwrap()).collect()).unwrap_or_default(),
+        files: std::env::var("MACHINE_TEXT").map(|f| f.split(':').map(|f| if f.is_empty() { Vec::new() } else { std::fs::read(f).unwrap() }).collect()).unwrap_or_default(),
         file: 0,
         keys: std::env::var("MACHINE_KEYS").map(|k| k.bytes().rev().collect()).unwrap_or_default(),
     });

@@ -85,7 +85,27 @@ impl Compiler {
             f += 1;
         }
         self.write_copier();
-        store(OUT + main, ORIGIN + self.fn_at[self.main as usize] - PLACED);
+        for k in 5..25 {
+            if self.saves[k] != 0 {
+                self.point(self.saves[k], self.pc);
+                self.save(k as u16 / 5, k as u16 % 5);
+                self.emit(RT);
+            }
+        }
+        let mut start = self.fn_at[self.main as usize] - PLACED;
+        if self.heaps != 0 {
+            // The program has a heap. It starts after main's memory, with a word that says where
+            // the free part begins: the word after it, at first.
+            let to = start;
+            start = self.pc;
+            self.heaps = self.jump(LW | 1, self.heaps);
+            self.emit_bc(MV, 2, 1);
+            self.emit_a(AI, 2, 1);
+            self.emit_abc(ST, 2, 1, 0);
+            self.jump_back(to);
+            self.point(self.heaps, self.pc + self.data_most);
+        }
+        store(OUT + main, ORIGIN + start);
         for i in 0..self.fixes {
             let at = OUT + self.fix[i as usize];
             store(at, load(at) + ORIGIN + self.pc);
@@ -99,6 +119,51 @@ impl Compiler {
                 store(OUT + self.pc + f, ORIGIN + self.fn_at[f as usize] - PLACED);
             }
         }
+    }
+
+    // The prelude is a file of Rust that has Option, Vec and the like. It is read when a name
+    // turns up that nothing else has, which can be in the middle of anything.
+    pub fn load_prelude(&mut self) {
+        self.prelude = true;
+        let mark = self.mark();
+        let file = self.file;
+        let this = self.this;
+        let tps = self.tps;
+        let base = self.tp_base;
+        let end = self.tp_end;
+        let impl_at = self.impl_at;
+        let impl_tps = self.impl_tps;
+        let binding = self.binding;
+        let making = self.making;
+        let want = self.want;
+        let want_at = self.want_at;
+        let hint = self.hint;
+        let is_pub = self.is_pub;
+        let is_static = self.is_static;
+        let derives = self.derives;
+        self.this = UNIT;
+        self.impl_at = 0;
+        self.derives = 0;
+        self.binding = false;
+        self.making = false;
+        self.go_to(PRELUDE, 0);
+        self.note_items();
+        self.this = this;
+        self.tps = tps;
+        self.tp_base = base;
+        self.tp_end = end;
+        self.impl_at = impl_at;
+        self.impl_tps = impl_tps;
+        self.binding = binding;
+        self.making = making;
+        self.come_back(&mark, file);
+        self.want = want;
+        self.want_at = want_at;
+        self.hint = hint;
+        self.is_pub = is_pub;
+        self.is_static = is_static;
+        self.derives = derives;
+        self.keep = self.types;
     }
 
     // What `use os::*` brings in was compiled before. A text file has a line for each constant and
@@ -151,9 +216,8 @@ impl Compiler {
             self.global_val[n] = self.num;
         } else {
             self.expect(Tok::Fn);
-            self.note_fn(UNIT);
+            let f = self.note_fn(UNIT);
             self.expect(Tok::Assign);
-            let f = self.fns - 1;
             // a place this far from the program can't be kept
             if self.num - ORIGIN >= PLACED {
                 self.fail(Why::NotYet);
@@ -212,6 +276,20 @@ impl Compiler {
             }
             self.is_pub = before & PUBLIC != 0;
             before = 0;
+            if self.file == PRELUDE {
+                // What the program has under this name is the program's, and this isn't noted.
+                let mark = self.mark();
+                self.skip_angles();
+                let has = self.global_ty[self.num as usize];
+                let known = has & KIND != NOTHING && (has & KIND != IS_TYPE || self.shape[self.global_val[self.num as usize] as usize] != Shape::Named
+                    && (tok != Tok::Impl || has >> 8 & 15 != PRELUDE));
+                self.reread(&mark);
+                if known {
+                    self.until_brace();
+                    self.skip_braces();
+                    continue;
+                }
+            }
             match tok {
                 Tok::Use => self.use_item(),
                 Tok::Mod => self.mod_item(),
@@ -222,14 +300,13 @@ impl Compiler {
                 Tok::Impl => self.impl_item(),
                 Tok::Fn => {
                     let name = self.num;
-                    self.note_fn(UNIT);
                     if self.global_ty[name as usize] & KIND != NOTHING {
                         self.fail(Why::Twice);
                     }
-                    self.global_val[name as usize] = self.fns - 1;
                     self.global_ty[name as usize] = IS_FN | self.home();
+                    let f = self.note_fn(UNIT) as usize;
+                    self.global_val[name as usize] = f as u16;
                     if name == N_MAIN {
-                        let f = self.fns as usize - 1;
                         if self.file != 0 || self.fn_params[f] != 0 || self.fn_result[f] != UNIT || self.fn_at[f] != 0 {
                             self.fail(Why::NotYet);
                         }
@@ -268,7 +345,8 @@ impl Compiler {
                     N_COPY_TRAIT => 1,
                     N_PARTIAL_EQ => 2,
                     N_CLONE => 4,
-                    _ => self.fail(Why::NotYet),
+                    // Debug, Eq and the like give nothing that is here to use
+                    _ => 0,
                 };
                 if self.derives & bit != 0 {
                     self.fail(Why::Twice);
@@ -376,16 +454,16 @@ impl Compiler {
     // Can something with this home be used by its name here?
     pub fn check_seen(&mut self, home: u16) {
         let k = home >> 8 & 15;
-        if k != self.file && (k != 0 && home & PUB == 0 || self.sees >> k & 1 == 0) {
+        if k != self.file && (k != 0 && home & PUB == 0 || self.sees >> k & 1 == 0 && k != PRELUDE) {
             self.fail(Why::Unknown);
         }
     }
 
     // A field or method. Everything in the first file is there for the others.
     pub fn check_member(&mut self, m: u16) {
-        let home = self.member_info[m as usize];
-        let k = home >> 8 & 15;
-        if m == 0 || k != self.file && k != 0 && home & PUB == 0 {
+        let home = self.payloads_of(m as usize);
+        let k = home & 15;
+        if m == 0 || k != self.file && k != 0 && home & 16 == 0 {
             self.fail(Why::Unknown);
         }
     }
@@ -526,10 +604,10 @@ impl Compiler {
             self.expect(Tok::Fn);
             let at = self.at;
             let name = self.num;
-            self.note_fn(ty);
-            let m = self.add_member(ty, name, Member::Method, self.fns - 1);
-            self.member_info[m as usize] = self.home();
-            if is_trait && self.impl_at == 0 && !self.in_trait(self.fns - 1, from, to, ty) {
+            let f = self.note_fn(ty);
+            let m = self.add_member(ty, name, Member::Method, f);
+            self.member_link[m as usize] |= self.home() << 2;
+            if is_trait && self.impl_at == 0 && !self.in_trait(f, from, to, ty) {
                 self.fail_at(Why::Mismatch, at);
             }
             self.skip_braces();
@@ -547,11 +625,11 @@ impl Compiler {
             if self.fn_name[t as usize] == self.fn_name[f as usize] {
                 let f = f as usize;
                 let t = t as usize;
-                if self.fn_params[f] != self.fn_params[t] || self.fn_self[f] != self.fn_self[t]
+                if self.fn_params[f] != self.fn_params[t]
                     || !self.like(self.fn_result[t], self.fn_result[f], this) {
                     return false;
                 }
-                for i in 0..self.fn_params[f] {
+                for i in 0..self.takes(f) {
                     let a = self.param_ty[(self.fn_first[t] + i) as usize];
                     let b = self.param_ty[(self.fn_first[f] + i) as usize];
                     if !self.like(a, b, this) {
@@ -575,7 +653,7 @@ impl Compiler {
     }
 
     // A fn's name, parameters and result. `of` is the type of its impl.
-    pub fn note_fn(&mut self, of: u16) {
+    pub fn note_fn(&mut self, of: u16) -> u16 {
         let f = self.fns as usize;
         if f + 1 >= FNS {
             self.fail(Why::TooMany);
@@ -587,8 +665,9 @@ impl Compiler {
             self.fail(Why::Expected);
         }
         self.fn_name[f] = name;
+        self.fn_params[f] = 0;
         self.fn_taken[f] = self.taken;
-        if !self.making && (self.tok == Tok::Less || self.impl_at != 0) {
+        if !self.making && (self.tok == Tok::Less || self.impl_at != 0 || self.file == PRELUDE) {
             // It has type parameters, or its impl has. Only where it is gets noted: it is made
             // when it is called, for the types it is called with.
             self.fn_at[f] = TEMPLATE;
@@ -599,9 +678,11 @@ impl Compiler {
             self.expect(Tok::LParen);
             self.take(Tok::And);
             self.take(Tok::Mut);
-            self.fn_self[f] = self.is(N_SELF);
+            if self.is(N_SELF) {
+                self.fn_params[f] = WITH_SELF;
+            }
             self.until_brace();
-            return;
+            return f as u16;
         }
         self.skip_angles();
         self.fn_first[f] = self.params;
@@ -638,7 +719,7 @@ impl Compiler {
             }
         }
         self.expect(Tok::RParen);
-        self.fn_params[f] = self.params - self.fn_first[f];
+        self.fn_params[f] |= self.params - self.fn_first[f];
         let mut ty = UNIT;
         if self.take(Tok::Arrow) {
             self.is_static = true;
@@ -646,12 +727,12 @@ impl Compiler {
             // without a lifetime it is the one of the only reference that goes in, or of &self
             if !self.is_static {
                 let mut refs = 0u16;
-                for i in 0..self.fn_params[f] {
+                for i in 0..self.takes(f) {
                     if self.has_ref[self.param_ty[(self.fn_first[f] + i) as usize] as usize] {
                         refs += 1;
                     }
                 }
-                if refs != 1 && !(refs > 0 && self.fn_self[f] && self.has_ref[self.param_ty[self.fn_first[f] as usize] as usize]) {
+                if refs != 1 && !(refs > 0 && self.has_self(f) && self.has_ref[self.param_ty[self.fn_first[f] as usize] as usize]) {
                     self.fail(Why::Expected);
                 }
             }
@@ -659,9 +740,19 @@ impl Compiler {
         self.fn_result[f] = ty;
         // the last register for arguments is the last one for values and variables
         // a fn without self can have an argument in THIS too
-        if self.arguments(f) > THIS - FIRST + if self.fn_self[f] { 0 } else { 1 } {
+        if self.arguments(f) > THIS - FIRST + if self.has_self(f) { 0 } else { 1 } {
             self.fail(Why::TooMany);
         }
+        f as u16
+    }
+
+    // How many parameters a fn has, self too.
+    pub fn takes(&self, f: usize) -> u16 {
+        self.fn_params[f] & 0xFF
+    }
+
+    pub fn has_self(&self, f: usize) -> bool {
+        self.fn_params[f] >= WITH_SELF
     }
 
     pub fn add_param(&mut self, ty: u16) {
@@ -686,7 +777,7 @@ impl Compiler {
             ty = self.make_type(if change { Shape::RefMut } else { Shape::Ref }, ty, 0);
         }
         self.add_param(ty);
-        self.fn_self[f] = true;
+        self.fn_params[f] = WITH_SELF;
         self.take(Tok::Comma);
     }
 
@@ -700,8 +791,7 @@ impl Compiler {
             self.advance();
             match tok {
                 Tok::Fn => {
-                    self.write_fn(f);
-                    f += 1;
+                    f = self.write_next(f);
                 }
                 Tok::Trait => {
                     f = self.global_ty[self.num as usize] - IS_TRAIT;
@@ -729,8 +819,7 @@ impl Compiler {
                     while !self.take(Tok::RBrace) {
                         self.take(Tok::Pub);
                         self.expect(Tok::Fn);
-                        self.write_fn(f);
-                        f += 1;
+                        f = self.write_next(f);
                     }
                     self.this = UNIT;
                 }
@@ -750,7 +839,7 @@ impl Compiler {
     fn write_made(&mut self, g: u16) {
         let i = g as usize;
         let f = (self.fn_taken[i] - MADE) as usize;
-        let more = (self.fn_first[i] + self.fn_params[i]) as usize;
+        let more = (self.fn_first[i] + self.takes(i)) as usize;
         let file = self.fn_name[f] >> 12;
         let mut first = self.param_ty[more + 1];
         self.this = self.param_ty[more];
@@ -770,6 +859,17 @@ impl Compiler {
         self.impl_tps = 0;
     }
 
+    // Write the next fn of the source. The prelude's can be in between, when it was read in the
+    // middle of noting what there is.
+    fn write_next(&mut self, f: u16) -> u16 {
+        let mut f = f;
+        while self.fn_at[f as usize] == TEMPLATE && self.fn_name[f as usize] >> 12 == PRELUDE {
+            f += 1;
+        }
+        self.write_fn(f);
+        f + 1
+    }
+
     fn write_fn(&mut self, f: u16) {
         let i = f as usize;
         if self.fn_at[i] == TEMPLATE {
@@ -783,10 +883,18 @@ impl Compiler {
             from = (self.fn_taken[i] - MADE) as usize;
         }
         self.taken_from = self.fn_taken[from];
-        // the one after the last fn of the source can be a made one
-        self.taken_to = self.fn_taken[from + 1];
-        if self.taken_to >= MADE {
+        // They go on to where those of the next fn start. The prelude's functions can come in
+        // between, and have none. The one after the last fn of the source can be a made one.
+        let mut next = from + 1;
+        while next < self.fns as usize && self.fn_at[next] == TEMPLATE && self.fn_name[next] >> 12 == PRELUDE {
+            next += 1;
+        }
+        self.taken_to = self.fn_taken[next];
+        if next >= self.fns as usize || self.taken_to >= MADE {
             self.taken_to = self.taken;
+        }
+        if self.fn_name[from] >> 12 == PRELUDE {
+            self.taken_to = self.taken_from;
         }
         self.f = f;
         self.in_main = f == self.main;
@@ -826,10 +934,15 @@ impl Compiler {
             if self.this_used {
                 self.emit(PU | THIS);
             }
-            let mut r = if light { 0 } else { VARS };
-            while r >= self.vars_most {
-                self.emit(PU | r);
-                r -= 1;
+            // Many fns start alike: they save the same registers, and take as many arguments.
+            // That is written once, and called.
+            let count = if light { 0 } else { VARS + 1 - self.vars_most };
+            let shared = self.calls && !self.this_used && count + self.moves > 2;
+            if shared {
+                let k = (count * 5 + self.moves) as usize;
+                self.saves[k] = self.jump(CX, self.saves[k]);
+            } else {
+                self.save(count, self.moves);
             }
             if self.frame_most != 0 {
                 self.emit_a(AI, SP, 256 - self.frame_most);
@@ -839,6 +952,16 @@ impl Compiler {
         self.point(self.fn_at[i], place);
         self.fn_at[i] = PLACED | place;
         self.drop_types(types);
+    }
+
+    // Save this many registers for variables, and take this many arguments to them.
+    fn save(&mut self, count: u16, moves: u16) {
+        for n in 0..count {
+            self.emit(PU | VARS - n);
+        }
+        for n in 0..moves {
+            self.emit_bc(MV, VARS - n, FIRST + n);
+        }
     }
 
     // The types that a fn made for itself are not needed after it, but for the ones that
@@ -883,6 +1006,7 @@ impl Compiler {
         self.frame_most = 0;
         self.calls = false;
         self.this_used = false;
+        self.moves = 0;
         self.checked = 0;
         self.locals = 0;
         self.moved = 0;
@@ -939,7 +1063,7 @@ impl Compiler {
     pub fn arguments(&self, i: usize) -> u16 {
         let result = self.fn_result[i];
         let wide = !self.one[result as usize] && result != UNIT && result != NEVER;
-        self.fn_params[i] + if wide { 1 } else { 0 } - if self.fn_self[i] { 1 } else { 0 }
+        self.takes(i) + if wide { 1 } else { 0 } - if self.has_self(i) { 1 } else { 0 }
     }
 
     // Take the arguments out of the registers they came in.
@@ -1005,6 +1129,12 @@ impl Compiler {
 
     fn put_argument(&mut self, from: u16, place: Val) {
         if let Val::Var(r) = place {
+            // The first argument to the first register for variables, and so on: that is done
+            // where the fn starts, which is written after it.
+            if r + from == VARS + FIRST && r > LAST && self.moves == from - FIRST {
+                self.moves += 1;
+                return;
+            }
             self.emit_bc(MV, r, from);
         } else {
             self.put(from, place);

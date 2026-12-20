@@ -51,7 +51,7 @@ impl Compiler {
             self.add_type(shape, inner, count, size * count);
             let i = t as usize;
             self.one[i] = false;
-            self.can_compare[i] = false;
+            self.can_compare[i] = self.can_compare[inner as usize] && size != 0;
             self.can_copy[i] = self.can_copy[inner as usize];
             self.has_ref[i] = self.has_ref[inner as usize];
         } else {
@@ -73,8 +73,12 @@ impl Compiler {
                 self.global_val[i]
             }
             NOTHING => {
-                if self.noted {
-                    self.fail(Why::Type);
+                if self.noted && self.file != PRELUDE {
+                    if self.prelude {
+                        self.fail(Why::Type);
+                    }
+                    self.load_prelude();
+                    return self.named_type(name);
                 }
                 let t = self.add_type(Shape::Named, self.file, 0, 0);
                 self.count[t as usize] = self.at;
@@ -118,6 +122,9 @@ impl Compiler {
             self.count[i] = self.at;
             self.size[i] = self.derives | if shape == Shape::Enum { IS_ENUM } else { 0 };
             self.derives = 0;
+            if shape == Shape::Enum && self.file == PRELUDE {
+                self.bare_variants(t);
+            }
             self.skip_past_braces();
             return NONE;
         }
@@ -125,6 +132,29 @@ impl Compiler {
         self.derived(t, self.derives);
         self.derives = 0;
         t
+    }
+
+    // The variants of an enum in the prelude are known by their names alone, like Some and None.
+    fn bare_variants(&mut self, t: u16) {
+        let mark = self.mark();
+        self.until_brace();
+        let mut depth = 0u16;
+        while depth != 0 || self.tok != Tok::RBrace {
+            match self.tok {
+                Tok::LParen => depth += 1,
+                Tok::RParen => depth -= 1,
+                Tok::Name => {
+                    let n = self.num as usize;
+                    if depth == 0 && self.global_ty[n] & KIND == NOTHING {
+                        self.global_ty[n] = IS_VARIANT | self.home();
+                        self.global_val[n] = t;
+                    }
+                }
+                _ => {}
+            }
+            self.advance();
+        }
+        self.reread(&mark);
     }
 
     fn derived(&mut self, t: u16, derives: u16) {
@@ -334,6 +364,12 @@ impl Compiler {
     pub fn check_types(&mut self) {
         for t in FIRST_TYPE..self.types {
             if self.shape[t as usize] == Shape::Named {
+                // it may be in the prelude
+                if !self.prelude {
+                    self.load_prelude();
+                    self.check_types();
+                    return;
+                }
                 self.file = self.inner[t as usize];
                 self.fail_at(Why::Type, self.count[t as usize]);
             }
@@ -441,6 +477,10 @@ impl Compiler {
             }
         }
         let t = self.named_type(name);
+        // one with type parameters that isn't known may be in the prelude
+        if self.shape[t as usize] == Shape::Named && self.tok == Tok::Less && !self.prelude {
+            self.load_prelude();
+        }
         if self.shape[t as usize] == Shape::Template {
             return self.made_type(t, hint);
         }
@@ -598,7 +638,7 @@ impl Compiler {
             if self.member_of[m as usize] == of {
                 return m;
             }
-            m = self.member_next[m as usize];
+            m = self.member_link[m as usize] & 0x3FF;
         }
         0
     }
@@ -618,6 +658,11 @@ impl Compiler {
         m
     }
 
+    // How many payloads a variant has. Of a field or method: where it can be seen.
+    pub fn payloads_of(&self, m: usize) -> u16 {
+        self.member_link[m] >> 10
+    }
+
     pub fn add_member(&mut self, ty: u16, name: u16, kind: Member, at: u16) -> u16 {
         if self.find_member(ty, name, kind) != 0 {
             self.fail(Why::Twice);
@@ -629,7 +674,7 @@ impl Compiler {
         }
         self.member_of[m] = ty | (kind as u16) << 8;
         let last = self.name_member[name as usize];
-        self.member_next[m] = last & 0xFFF;
+        self.member_link[m] = last & 0xFFF;
         self.member_at[m] = at;
         self.name_member[name as usize] = last & 0xF000 | m as u16;
         m as u16
@@ -689,7 +734,6 @@ impl Compiler {
     }
 
     fn struct_body(&mut self, t: u16) {
-        self.can_compare[t as usize] = false;
         self.one[t as usize] = false;
         self.expect(Tok::LBrace);
         let mut at = 0;
@@ -701,8 +745,8 @@ impl Compiler {
             self.expect(Tok::Colon);
             let ty = self.part_type();
             self.add_part(t, ty);
-            self.member_ty[m as usize] = ty;
-            self.member_info[m as usize] = order | self.home();
+            self.member_ty[m as usize] = ty | order << 8;
+            self.member_link[m as usize] |= self.home() << 2;
             order += 1;
             let size = self.size[ty as usize];
             if size > 0x7FFF - at {
@@ -736,19 +780,19 @@ impl Compiler {
         while !self.take(Tok::RBrace) {
             let name = self.expect_name();
             let m = self.add_member(t, name, Member::Variant, n) as usize;
-            self.member_ty[m] = self.payloads;
             let mut size = 0;
             let mut count = 0;
+            // a type in it may be made here, with payloads of its own, so these wait
+            let mut parts = [0u16; 6];
             if self.take(Tok::LParen) {
                 while !self.take(Tok::RParen) {
                     let ty = self.part_type();
                     self.add_part(t, ty);
                     size += self.size[ty as usize];
-                    if self.payloads as usize >= PAYLOADS || size > 100 {
+                    if count == 6 || size > 100 {
                         self.fail(Why::TooMany);
                     }
-                    self.payload_ty[self.payloads as usize] = ty;
-                    self.payloads += 1;
+                    parts[count] = ty;
                     count += 1;
                     if !self.take(Tok::Comma) {
                         self.expect(Tok::RParen);
@@ -759,7 +803,15 @@ impl Compiler {
                     self.fail(Why::NotYet);
                 }
             }
-            self.member_info[m] = count;
+            self.member_ty[m] = self.payloads;
+            for i in 0..count {
+                if self.payloads as usize >= PAYLOADS {
+                    self.fail(Why::TooMany);
+                }
+                self.payload_ty[self.payloads as usize] = parts[i];
+                self.payloads += 1;
+            }
+            self.member_link[m] |= (count as u16) << 10;
             if size > most {
                 most = size;
             }
@@ -776,8 +828,5 @@ impl Compiler {
         self.count[i] = n;
         self.size[i] = most + 1;
         self.one[i] = most == 0;
-        if most != 0 {
-            self.can_compare[i] = false;
-        }
     }
 }

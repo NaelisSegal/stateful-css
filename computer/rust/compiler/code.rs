@@ -308,6 +308,7 @@ impl Compiler {
         self.forget(mark.pc);
         self.filled_to = 0;
         self.returns = self.before(self.returns);
+        self.heaps = self.before(self.heaps);
         self.breaks = self.before(self.breaks);
         self.continues = self.before(self.continues);
         for n in 0..17 {
@@ -374,7 +375,14 @@ impl Compiler {
 
     fn access_at(&mut self, op: u16, reg: u16, base: u16, n: u16) {
         if n < 16 {
+            // what was only just written from this register is still in it
+            if op == LD && self.stored == self.pc && self.landed != self.pc && load(OUT + self.pc - 1) == ST | reg << 8 | base << 4 | n {
+                return;
+            }
             self.emit_abc(op, reg, base, n);
+            if op == ST {
+                self.stored = self.pc;
+            }
         } else {
             self.sum(1, base, 0, n);
             self.emit_abc(op, reg, 1, 0);
@@ -496,6 +504,23 @@ impl Compiler {
     // Copying up to 16 words from R2 to R3, with a place to come in for each number of them. CP
     // would take up a whole step of the computer.
     pub fn write_copier(&mut self) {
+        if self.copies[0] != 0 {
+            // Are the R3 words at R1 the same as those at R2? Then R3 is 0 after this.
+            self.point(self.copies[0], self.pc);
+            self.emit(PU | 4);
+            self.emit(PU | 5);
+            self.emit_abc(LD, 4, 1, 0);
+            self.emit_abc(LD, 5, 2, 0);
+            self.emit_bc(BN, 4, 5);
+            self.emit(ORIGIN + self.pc + 5);
+            self.emit_a(AI, 1, 1);
+            self.emit_a(AI, 2, 1);
+            self.emit_a(AI, 3, 0xFF);
+            self.emit(NZ | 3 << 8 | 0xF8);
+            self.emit(PO | 5);
+            self.emit(PO | 4);
+            self.emit(RT);
+        }
         let mut most = 16;
         while most > 3 && self.copies[most] == 0 {
             most -= 1;
@@ -549,7 +574,7 @@ impl Compiler {
             return self.new_place(ty);
         }
         // a fn without self has THIS for a variable too, as the last one
-        let spare = self.last == LAST && !self.fn_self[self.f as usize];
+        let spare = self.last == LAST && !self.has_self(self.f as usize);
         if self.vars == if spare { LAST } else { self.last + 1 } {
             return self.new_local(1);
         }

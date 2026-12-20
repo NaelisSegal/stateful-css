@@ -37,8 +37,11 @@ export function result(m, files, place = alone) {
   if (why) return { error: reasons[why], at, file: path.basename(files[file]), line: fs.readFileSync(files[file], 'latin1').slice(0, at).split('\n').length };
   return { code: m.slice(place.OUT, place.OUT + length), data, fns: m.slice(place.OUT + length, place.OUT + length + 300) };
 }
+// The prelude is the text file whose number place.rs gives.
+export const prelude = path.join(home, 'prelude.rs');
+export const withPrelude = (files, place = alone) => { const all = [...files]; while (all.length < place.PRELUDE) all.push(''); all[place.PRELUDE] = prelude; return all; };
 export function compile(file, by = usual, files = sources(file)) {
-  const out = path.join(tmp, 'out');
-  execFileSync(by.exe, { env: { MACHINE_TEXT: files.join(':'), MACHINE_OUT: out } });
-  return result(words(out), files, by.place);
+  const out = path.join(tmp, 'out'), all = withPrelude(files, by.place);
+  execFileSync(by.exe, { env: { MACHINE_TEXT: all.join(':'), MACHINE_OUT: out } });
+  return result(words(out), all, by.place);
 }
