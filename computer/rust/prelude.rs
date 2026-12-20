@@ -138,10 +138,18 @@ impl<T, E> Result<T, E> {
 
 // The free memory starts after the program's own and goes up, towards the stack. What was
 // given is not taken back.
+// Where that memory ends, or 0 if it goes on up to the stack. An operating system has its own
+// copy of this file with another number here.
+const HEAP_END: u16 = 0;
+
 fn alloc(words: u16) -> u16 {
     let here = [0u16; 1];
     let at = load(heap());
-    if words > cast::<u16>(&here) - at - 64 {
+    let mut end = HEAP_END;
+    if end == 0 {
+        end = cast::<u16>(&here) - 64;
+    }
+    if words > end - at {
         panic!();
     }
     store(heap(), at + words);

@@ -157,6 +157,12 @@ wrong.push(
   ['struct A { a: u16 }\nfn main() { let a = Some(A { a: 1 }); if a == None {} }', 'Mismatch'], ['fn main() { let a: Option<u16> = Ok(1); }', 'Mismatch NoType'],
   ['fn main() { let a = Some(1u16); let b: u16 = a; }', 'Mismatch'], ['fn main() { let a: Option<u16> = None; a.unwrap_or(true); }', 'Mismatch'],
   ['fn main() { let a = [1u16, 2]; let b = [1u16, 2, 3]; if a == b {} }', 'Mismatch'], ['fn main() { nothing!(); }', 'Unknown'],
+  // Box, Vec and String
+  ['fn main() { let v: Vec<u16> = Vec::new(); v.push(1); }', 'NotMut'], ['fn main() { let mut v: Vec<u16> = Vec::new(); v.push(true); }', 'Mismatch'],
+  ['fn main() { let mut v: Vec<u16> = Vec::new(); v.push(1); let w = v; v.push(2); }', 'Moved'], ['fn main() { let b = Box::new(1u16); let c = b; let d = *b; }', 'Moved'],
+  ['fn main() { let mut v: Vec<u16> = Vec::new(); v.push(1); for x in &v { *x = 2; } }', 'NotMut'], ['fn main() { let v: Vec<u16> = Vec::new(); for x in v {} let n = v.len(); }', 'Moved'],
+  ['fn main() { let s = String::new(); s.push(\'a\'); }', 'NotMut'], ['fn main() { let mut s = String::new(); s.push_str(1); }', 'Mismatch'],
+  ['fn main() { let a = [1u16, 2]; for x in a.len() {} }', 'Mismatch'], ['fn main() { let v: Vec<u16> = Vec::new(); let x: bool = v[0]; }', 'Mismatch'],
 );
 if (!only.length || only.includes('wrong')) {
   const file = path.join(tmp, 'wrong.rs'), head = `#[path = "${home}/machine.rs"] mod machine; use machine::*; `, odd = [];

@@ -39,7 +39,14 @@ export function result(m, files, place = alone) {
 }
 // The prelude is the text file whose number place.rs gives.
 export const prelude = path.join(home, 'prelude.rs');
-export const withPrelude = (files, place = alone) => { const all = [...files]; while (all.length < place.PRELUDE) all.push(''); all[place.PRELUDE] = prelude; return all; };
+// A place with HEAP_END has its own copy, where the memory a program can ask for ends there.
+export const preludeText = place => { const s = fs.readFileSync(prelude, 'utf8'), from = 'const HEAP_END: u16 = 0;'; assert.ok(s.includes(from)); return place.HEAP_END ? s.replace(from, `const HEAP_END: u16 = ${place.HEAP_END};`) : s; };
+export const withPrelude = (files, place = alone) => {
+  const all = [...files]; while (all.length < place.PRELUDE) all.push('');
+  all[place.PRELUDE] = prelude;
+  if (place.HEAP_END) { all[place.PRELUDE] = path.join(tmp, `prelude${place.HEAP_END}.rs`); fs.writeFileSync(all[place.PRELUDE], preludeText(place)); }
+  return all;
+};
 export function compile(file, by = usual, files = sources(file)) {
   const out = path.join(tmp, 'out'), all = withPrelude(files, by.place);
   execFileSync(by.exe, { env: { MACHINE_TEXT: all.join(':'), MACHINE_OUT: out } });

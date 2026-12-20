@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Writes boot.hex and library.rs, with the small Rust compiler built by rustc.
+// Writes boot.hex, library.rs and prelude.rs, with the small Rust compiler built by rustc.
 //
 //   node computer/os/seed.mjs
 //
@@ -8,7 +8,7 @@
 // lines of os.rs that say what there is, and the address of each function.
 import fs from 'node:fs';
 import path from 'node:path';
-import { compile, build } from '../tests/rust-build.mjs';
+import { compile, build, preludeText } from '../tests/rust-build.mjs';
 
 const here = f => path.join(import.meta.dirname, f);
 const system = fs.readFileSync(here('main.rs'), 'utf8'), shared = fs.readFileSync(here('os.rs'), 'utf8');
@@ -30,8 +30,8 @@ const library = lines.map(l => l.padEnd(47) + '\n').join('');
 
 // The compiler for the programs here: they are at another place, and small.
 export const place = {
-  ORIGIN: at.PROGRAM, REPORT: at.REPORT, SOURCE: at.SOURCE, OUT: at.PROGRAM, MOST: at.PROGRAM_END - at.PROGRAM, LIBRARY: 1,
-  NAMES: 340, TYPES: 40, MEMBERS: 90, PAYLOADS: 16, FNS: 70, PARAMS: 130, TAKEN: 16, LOCALS: 40, STRINGS: 50, FIXES: 120,
+  ORIGIN: at.PROGRAM, REPORT: at.REPORT, SOURCE: at.SOURCE, OUT: at.PROGRAM, MOST: at.PROGRAM_END - at.PROGRAM, LIBRARY: 1, PRELUDE: 5, HEAP_END: at.PROGRAM_END,
+  NAMES: 520, TYPES: 60, MEMBERS: 180, PAYLOADS: 24, FNS: 150, PARAMS: 180, TAKEN: 16, LOCALS: 40, STRINGS: 50, FIXES: 120,
 };
 export const user = build(place);
 const inside = build({ ORIGIN: at.COMPILER }), compiler = ok(compile(user.main, inside), 'The compiler');
@@ -41,5 +41,6 @@ if (import.meta.main) {
   if (end > at.REPORT) throw Error('The compiler is too long');
   const rows = code => Array.from({ length: Math.ceil(code.length / 16) }, (_, i) => Array.from(code.slice(16 * i, 16 * i + 16), w => w.toString(16).padStart(4, '0')).join(' ') + '\n').join('');
   fs.writeFileSync(here('library.rs'), library);
+  fs.writeFileSync(here('prelude.rs'), preludeText(place));
   fs.writeFileSync(here('boot.hex'), `${rows(os.code)}@${at.COMPILER.toString(16)}\n${rows(compiler.code)}`);
 }

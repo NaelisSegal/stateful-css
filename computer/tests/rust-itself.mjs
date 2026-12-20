@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { compile, sources, result, alone, home } from './rust-build.mjs';
+import { compile, sources, result, alone, home, withPrelude } from './rust-build.mjs';
 import { cpu } from './processor.mjs';
 import { tab } from './tab.mjs';
 
@@ -34,7 +34,10 @@ if (changed) {
   assert.equal(s.split(from).length, 2);
   fs.writeFileSync(f, s.replace(from, 'self.fail(Why::NotPlace)'));
 }
-const files = sources(path.join(folder, 'source/compiler/main.rs')), texts = files.map(f => fs.readFileSync(f));
+// the prelude is the text file whose number place.rs gives, with empty ones before it
+const nothing = path.join(folder, 'empty.txt');
+fs.writeFileSync(nothing, '');
+const files = withPrelude(sources(path.join(folder, 'source/compiler/main.rs'))).map(f => f || nothing), texts = files.map(f => fs.readFileSync(f));
 fs.writeFileSync(path.join(folder, 'a.hex'), hex(A.code));
 execFileSync(process.execPath, [path.join(import.meta.dirname, '../c12-clock/build.mjs')], { env: { ...process.env, C12_OUT: folder, C12_BOOT: path.join(folder, 'a.hex'), C12_SOURCE: files.join(':') } });
 

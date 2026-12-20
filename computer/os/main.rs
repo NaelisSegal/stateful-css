@@ -4,8 +4,8 @@
 //   0000   this system, and its own memory
 //   1600   TABLE, a copy of the list of files, which a restart finds again
 //   1740   POOL, the files: for each its length, its characters, and two zeros
-//   2800   COMPILER, with its own memory up to 9AF0, where it leaves its report
-//   9B00   PROGRAM, what the compiler made, with its memory up to DCB0
+//   2800   COMPILER, with its own memory up to A340, where it leaves its report
+//   A350   PROGRAM, what the compiler made, with its memory up to DCB0
 //   DCE0   the screen
 //   E000   the stack, down from the top
 #[path = "../rust/machine.rs"]
@@ -18,9 +18,9 @@ const POOL: u16 = 0x1740;
 const KEPT: u16 = 0xC12F; // the first word of TABLE, when the rest is a copy
 const POOL_END: u16 = 0x2800;
 const COMPILER: u16 = 0x2800;
-const REPORT: u16 = 0x9AF0; // what went wrong, where, in which file, and how long the program is
-const SOURCE: u16 = 0x9AF5; // the text to compile
-const PROGRAM: u16 = 0x9B00;
+const REPORT: u16 = 0xA340; // what went wrong, where, in which file, and how long the program is
+const SOURCE: u16 = 0xA345; // the text to compile
+const PROGRAM: u16 = 0xA350;
 const PROGRAM_END: u16 = 0xDCB0;
 
 const FILES: usize = 24;

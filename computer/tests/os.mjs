@@ -177,11 +177,11 @@ const suites = {
   },
   // Everything in boot.hex comes out the same from the compiler when it runs on the processor.
   async image() {
-    const { compile, build, sources, result } = await import('./rust-build.mjs'), { user, at } = await import('../os/seed.mjs');
+    const { compile, build, sources, result, withPrelude } = await import('./rust-build.mjs'), { user, at } = await import('../os/seed.mjs');
     const { cpu } = await import('./processor.mjs'), { boot } = await import('./os-type.mjs');
     const say = [];
     for (const [what, by, main, from] of [['the system', build(), new URL('../os/main.rs', import.meta.url).pathname, 0], ['the compiler', build({ ORIGIN: at.COMPILER }), user.main, at.COMPILER]]) {
-      const files = sources(main), vm = cpu(compile(by.main).code, files.map(f => fs.readFileSync(f)));
+      const files = withPrelude(sources(main), by.place), vm = cpu(compile(by.main).code, files.map(f => f ? fs.readFileSync(f) : Buffer.alloc(0)));
       while (!vm.halt) vm.run(1000);
       const { code, error } = result(vm.m, files);
       assert.ok(!error, error); code.forEach((w, i) => assert.equal(boot[from + i], w, `${what}, word ${i}`));
@@ -197,6 +197,8 @@ const extra = [
   'use os::*;\n\nconst MINE: u16 = SCREEN + WIDE * 3;\n\nfn number(n: u16) {\n    store(MINE, n + 48);\n}\n\nfn main() {\n    number(7);\n    go(3, 5);\n    print("there");\n    halt();\n}\n',
   'fn main() {\n    print("no use");\n}\n',
   'use os::*;\n\nfn main() {\n    let a: u16 = 2\n    number(a);\n}\n',
+  // Option, Vec and String come from the prelude, which is a text file here too
+  'use os::*;\n\nfn half(n: u16) -> Option<u16> {\n    if n % 2 == 0 {\n        Some(n / 2)\n    } else {\n        None\n    }\n}\n\nfn main() {\n    let mut v: Vec<u16> = Vec::new();\n    for i in 0..10 {\n        if let Some(h) = half(i * 3) {\n            v.push(h);\n        }\n    }\n    let mut s = String::from("sum");\n    s.push(\' \');\n    print(s.as_str());\n    let mut sum = 0;\n    for x in &v {\n        sum += *x;\n    }\n    number(sum);\n}\n',
 ];
 const chosen = process.argv.slice(2);
 for (const name of chosen.length ? chosen : Object.keys(suites)) console.log(`${name}: ok, ${await suites[name]()}`);

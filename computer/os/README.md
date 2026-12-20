@@ -44,8 +44,13 @@ fn main() {
 `read_key`, `read_number`, `random` and the names of the keys. They are the system's own
 functions, so a program doesn't carry a copy. The examples are in [programs/](programs).
 
-A program gets about 16,800 words for its code and variables. Only one runs at a time, and nothing
-stops it from writing over the system or the files. Restart doesn't help then, but Undo does.
+`Option`, `Result`, `Box`, `Vec` and `String` are there too, from [prelude.rs](prelude.rs). A
+program that uses them takes longer to compile, as the compiler reads that file: about a
+million instructions for a small one.
+
+A program gets about 14,700 words for its code, its variables and what its `Vec`s hold. Only one
+runs at a time, and nothing stops it from writing over the system or the files. Restart doesn't help
+then, but Undo does.
 
 ## How it works
 
@@ -67,7 +72,7 @@ finding one is quick.
 ## Building and checking
 
 ```sh
-node computer/os/seed.mjs          # boot.hex and library.rs, with the compiler built by rustc
+node computer/os/seed.mjs          # boot.hex, library.rs, prelude.rs, with the compiler built by rustc
 node computer/os/build.mjs         # the page
 node computer/tests/os.mjs         # on the model: 20,000 random keys in the editor, files, programs
 node computer/tests/os-page.mjs    # the page against the model, in headless Chrome
