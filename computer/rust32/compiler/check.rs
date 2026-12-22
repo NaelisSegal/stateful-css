@@ -7,6 +7,7 @@ use flow::*;
 use code::*;
 use items::*;
 use borrow::*;
+use read::*;
 
 // What is noted of such a type, in `bound`
 const OPAQUE: u32 = 1;
@@ -46,6 +47,8 @@ pub fn op_with(name: u32) -> u32 {
         N_CMP => N_ORD,
         N_CLONE_FN => N_CLONE,
         N_DEFAULT_FN => N_DEFAULT,
+        N_SHOW => N_DISPLAY,
+        N_SHOW_DEBUG => N_DEBUG,
         _ => 0,
     }
 }
@@ -57,6 +60,8 @@ pub fn method_of(op: u32) -> u32 {
         N_ORD => N_CMP,
         N_CLONE => N_CLONE_FN,
         N_DEFAULT => N_DEFAULT_FN,
+        N_DISPLAY => N_SHOW,
+        N_DEBUG => N_SHOW_DEBUG,
         _ => op + 1,
     }
 }
@@ -90,6 +95,16 @@ pub fn derive_name(k: u32) -> u32 {
     }
 }
 
+// `<`, `^` or `>` in the { } of a format!
+fn side_of(c: u32) -> u32 {
+    match c {
+        60 => 1,
+        94 => 2,
+        62 => 3,
+        _ => 0,
+    }
+}
+
 pub fn has_output(op: u32) -> bool {
     op >= N_ADD && (op < N_NEG && op - N_ADD & 2 == 0 || op >= N_NEG && op <= N_INDEX)
 }
@@ -98,7 +113,7 @@ pub fn has_output(op: u32) -> bool {
 fn module_of(name: u32) -> u32 {
     match name {
         N_OPS | N_CMP | N_MEM | N_FMT => N_STD,
-        N_DEBUG => N_FMT,
+        N_DEBUG | N_DISPLAY | N_WRITE | N_FORMATTER_STD | N_ERROR_STD => N_FMT,
         N_ORDERING | N_MIN_FN | N_MAX_FN => N_CMP,
         N_SWAP | N_REPLACE | N_TAKE_FN => N_MEM,
         _ => if is_op(name) { N_OPS } else { 0 },
@@ -224,6 +239,13 @@ impl Compiler {
                 }
                 self.part_at = self.member_at[f];
                 self.part_ty = self.member_ty[f] & 0xFFF;
+                self.part_name = 0;
+                if m == 0 {
+                    self.part_name = self.name_of_member(f as u32);
+                    if self.part_name >= N_0 && self.part_name <= N_WORDS {
+                        self.part_name = 0;
+                    }
+                }
                 return true;
             }
             Shape::Tuple => {
@@ -234,6 +256,7 @@ impl Compiler {
                     at += self.size[self.tuple_part(t, k) as usize];
                 }
                 self.part_ty = self.tuple_part(t, n);
+                self.part_name = 0;
             }
             Shape::Enum => {
                 if n >= self.payloads_of(m) {
@@ -245,11 +268,451 @@ impl Compiler {
                     at += self.size[self.payload_ty[k as usize] as usize];
                 }
                 self.part_ty = self.payload_ty[first as usize];
+                self.part_name = self.payload_name[first as usize];
             }
             _ => return false,
         }
         self.part_at = at;
         true
+    }
+
+    // The name that has this member.
+    fn name_of_member(&self, m: u32) -> u32 {
+        for n in 1..self.names + 1 {
+            let mut k = self.name_member[n as usize] & 0xFFF;
+            while k != 0 {
+                if k == m {
+                    return n;
+                }
+                k = self.member_link[k as usize] & 0xFFF;
+            }
+        }
+        0
+    }
+
+    // A name as text.
+    fn name_text(&mut self, name: u32) -> Expr {
+        let mut text = plain(Val::Reg(self.after_fn(name, NAME)), STR);
+        text.from = 1;
+        text
+    }
+
+    // `__name(self)` in a derive: the name of a struct, or that of the variant it is.
+    fn own_name(&mut self, ty: u32) -> Expr {
+        self.expect(Tok::LParen);
+        let e = self.inside();
+        self.expect(Tok::RParen);
+
+        if self.shape[ty as usize] != Shape::Enum {
+            let of = if self.is_made(ty) && self.shape[ty as usize] == Shape::Struct { self.inner[ty as usize] } else { ty };
+            for n in 1..self.names + 1 {
+                let is = self.global_ty[n as usize];
+                if is & KIND == IS_TYPE && is & ALIAS == 0 && self.global_val[n as usize] == of {
+                    return self.name_text(n);
+                }
+            }
+            return self.name_text(0);
+        }
+        let e = self.follow_all(e);
+        let top = self.top;
+        let r = self.new_reg();
+        self.fetch(r, e.val);
+        let place = self.new_local(1);
+        let mut done = 0;
+        for m in 1..self.members as usize + 1 {
+            if self.member_of[m] != ty | (Member::Variant as u32) << 12 {
+                continue;
+            }
+            let no = self.jump_if(r, self.member_at[m], false, 0);
+            let name = self.name_of_member(m as u32);
+            let text = self.name_text(name);
+            let of = self.to_reg(text);
+            self.put(of, place);
+            self.top = r;
+            done = self.jump_on(done);
+            self.land(no);
+        }
+        self.land(done);
+        self.top = top;
+        let mut text = plain(place, STR);
+        text.from = 1;
+        text
+    }
+
+    // ---- format! ----
+
+    // A fmt() in an impl of Display or Debug has a name that says which.
+    pub fn fmt_name(&self, name: u32) -> u32 {
+        if name == N_FMT && (self.op == N_DISPLAY || self.op == N_DEBUG) { method_of(self.op) } else { name }
+    }
+
+    // The piece of text that an argument is.
+    pub fn piece(&mut self) -> Expr {
+        let mut text = plain(Val::Reg(self.after_fn(self.piece_at, self.piece_file | PIECE)), STR);
+        text.from = 1;
+        text
+    }
+
+    // A value of one word gets a place in the frame.
+    fn kept(&mut self, e: Expr, base: u32) -> Expr {
+        let place = self.new_local(1);
+        let r = self.to_reg(e);
+        self.put(r, place);
+        self.top = base;
+        let mut all = plain(place, e.ty);
+        all.from = e.from;
+        all
+    }
+
+    // Call a method of the Formatter, with the argument that is ready.
+    fn tell(&mut self, to: Expr, name: u32) -> Expr {
+        let base = self.top;
+        self.by_method(to, name, base, READY)
+    }
+
+    // And without one
+    fn ask(&mut self, to: Expr, name: u32) -> Expr {
+        self.bare = true;
+        let base = self.top;
+        self.by_method(to, name, base, 0)
+    }
+
+    fn say(&mut self, to: Expr, name: u32, n: u32, ty: u32) {
+        self.ready = plain(Val::Const(n), ty);
+        self.tell(to, name);
+    }
+
+    // `format!("a {} b", x)`, `write!(to, ..)` or `writeln!(to, ..)`, after the (. All arguments are
+    // worked out first, and each value has a place in the frame with its address. Then a Formatter is
+    // told of the pieces and values one by one.
+    pub fn format(&mut self, name: u32) -> Expr {
+        if !self.prelude {
+            self.load_prelude();
+        }
+        let base = self.top;
+        self.want = NONE;
+        let mut out = plain(Val::Unit, UNIT); // the String that it goes in
+        let mut to = out;
+        if name != N_FORMAT {
+            let e = self.inside();
+            let ty = self.behind(e.ty);
+            let of = if ty == self.named_type(N_FORMATTER) { ty } else if self.is_made_string(ty) && self.is_brought(N_WRITE) { ty } else {
+                self.fail(Why::NotYet);
+            };
+            let want = self.make_type(Shape::RefMut, of, 0);
+            let is = self.real(e.ty);
+            let e = if self.is_ref(is) { self.receiver(e, want) } else { self.reference(e, true) };
+            to = self.kept(e, base);
+            if self.is_made_string(ty) {
+                out = to;
+            }
+        }
+        if name == N_FORMAT || out.ty != UNIT {
+            let of = self.named_type(N_FORMATTER);
+            let f = self.find_method(of, N_NEW_ONE);
+            self.of_type = of;
+            self.bare = true;
+            let e = self.call(f, plain(Val::Unit, UNIT), self.top);
+            let e = self.reference(e, true);
+            to = self.kept(e, base);
+        }
+        let mut args = [plain(Val::Unit, UNIT); 10];
+        let mut names = [0u32; 10];
+        let mut n = 0;
+        let mut at = 0;
+        let file = self.file;
+        if name != N_WRITELN || self.tok != Tok::RParen {
+            if name != N_FORMAT {
+                self.expect(Tok::Comma);
+            }
+            at = self.num;
+            // rustc has to see the text
+            self.expect(Tok::Str);
+        }
+        while self.take(Tok::Comma) {
+            if self.tok == Tok::RParen {
+                break;
+            }
+            if n == 10 {
+                self.fail(Why::TooMany);
+            }
+            let mark = self.mark();
+            if self.tok == Tok::Name {
+                names[n] = self.num;
+                self.advance();
+                if !self.take(Tok::Assign) {
+                    names[n] = 0;
+                    self.reread(&mark);
+                }
+            }
+            for k in 0..n {
+                if names[k] != 0 && names[k] == names[n] || names[k] != 0 && names[n] == 0 {
+                    self.fail(Why::Arguments);
+                }
+            }
+            let e = self.inside();
+            args[n] = self.shown(e, base);
+            n += 1;
+        }
+        self.expect(Tok::RParen);
+        let after = self.mark();
+        if name != N_FORMAT && out.ty == UNIT {
+            self.ask(to, N_BEGIN);
+        }
+        let mut used = 0; // a bit for each argument
+        let mut count = 0; // how many {} there were
+        let mut told = false; // it was said how to show something
+        let mut some = false;
+        let mut next = at;
+        while at != 0 {
+            self.choose(file);
+            self.next = next;
+            let c = self.string_char();
+            if (c == 123 || c == 125) && text(self.next) == c {
+                self.next += 1;
+            } else if c == 123 || c == 125 || c == 4294967295 {
+                let open = self.next;
+                if some {
+                    self.piece_at = at;
+                    self.piece_file = file;
+                    self.tell(to, N_PIECE);
+                    self.piece_at = 0;
+                }
+                if c == 125 {
+                    self.fail(Why::Expected);
+                }
+                if c != 123 {
+                    break;
+                }
+                // which one it is
+                let mut e = plain(Val::Unit, UNIT);
+                self.choose(file);
+                self.next = open;
+                let mut k = self.which(&names, n);
+                if k == n as u32 {
+                    e = self.caught(base);
+                } else if k == NONE {
+                    k = count;
+                    count += 1;
+                }
+                if k > n as u32 || k == n as u32 && e.ty == UNIT {
+                    self.fail(Why::Arguments);
+                }
+                if k < n as u32 {
+                    used |= 1 << k;
+                    e = args[k as usize];
+                }
+                let how = self.how(to, &names, &args, n, told, base, file);
+                told = how.1;
+                used |= how.2;
+                next = self.next;
+                self.ready = e;
+                self.tell(to, how.0);
+                at = next;
+                some = false;
+                continue;
+            }
+            some = true;
+            next = self.next;
+        }
+        self.choose(self.file);
+        self.reread(&after);
+        if used != (1u32 << n) - 1 {
+            self.fail(Why::Arguments);
+        }
+        if name == N_WRITELN {
+            self.ask(to, N_LINE);
+        }
+        self.top = base;
+        if name == N_FORMAT {
+            return self.ask(to, N_ALL_TEXT);
+        }
+        if out.ty == UNIT {
+            return self.ask(to, N_END);
+        }
+        self.ready = to;
+        self.tell(out, N_WRITE_OUT)
+    }
+
+    // A reference to what is shown.
+    fn shown(&mut self, e: Expr, base: u32) -> Expr {
+        let ty = self.real(e.ty);
+        if self.shape[ty as usize] == Shape::Slice || ty == UNIT || ty == NEVER {
+            self.fail(Why::NotYet);
+        }
+        let e = self.reference(e, false);
+        self.kept(e, base)
+    }
+
+    // After a { or before a $: the number of the argument. NONE if nothing is there, and `n` if it is a
+    // name that isn't among them, which is in `num` then.
+    fn which(&mut self, names: &[u32], n: usize) -> u32 {
+        let mut c = text(self.next);
+        if is_digit(c) {
+            let mut k = 0;
+            while is_digit(c) {
+                k = k * 10 + c - 48;
+                if k > 65535 {
+                    self.fail(Why::Number);
+                }
+                self.next += 1;
+                c = text(self.next);
+            }
+            return if k >= n as u32 { n as u32 + 1 } else { k };
+        }
+        if !is_letter(c) {
+            return NONE;
+        }
+        self.advance();
+        if self.tok != Tok::Name {
+            self.fail(Why::Expected);
+        }
+        for k in 0..n {
+            if names[k] == self.num {
+                return k as u32;
+            }
+        }
+        n as u32
+    }
+
+    // The value of a variable, or a const, whose name is in the text.
+    fn caught(&mut self, base: u32) -> Expr {
+        let next = self.next;
+        let name = self.num;
+        let at = self.at;
+        self.tok = Tok::Comma;
+        self.want = NONE;
+        let e = self.name(name, at);
+        let e = self.shown(e, base);
+        self.choose(self.file);
+        self.next = next;
+        e
+    }
+
+    // What comes after a : in a { }, and the }. The Formatter is told. Gives its method for that, whether
+    // something was said, and which arguments were used for it.
+    fn how(&mut self, to: Expr, names: &[u32], args: &[Expr], n: usize, told: bool, base: u32, file: u32) -> (u32, bool, u32) {
+        let mut name = N_ONE;
+        let mut spec = 0;
+        let mut fill = 0;
+        let mut wide = NONE;
+        let mut most = NONE;
+        let mut width = plain(Val::Unit, UNIT);
+        let mut used = 0;
+        let mut c = text(self.next);
+        if c == 58 {
+            self.next += 1;
+            let mut side = side_of(text(self.next + 1));
+            c = text(self.next);
+            if side != 0 {
+                if c == 92 || c == 34 || c == 123 || c == 125 || c < 32 || c > 126 {
+                    self.fail(Why::NotYet);
+                }
+                fill = c;
+                self.next += 2;
+            } else {
+                side = side_of(c);
+                if side != 0 {
+                    self.next += 1;
+                }
+            }
+            spec = side;
+            if text(self.next) == 43 {
+                spec += 4;
+                self.next += 1;
+            }
+            if text(self.next) == 35 {
+                spec += 8;
+                self.next += 1;
+            }
+            if text(self.next) == 48 && text(self.next + 1) != 36 {
+                spec += 16;
+                self.next += 1;
+            }
+            // the width: a number, or an argument with a $ after it
+            let mut end = self.next;
+            while is_letter(text(end)) || is_digit(text(end)) {
+                end += 1;
+            }
+            if end != self.next && text(end) == 36 {
+                let k = self.which(names, n);
+                if k > n as u32 {
+                    self.fail(Why::Arguments);
+                }
+                if k == n as u32 {
+                    width = self.caught(base);
+                } else {
+                    width = args[k as usize];
+                    used = 1 << k;
+                }
+                self.next = end + 1;
+            } else if is_digit(text(self.next)) {
+                wide = self.few();
+            }
+            if text(self.next) == 46 {
+                self.next += 1;
+                if !is_digit(text(self.next)) {
+                    self.fail(Why::NotYet);
+                }
+                most = self.few();
+            }
+            c = text(self.next);
+            self.next += 1;
+            name = match c {
+                63 => N_ONE_DEBUG,
+                120 => N_HEX,
+                88 => N_UPPER_HEX,
+                98 => N_BINARY,
+                111 => N_OCTAL,
+                _ => {
+                    self.next -= 1;
+                    N_ONE
+                }
+            };
+            if name == N_ONE_DEBUG && spec & 8 != 0 {
+                self.fail(Why::NotYet);
+            }
+        }
+        if text(self.next) != 125 {
+            self.fail(Why::NotYet);
+        }
+        self.next += 1;
+        let next = self.next;
+        let says = spec != 0 || wide != NONE || most != NONE || width.ty != UNIT;
+        if says || told {
+            self.say(to, N_SPEC, spec, U32);
+        }
+        if fill != 0 {
+            self.say(to, N_FILL, fill, CHAR);
+        }
+        if wide != NONE {
+            self.say(to, N_WIDE, wide, USIZE);
+        }
+        if width.ty != UNIT {
+            let e = self.follow_all(width);
+            self.check_value(e, USIZE);
+            self.ready = self.kept(e, base);
+            self.tell(to, N_WIDE);
+        }
+        if most != NONE {
+            self.say(to, N_MOST_OF, most, USIZE);
+        }
+        self.choose(file);
+        self.next = next;
+        (name, says, used)
+    }
+
+    // A small number in the text.
+    fn few(&mut self) -> u32 {
+        let mut n = 0;
+        while is_digit(text(self.next)) {
+            n = n * 10 + text(self.next) - 48;
+            if n > 65535 {
+                self.fail(Why::Number);
+            }
+            self.next += 1;
+        }
+        n
     }
 
     // The words of the prelude that a derive is written with. Self is the type.
@@ -262,6 +725,13 @@ impl Compiler {
         let ty = self.real(self.this);
         let is_enum = self.shape[ty as usize] == Shape::Enum;
         let plain_word = self.shape[ty as usize] == Shape::Word;
+        if name == N_NAME_OF {
+            return self.own_name(ty);
+        }
+        if name == N_FIELD {
+            self.skip_round();
+            return self.name_text(self.part_name);
+        }
         if name == N_TAG {
             self.expect(Tok::LParen);
             let e = self.inside();
@@ -628,6 +1098,9 @@ impl Compiler {
             while name >= N_STD && name <= N_FMT {
                 self.expect(Tok::PathSep);
                 let next = self.expect_name();
+                if name == N_FMT && next == N_RESULT {
+                    return N_FMT_RESULT;
+                }
                 if module_of(next) != name {
                     self.fail(Why::NotYet);
                 }
@@ -636,7 +1109,7 @@ impl Compiler {
         } else if !brought {
             return name;
         }
-        if name >= N_ORDERING && name <= N_TAKE_FN {
+        if name >= N_ORDERING && name <= N_ERROR_STD {
             return name - N_ORDERING + N_ORDER;
         }
         name
@@ -646,7 +1119,7 @@ impl Compiler {
     fn trait_name(&mut self) -> u32 {
         let name = self.expect_name();
         let is = self.of_std(name);
-        if is == name && (is == N_DEBUG || is_op(is)) && !self.is_trait(is) && !self.is_brought(is) {
+        if is == name && (is == N_DEBUG || is == N_DISPLAY || is_op(is)) && !self.is_trait(is) && !self.is_brought(is) {
             self.fail(Why::Unknown);
         }
         is
@@ -662,7 +1135,7 @@ impl Compiler {
         let word = self.num;
         self.advance();
         let name = self.of_std(word);
-        let known = self.is_trait(name) || name == N_ITERATOR || is_there_anyway(name) || is_op(name) && (name != word || self.is_brought(name));
+        let known = self.is_trait(name) || name == N_ITERATOR || is_there_anyway(name) || (is_op(name) || name == N_DEBUG || name == N_DISPLAY) && (name != word || self.is_brought(name));
         if !known {
             self.reread(&mark);
             return 0;
@@ -743,6 +1216,7 @@ impl Compiler {
             let mut gives = match op {
                 N_PARTIAL_EQ => BOOL,
                 N_PARTIAL_ORD | N_ORD => self.named_type(N_ORDER),
+                N_DISPLAY | N_DEBUG => self.named_type(N_FMT_RESULT),
                 _ => this,
             };
             if op == N_PARTIAL_ORD {
@@ -757,7 +1231,12 @@ impl Compiler {
             let own = self.make_type(Shape::Ref, this, 0);
             let mut good = self.takes(i) == takes && self.has_self(i) == (takes != 0) && self.fits_in(self.fn_result[i], gives);
             for k in 0..takes as usize {
-                good = good && self.real(self.param_ty[first + k]) == own;
+                let mut is = own;
+                if k == 1 && (op == N_DISPLAY || op == N_DEBUG) {
+                    is = self.named_type(N_FORMATTER);
+                    is = self.make_type(Shape::RefMut, is, 0);
+                }
+                good = good && self.real(self.param_ty[first + k]) == is;
                 if good && self.param_life[first + k] >> HALF & NAMED_ONES != 0 {
                     self.fail(Why::NotYet);
                 }
@@ -817,7 +1296,7 @@ impl Compiler {
 
     // `left` and what comes next, up to what binds less than `least`, given to a method.
     pub fn by_method(&mut self, left: Expr, name: u32, base: u32, least: u32) -> Expr {
-        let ty = self.real(left.ty);
+        let ty = self.behind(left.ty);
         self.operand = least;
         self.want = NONE;
         let f = self.find_method(ty, name);
@@ -1058,7 +1537,7 @@ impl Compiler {
         self.is_opaque(ty) && self.bound[ty as usize] & if self.file == PRELUDE { TOTAL } else { ORDERED } != 0
     }
 
-    fn is_opaque(&self, ty: u32) -> bool {
+    pub fn is_opaque(&self, ty: u32) -> bool {
         self.shape[ty as usize] == Shape::Struct && !self.is_made(ty) && self.bound[ty as usize] & OPAQUE != 0
     }
 
@@ -1250,7 +1729,7 @@ impl Compiler {
                     };
                 }
             }
-            N_DEBUG => if self.says(t, name) == false {
+            N_DEBUG | N_DISPLAY => if self.says(t, name) == false {
                 self.add_member(t, name, Member::Trait, 0);
             },
             N_DEFAULT => if self.says(t, name) == false {
@@ -1501,6 +1980,19 @@ impl Compiler {
             N_DEBUG => if self.is_opaque(ty) {
                 return self.says(ty, name);
             },
+            N_DISPLAY => {
+                if self.is_ref(ty) {
+                    return self.has_trait(self.inner[i], name);
+                }
+                if self.is_from(ty, N_BOX) {
+                    return self.has_trait(self.arg_of(ty, 0), name);
+                }
+                if self.is_opaque(ty) || self.says(ty, name) {
+                    return self.says(ty, name) && self.impl_holds(ty, name);
+                }
+                let m = if shape == Shape::Struct { self.own_method(ty, N_SHOW) } else { 0 };
+                return shape == Shape::Open || shape == Shape::Word && ty != UNIT || m != 0 && self.payloads_of(m as usize) & 15 == PRELUDE;
+            }
             N_DOUBLE_ENDED | N_EXACT_SIZE => {
                 if !self.iterates(ty) {
                     return false;
@@ -1531,6 +2023,10 @@ impl Compiler {
                 return self.fits(of, USIZE);
             }
             N_PARSED => {
+                if self.is_ref(ty) {
+                    // {:x} of a &u32
+                    return self.has_trait(self.inner[i], name);
+                }
                 if shape == Shape::Open || self.is_number(ty) {
                     return true;
                 }

@@ -110,6 +110,10 @@ impl Compiler {
         self.at = at;
         if is_letter(c) {
             self.next = at;
+            if c == 95 && text(at + 1) == 95 && self.file != PRELUDE {
+                // those are the names of what is in the prelude and not in std
+                self.fail(Why::NotYet);
+            }
             self.read_name(c);
         } else if is_digit(c) {
             self.next = at;

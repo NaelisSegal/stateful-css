@@ -46,7 +46,7 @@ export const library = write('library.rs',lines.map(l => l.padEnd(47) + '\n').jo
 const place = { ORIGIN:map.PROGRAM, REPORT:map.REPORT, SOURCE:map.SOURCE, OUT:map.PROGRAM,
   MOST:map.PROGRAM_END - map.PROGRAM, LIBRARY:1, PRELUDE:5, HEAP_END:map.PROGRAM_END,
   // The shell clears these tables on every compile. Keep more room for compiler code.
-  NAMES:768, TYPES:352, MEMBERS:640, FNS:500, PARAMS:1000, BINDS:704, FIXES:160,
+  NAMES:1024, TYPES:352, MEMBERS:1024, FNS:800, PARAMS:1200, BINDS:704, FIXES:160,
   NOTES:896, PATHS:320, HOMES:128, REGIONS:400, FLOWS:448 };
 // `user` is the compiler that runs there, built by rustc
 export const user = build(place);

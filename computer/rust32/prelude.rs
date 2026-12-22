@@ -1,4 +1,4 @@
-// as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while self Self static super crate _ u8 u32 usize bool char str u16 i8 i16 i32 isize machine main derive Clone Copy PartialEq len as_bytes text text_len text_file load store copy halt call key __int __signed __unsigned move where Fn FnMut FnOnce type Iterator __iterator IntoIterator FromIterator os allow path clone Option Result Vec Box String Item next into_iter IntoIter iter iter_mut __Range __RangeInclusive __IntoIter __Iter __IterMut __OptionIter as_str vec __RangeFrom Target __own __times __empty __by_ref __Any Eq PartialOrd Ord DoubleEndedIterator ExactSizeIterator Default Send Sync heap size_of cast __take panic assert wrapping_add wrapping_sub wrapping_mul wrapping_neg wrapping_div wrapping_rem wrapping_shl wrapping_shr MIN MAX BITS __slice Debug assert_eq assert_ne unreachable todo unimplemented matches inline must_use Sized __Derived __rank __each __part __build __tag __default eq partial_cmp default clamp __add __add_assign __cut __cut_to __cut_to_same __Pattern __Parsed __Ends __Ordering __min __max __swap __replace __taken std ops cmp mem fmt Ordering min max swap replace take Add add AddAssign add_assign Sub sub SubAssign sub_assign Mul mul MulAssign mul_assign Div div DivAssign div_assign Rem rem RemAssign rem_assign BitAnd bitand BitAndAssign bitand_assign BitOr bitor BitOrAssign bitor_assign BitXor bitxor BitXorAssign bitxor_assign Shl shl ShlAssign shl_assign Shr shr ShrAssign shr_assign Neg neg Not not Index index IndexMut index_mut Output 0 1 2 3 4 5 6 7 8 9 10 11
+// as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while self Self static super crate _ u8 u32 usize bool char str u16 i8 i16 i32 isize machine main derive Clone Copy PartialEq len as_bytes text text_len text_file load store copy halt call key __int __signed __unsigned move where Fn FnMut FnOnce type Iterator __iterator IntoIterator FromIterator os allow path clone Option Result Vec Box String Item next into_iter IntoIter iter iter_mut __Range __RangeInclusive __IntoIter __Iter __IterMut __OptionIter as_str vec __RangeFrom Target __own __times __empty __by_ref __Any Eq PartialOrd Ord DoubleEndedIterator ExactSizeIterator Default Send Sync heap size_of cast __take panic assert wrapping_add wrapping_sub wrapping_mul wrapping_neg wrapping_div wrapping_rem wrapping_shl wrapping_shr MIN MAX BITS __slice Debug assert_eq assert_ne unreachable todo unimplemented matches inline must_use Sized __Derived __rank __each __part __build __tag __default __name __field eq partial_cmp default clamp __add __add_assign __cut __cut_to __cut_to_same __Pattern __Parsed __Ends format write writeln to_string __show __debug __new __piece __spec __fill __wide __most __one __one_debug __hex __HEX __bits __octal __unit __line __begin __end __all __write __Ordering __min __max __swap __replace __taken __Formatter __Error __FmtResult std ops cmp mem fmt Ordering min max swap replace take Formatter Error Add add AddAssign add_assign Sub sub SubAssign sub_assign Mul mul MulAssign mul_assign Div div DivAssign div_assign Rem rem RemAssign rem_assign BitAnd bitand BitAndAssign bitand_assign BitOr bitor BitOrAssign bitor_assign BitXor bitxor BitXorAssign bitxor_assign Shl shl ShlAssign shl_assign Shr shr ShrAssign shr_assign Neg neg Not not Index index IndexMut index_mut Output Display Write 0 1 2 3 4 5 6 7 8 9 10 11
 // The line above is the compiler's: the words it knows, in the order of their numbers in main.rs.
 //
 // What a program can use without saying where it is from: Option, Result, Box, Vec and String. The compiler
@@ -545,6 +545,39 @@ impl<__Derived> __Derived {
     pub fn default() -> Self {
         __build(__default())
     }
+
+    pub fn __debug(&self, f: &mut __Formatter) -> __FmtResult {
+        let name = __name(self);
+        f.text.push_str(name);
+        let mut n = 0;
+        let mut named = false;
+        __each {
+            let field = __field(self);
+            named = field.len() != 0;
+            f.text.push_str(if n != 0 { ", " } else if named { " { " } else { "(" });
+            if named {
+                f.text.push_str(field);
+                f.text.push_str(": ");
+            }
+            (&self.__part).__debug(f)?;
+            n += 1;
+        };
+        if n != 0 {
+            f.text.push_str(if named { " }" } else if n == 1 && name.len() == 0 { ",)" } else { ")" });
+        }
+        Ok(())
+    }
+
+    // Only for a type parameter, while what uses it is checked.
+    pub fn __show(&self, f: &mut __Formatter) -> __FmtResult {
+        Ok(())
+    }
+
+    pub fn to_string(&self) -> String {
+        let mut f = __Formatter::__new();
+        f.__one(self);
+        f.__all()
+    }
 }
 
 // One value, somewhere else.
@@ -573,6 +606,14 @@ impl<T> Box<T> {
 
     pub fn cmp(&self, other: &Box<T>) -> __Ordering {
         (**self).cmp(&**other)
+    }
+
+    pub fn __show(&self, f: &mut __Formatter) -> __FmtResult {
+        (&**self).__show(f)
+    }
+
+    pub fn __debug(&self, f: &mut __Formatter) -> __FmtResult {
+        (&**self).__debug(f)
     }
 }
 
@@ -810,6 +851,28 @@ impl<T> Vec<T> {
 pub struct __ParseIntError {
     kind: u32,
 }
+impl __ParseIntError {
+    pub fn __show(&self, f: &mut __Formatter) -> __FmtResult {
+        f.pad(match self.kind {
+            0 => "cannot parse integer from empty string",
+            1 => "invalid digit found in string",
+            2 => "number too large to fit in target type",
+            _ => "number too small to fit in target type",
+        })
+    }
+
+    pub fn __debug(&self, f: &mut __Formatter) -> __FmtResult {
+        f.text.push_str("ParseIntError { kind: ");
+        f.text.push_str(match self.kind {
+            0 => "Empty",
+            1 => "InvalidDigit",
+            2 => "PosOverflow",
+            _ => "NegOverflow",
+        });
+        f.text.push_str(" }");
+        Ok(())
+    }
+}
 
 // Is b in a, from i on? There is room for it.
 fn __here(a: &[u8], b: &[u8], i: usize) -> bool {
@@ -994,12 +1057,266 @@ impl String {
             self.push(c);
         }
     }
+
+    pub fn __show(&self, f: &mut __Formatter) -> __FmtResult {
+        f.pad(self.as_str())
+    }
+
+    pub fn __debug(&self, f: &mut __Formatter) -> __FmtResult {
+        self.as_str().__debug(f)
+    }
+
+    // What write!() has written goes in here.
+    pub fn __write(&mut self, f: &mut __Formatter) -> __FmtResult {
+        self.push_str(f.text.as_str());
+        if f.bad { Err(__Error) } else { Ok(()) }
+    }
 }
 
 // ---- numbers ----
 
 // The methods that every number type has. `Self` is the type. wrapping_add and the like are in
 // the compiler.
+// What std::fmt has. format!() makes a Formatter, and calls __piece with each piece of its text and
+// __one with each value. Between those it is said how that is to be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub struct __Error;
+impl __Error {
+    pub fn __show(&self, f: &mut __Formatter) -> __FmtResult {
+        f.pad("an error occurred when formatting an argument")
+    }
+
+    pub fn __debug(&self, f: &mut __Formatter) -> __FmtResult {
+        f.text.push_str("Error");
+        Ok(())
+    }
+}
+
+pub type __FmtResult = Result<(), __Error>;
+
+pub struct __Formatter {
+    text: String,
+    spec: u32, // 1 is <, 2 is ^, 3 is >. And 4 for +, 8 for #, 16 for 0
+    fill: char,
+    wide: Option<usize>,
+    most: Option<usize>,
+    bad: bool, // a fmt() gave an Err: nothing comes after that
+    was: Vec<(u32, char, Option<usize>, Option<usize>)>, // for each write!() in a fmt(): what it was before
+}
+impl __Formatter {
+    pub fn __new() -> __Formatter {
+        __Formatter { text: String::new(), spec: 0, fill: ' ', wide: None, most: None, bad: false, was: Vec::new() }
+    }
+
+    pub fn __piece(&mut self, s: &str) {
+        if !self.bad {
+            self.text.push_str(s);
+        }
+    }
+
+    // `()`, which can't have methods
+    pub fn __unit(&mut self) -> __FmtResult {
+        self.pad("()")
+    }
+
+    pub fn __line(&mut self) {
+        self.__piece("\n");
+    }
+
+    pub fn __spec(&mut self, spec: u32) {
+        self.spec = spec;
+        self.fill = ' ';
+        self.wide = None;
+        self.most = None;
+    }
+
+    pub fn __fill(&mut self, c: char) {
+        self.fill = c;
+    }
+
+    pub fn __wide(&mut self, n: usize) {
+        self.wide = Some(n);
+    }
+
+    pub fn __most(&mut self, n: usize) {
+        self.most = Some(n);
+    }
+
+    pub fn __one<T: Display>(&mut self, x: &T) {
+        if !self.bad && x.__show(self).is_err() {
+            self.bad = true;
+        }
+    }
+
+    pub fn __one_debug<T: Debug>(&mut self, x: &T) {
+        if !self.bad && x.__debug(self).is_err() {
+            self.bad = true;
+        }
+    }
+
+    pub fn __hex<T: __Parsed>(&mut self, x: &T) {
+        if !self.bad {
+            x.__radix(self, 16, 97);
+        }
+    }
+
+    pub fn __HEX<T: __Parsed>(&mut self, x: &T) {
+        if !self.bad {
+            x.__radix(self, 16, 65);
+        }
+    }
+
+    pub fn __bits<T: __Parsed>(&mut self, x: &T) {
+        if !self.bad {
+            x.__radix(self, 2, 0);
+        }
+    }
+
+    pub fn __octal<T: __Parsed>(&mut self, x: &T) {
+        if !self.bad {
+            x.__radix(self, 8, 0);
+        }
+    }
+
+    pub fn __begin(&mut self) {
+        self.was.push((self.spec, self.fill, self.wide, self.most));
+        self.__spec(0);
+    }
+
+    pub fn __end(&mut self) -> __FmtResult {
+        let (spec, fill, wide, most) = self.was.pop().unwrap();
+        self.spec = spec;
+        self.fill = fill;
+        self.wide = wide;
+        self.most = most;
+        let bad = self.bad;
+        self.bad = false;
+        if bad { Err(__Error) } else { Ok(()) }
+    }
+
+    pub fn __all(&mut self) -> String {
+        if self.bad {
+            panic!();
+        }
+        String { at: self.text.at, room: self.text.room }
+    }
+
+    // As in a Rust string, in quotes. Which of the letters from 0x300 on can be shown is in a big
+    // table that isn't here.
+    fn __escape(&mut self, c: char, quote: char) {
+        let n = c as u32;
+        let short = match n {
+            0 => '0',
+            9 => 't',
+            10 => 'n',
+            13 => 'r',
+            92 => c,
+            _ => if c == quote { c } else { ' ' },
+        };
+        if short != ' ' {
+            self.text.push('\\');
+            self.text.push(short);
+        } else if n < 32 || n >= 127 && n <= 160 || n == 173 {
+            self.text.push_str("\\u{");
+            let digits = if n < 16 { "" } else if n < 32 { "1" } else if n < 128 { "7" } else if n < 144 { "8" } else if n < 160 { "9" } else { "a" };
+            self.text.push_str(digits);
+            self.text.byte(if n % 16 < 10 { 48 + n % 16 } else { 87 + n % 16 });
+            self.text.push('}');
+        } else {
+            assert!(n < 0x300);
+            self.text.push(c);
+        }
+    }
+
+    fn __fills(&mut self, n: usize) {
+        for _ in 0..n {
+            self.text.push(self.fill);
+        }
+    }
+
+    // `s`, which is n characters, with what fills it up around it.
+    fn __around(&mut self, s: &str, n: usize, usual: u32) {
+        let wide = self.wide.unwrap_or(0);
+        let more = if wide > n { wide - n } else { 0 };
+        let side = if self.spec & 3 == 0 { usual } else { self.spec & 3 };
+        let before = if side == 1 { 0 } else if side == 2 { more / 2 } else { more };
+        self.__fills(before);
+        self.text.push_str(s);
+        self.__fills(more - before);
+    }
+
+    pub fn write_str(&mut self, s: &str) -> __FmtResult {
+        self.text.push_str(s);
+        Ok(())
+    }
+
+    pub fn pad(&mut self, s: &str) -> __FmtResult {
+        if self.wide.is_none() && self.most.is_none() {
+            return self.write_str(s);
+        }
+        let most = self.most.unwrap_or(usize::MAX);
+        let mut n = 0;
+        let mut end = 0;
+        for (i, c) in s.char_indices() {
+            if n == most {
+                break;
+            }
+            n += 1;
+            end = i + c.len_utf8();
+        }
+        self.__around(s.__from_to(0, end), n, 1);
+        Ok(())
+    }
+
+    pub fn pad_integral(&mut self, positive: bool, prefix: &str, digits: &str) -> __FmtResult {
+        let mut s = String::new();
+        if !positive {
+            s.push('-');
+        } else if self.spec & 4 != 0 {
+            s.push('+');
+        }
+        if self.spec & 8 != 0 {
+            s.push_str(prefix);
+        }
+        let n = s.len() + digits.len();
+        if self.spec & 16 != 0 {
+            for _ in n..self.wide.unwrap_or(0) {
+                s.push('0');
+            }
+            s.push_str(digits);
+            self.text.push_str(&s);
+        } else {
+            s.push_str(digits);
+            self.__around(&s, n, 3);
+        }
+        Ok(())
+    }
+
+    pub fn width(&self) -> Option<usize> {
+        self.wide
+    }
+
+    pub fn precision(&self) -> Option<usize> {
+        self.most
+    }
+
+    pub fn fill(&self) -> char {
+        self.fill
+    }
+
+    pub fn alternate(&self) -> bool {
+        self.spec & 8 != 0
+    }
+
+    pub fn sign_plus(&self) -> bool {
+        self.spec & 4 != 0
+    }
+
+    pub fn sign_aware_zero_pad(&self) -> bool {
+        self.spec & 16 != 0
+    }
+}
+
 impl u8 {
     pub fn is_ascii_digit(&self) -> bool {
         let c = *self as u32;
@@ -1077,6 +1394,14 @@ impl bool {
 
     pub fn then_some<T>(self, x: T) -> Option<T> {
         if self { Some(x) } else { None }
+    }
+
+    pub fn __show(&self, f: &mut __Formatter) -> __FmtResult {
+        f.pad(if *self { "true" } else { "false" })
+    }
+
+    pub fn __debug(&self, f: &mut __Formatter) -> __FmtResult {
+        self.__show(f)
     }
 }
 impl char {
@@ -1187,6 +1512,17 @@ impl char {
 
     pub fn from_u32(n: u32) -> Option<char> {
         if n >= 0x110000 || n >= 0xD800 && n < 0xE000 { None } else { Some(cast::<char>(n)) }
+    }
+
+    pub fn __show(&self, f: &mut __Formatter) -> __FmtResult {
+        f.pad(self.__text())
+    }
+
+    pub fn __debug(&self, f: &mut __Formatter) -> __FmtResult {
+        f.text.push('\'');
+        f.__escape(*self, '\'');
+        f.text.push('\'');
+        Ok(())
     }
 }
 impl str {
@@ -1444,6 +1780,19 @@ impl str {
     pub fn parse<F: __Parsed>(&self) -> Result<F, __ParseIntError> {
         F::from_str_radix(self, 10)
     }
+
+    pub fn __show(&self, f: &mut __Formatter) -> __FmtResult {
+        f.pad(self)
+    }
+
+    pub fn __debug(&self, f: &mut __Formatter) -> __FmtResult {
+        f.text.push('"');
+        for c in self.chars() {
+            f.__escape(c, '"');
+        }
+        f.text.push('"');
+        Ok(())
+    }
 }
 
 pub struct __int {
@@ -1673,8 +2022,27 @@ impl __int {
 
     pub fn to_string(&self) -> String {
         let mut s = String::new();
-        self.__show(&mut s);
+        self.__digits(&mut s);
         s
+    }
+
+    pub fn __debug(&self, f: &mut __Formatter) -> __FmtResult {
+        self.__show(f)
+    }
+
+    pub fn __radix(&self, f: &mut __Formatter, by: u32, ten: u32) -> __FmtResult {
+        let n = *self as u32 & 0xFFFFFFFF >> 32 - Self::BITS;
+        let mut s = String::new();
+        let mut p = 1;
+        while n / p >= by {
+            p *= by;
+        }
+        while p != 0 {
+            let d = n / p % by;
+            s.byte(if d < 10 { 48 + d } else { ten + d - 10 });
+            p /= by;
+        }
+        f.pad_integral(true, if by == 16 { "0x" } else if by == 2 { "0b" } else { "0o" }, &s)
     }
 }
 
@@ -1700,13 +2068,19 @@ impl __signed {
         self > 0
     }
 
-    pub fn __show(&self, s: &mut String) {
+    pub fn __digits(&self, s: &mut String) {
         if *self < 0 {
             s.push('-');
-            0u32.wrapping_sub(*self as u32).__show(s);
+            0u32.wrapping_sub(*self as u32).__digits(s);
         } else {
-            (*self as u32).__show(s);
+            (*self as u32).__digits(s);
         }
+    }
+
+    pub fn __show(&self, f: &mut __Formatter) -> __FmtResult {
+        let mut s = String::new();
+        (if *self < 0 { 0u32.wrapping_sub(*self as u32) } else { *self as u32 }).__digits(&mut s);
+        f.pad_integral(*self >= 0, "", &s)
     }
 }
 
@@ -1748,7 +2122,13 @@ impl __unsigned {
         self.wrapping_shr(by) | self.wrapping_shl(Self::BITS - by % Self::BITS)
     }
 
-    pub fn __show(&self, s: &mut String) {
+    pub fn __show(&self, f: &mut __Formatter) -> __FmtResult {
+        let mut s = String::new();
+        self.__digits(&mut s);
+        f.pad_integral(true, "", &s)
+    }
+
+    pub fn __digits(&self, s: &mut String) {
         let mut by = 1u32;
         let n = *self as u32;
         while n / by >= 10 {
@@ -2076,6 +2456,18 @@ impl<T> [T] {
 
     pub fn concat(&self) -> String {
         self.join("")
+    }
+
+    pub fn __debug(&self, f: &mut __Formatter) -> __FmtResult {
+        f.text.push('[');
+        for i in 0..self.len() {
+            if i != 0 {
+                f.text.push_str(", ");
+            }
+            (&self[i]).__debug(f)?;
+        }
+        f.text.push(']');
+        Ok(())
     }
 }
 

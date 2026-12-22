@@ -697,7 +697,7 @@ impl Compiler {
                 let other = self.expect_name();
                 if !self.is_trait(other) {
                     match other {
-                        N_COPY_TRAIT | N_CLONE | N_PARTIAL_EQ | N_EQ | N_PARTIAL_ORD | N_ORD | N_DEBUG | N_SIZED => {}
+                        N_COPY_TRAIT | N_CLONE | N_PARTIAL_EQ | N_EQ | N_PARTIAL_ORD | N_ORD | N_DEBUG | N_DISPLAY | N_SIZED => {}
                         _ => self.fail(Why::Order),
                     }
                 }
@@ -807,6 +807,7 @@ impl Compiler {
         let mut rhs = ty;
         if of_std != 0 {
             rhs = self.start_std(ty, of_std, rhs_at);
+            self.op = of_std;
         }
         let first = self.fns;
         let members = self.members;
@@ -843,7 +844,7 @@ impl Compiler {
             }
             self.expect(Tok::Fn);
             let at = self.at;
-            let name = self.num;
+            let name = self.fmt_name(self.num);
             let f = self.note_fn(ty);
             let m = self.add_member(ty, name, Member::Method, f);
             self.member_link[m as usize] |= self.home();
@@ -1005,7 +1006,8 @@ impl Compiler {
         }
         self.fns += 1;
         let start = self.mark();
-        let name = self.expect_name();
+        let mut name = self.expect_name();
+        name = self.fmt_name(name);
         if name < N_MAIN && of == UNIT {
             self.fail(Why::Expected);
         }
@@ -1808,6 +1810,23 @@ impl Compiler {
         }
     }
 
+    // The letters of a name, as a string.
+    fn write_name(&mut self, name: u32) {
+        let n = name as usize;
+        let start = self.pc;
+        self.emit(0);
+        if n == 0 {
+            return;
+        }
+        self.choose(self.name_member[n] >> 12);
+        let mut at = self.name_at[n];
+        while is_letter(text(at)) || is_digit(text(at)) {
+            self.emit(text(at));
+            at += 1;
+        }
+        store(OUT + start, self.pc - start - 1);
+    }
+
     // What comes after a fn: the strings in it, and numbers that it has references to.
     fn write_strings(&mut self) {
         let mark = self.mark();
@@ -1826,7 +1845,9 @@ impl Compiler {
             }
             store(OUT + self.string_use[i], place);
             let file = self.string_file[k];
-            if file == WORD {
+            if file == NAME {
+                self.write_name(self.string_at[k]);
+            } else if file == WORD {
                 self.emit(self.string_at[k]);
             } else if file & ITEMS != 0 {
                 let want = self.want_at;
@@ -1844,11 +1865,19 @@ impl Compiler {
                 self.want_at = want;
             } else {
                 let start = self.pc;
+                let piece = file & PIECE != 0;
                 self.emit(0);
-                self.choose(file);
+                self.choose(file & 15);
                 self.next = self.string_at[k];
                 let mut c = self.string_char();
                 while c != 4294967295 {
+                    if piece && (c == 123 || c == 125) {
+                        // two of them are one
+                        if text(self.next) != c {
+                            break;
+                        }
+                        self.next += 1;
+                    }
                     self.emit_utf8(c);
                     c = self.string_char();
                 }

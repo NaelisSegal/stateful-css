@@ -53,6 +53,12 @@ impl Compiler {
             self.want = want;
             return self.method(all, name, base);
         }
+        if ty == UNIT && name == N_SHOW_DEBUG {
+            self.expect(Tok::LParen);
+            let f = self.inside();
+            self.expect(Tok::RParen);
+            return self.by_name(f, N_UNIT_TEXT, base);
+        }
         if name == N_LEN && (ty == STR || slice || self.is_array(ty)) {
             self.no_arguments();
             if self.is_array(ty) {
@@ -86,10 +92,17 @@ impl Compiler {
         if self.is_number(ty) && !self.is_ref(ty) {
             // rustc wants to know which type it is here, if the method isn't one of a trait
             if ty == NUM || ty == NEG || self.shape[ty as usize] == Shape::Open {
-                if name != N_CMP && name != N_PARTIAL_CMP && name != N_EQ_FN {
+                if self.file == PRELUDE && self.shape[ty as usize] == Shape::Open {
+                    // the fn that uses this has been read, and nothing said what it is
+                    if !self.fits(I32, ty) {
+                        self.fail(Why::NoType);
+                    }
+                    ty = I32;
+                } else if name != N_CMP && name != N_PARTIAL_CMP && name != N_EQ_FN && name != N_TO_STRING {
                     self.fail(Why::NoType);
                 }
                 if ty == NUM || ty == NEG {
+                    e = self.follow_all(e);
                     ty = self.open_value(e);
                     e.ty = ty;
                 }
@@ -512,7 +525,7 @@ impl Compiler {
         self.top = FIRST - 1;
         let moves = self.gives_up;
         self.gives_up = false;
-        while open || self.tok != end && !bare {
+        while open || operand == READY || self.tok != end && !bare {
             let mut want = 0;
             if made {
                 want = self.param_type(i, n, own, this_ty, NONE);
@@ -562,7 +575,17 @@ impl Compiler {
                 } else {
                     self.wants_closure(i, n, own, this_ty);
                 }
-                let mut e = if operand > 1 || compares != 0 { self.binary(operand) } else { self.inside() };
+                let mut e = if operand == READY {
+                    if self.piece_at != 0 {
+                        self.piece()
+                    } else {
+                        self.ready
+                    }
+                } else if operand > 1 || compares != 0 {
+                    self.binary(operand)
+                } else {
+                    self.inside()
+                };
                 if compares != 0 {
                     e = self.right_side(e, compares - 1, first.ty, rank != 0);
                 }
@@ -731,7 +754,7 @@ impl Compiler {
     }
 
     // Before the ( of a call: is that all of the expression?
-    fn is_last_call(&mut self) -> bool {
+    pub fn is_last_call(&mut self) -> bool {
         let mark = self.mark();
         if self.tok == Tok::LParen || self.squares {
             self.skip_round();

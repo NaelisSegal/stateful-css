@@ -40,18 +40,20 @@ use machine::*;
 use place::*;
 
 const NAMES: usize = 2304;
-const STD_NAMES: usize = 104; // the ones that `use std::` can bring in are among these, from Debug on
+const STD_NAMES: usize = 128; // the ones that `use std::` can bring in are among these, from Debug on
 const BUCKETS: usize = 256; // find_name counts on this
 const TYPES: usize = 640;
 const MEMBERS: usize = 1664;
 const PAYLOADS: usize = 160;
-const FNS: usize = 720;
+const FNS: usize = 900;
 const PARAMS: usize = 2100;
 const TAKEN: usize = 224;
 const LOCALS: usize = 64;
 const STRINGS: usize = 96;
 const WORD: u32 = 0x100; // in string_file: not a string, but one word, which is in string_at
 const CONST: u32 = 0x400; // or a const, whose number is in string_at
+const PIECE: u32 = 0x800; // or a piece of the text of a format!(), up to a { or }, in the file with the rest of it
+const NAME: u32 = 0x1000; // or a name, whose number is in string_at
 const ITEMS: u32 = 0x200; // or an array of numbers in the file with the rest of the number
 const FIXES: usize = 256;
 const CHECKED: usize = 6;
@@ -274,36 +276,70 @@ const N_PART: u32 = 141;
 const N_BUILD: u32 = 142;
 const N_TAG: u32 = 143;
 const N_PART_DEFAULT: u32 = 144;
-const N_EQ_FN: u32 = 145;
-const N_PARTIAL_CMP: u32 = 146;
-const N_DEFAULT_FN: u32 = 147;
-const N_CLAMP: u32 = 148;
-const N_ADD_STR: u32 = 149;
-const N_ADD_ASSIGN_STR: u32 = 150;
-const N_CUT: u32 = 151; // `s[a..b]` of text, and the two after it `s[..b]` and `s[..=b]`
-const N_PATTERN: u32 = 154; // what can be looked for in text
-const N_PARSED: u32 = 155; // and what parse() can give
-const N_ENDS: u32 = 156; // a range of places
-const N_ORDER: u32 = 157;
-const N_STD: u32 = 163;
-const N_OPS: u32 = 164;
-const N_CMP: u32 = 165;
-const N_MEM: u32 = 166;
-const N_FMT: u32 = 167;
-const N_ORDERING: u32 = 168;
-const N_MIN_FN: u32 = 169;
-const N_MAX_FN: u32 = 170;
-const N_SWAP: u32 = 171;
-const N_REPLACE: u32 = 172;
-const N_TAKE_FN: u32 = 173;
-const N_ADD: u32 = 174;
-const N_NEG: u32 = 214;
-const N_NOT: u32 = 216;
-const N_INDEX: u32 = 218;
-const N_INDEX_MUT: u32 = 220;
-const N_OUTPUT: u32 = 222;
-const N_0: u32 = 223; // from here on the names of the fields of `struct A(u32, u32)`
-const N_WORDS: u32 = 234; // how many there are
+const N_NAME_OF: u32 = 145; // what it is called, in a derive
+const N_FIELD: u32 = 146; // and a part of it
+const N_EQ_FN: u32 = 147;
+const N_PARTIAL_CMP: u32 = 148;
+const N_DEFAULT_FN: u32 = 149;
+const N_CLAMP: u32 = 150;
+const N_ADD_STR: u32 = 151;
+const N_ADD_ASSIGN_STR: u32 = 152;
+const N_CUT: u32 = 153; // `s[a..b]` of text, and the two after it `s[..b]` and `s[..=b]`
+const N_PATTERN: u32 = 156; // what can be looked for in text
+const N_PARSED: u32 = 157; // and what parse() can give
+const N_ENDS: u32 = 158; // a range of places
+const N_FORMAT: u32 = 159;
+const N_WRITE_TO: u32 = 160;
+const N_WRITELN: u32 = 161;
+const N_TO_STRING: u32 = 162;
+const N_SHOW: u32 = 163; // fmt() of Display
+const N_SHOW_DEBUG: u32 = 164; // and of Debug
+const N_NEW_ONE: u32 = 165; // of a Formatter, and what comes now too
+const N_PIECE: u32 = 166;
+const N_SPEC: u32 = 167;
+const N_FILL: u32 = 168;
+const N_WIDE: u32 = 169;
+const N_MOST_OF: u32 = 170;
+const N_ONE: u32 = 171;
+const N_ONE_DEBUG: u32 = 172;
+const N_HEX: u32 = 173; // and then HEX, bits and octal
+const N_UPPER_HEX: u32 = 174;
+const N_BINARY: u32 = 175;
+const N_OCTAL: u32 = 176;
+const N_UNIT_TEXT: u32 = 177;
+const N_LINE: u32 = 178;
+const N_BEGIN: u32 = 179;
+const N_END: u32 = 180;
+const N_ALL_TEXT: u32 = 181;
+const N_WRITE_OUT: u32 = 182;
+const READY: u32 = 99; // in `operand`
+const N_ORDER: u32 = 183;
+const N_FORMATTER: u32 = 189;
+const N_ERROR: u32 = 190;
+const N_FMT_RESULT: u32 = 191;
+const N_STD: u32 = 192;
+const N_OPS: u32 = 193;
+const N_CMP: u32 = 194;
+const N_MEM: u32 = 195;
+const N_FMT: u32 = 196;
+const N_ORDERING: u32 = 197;
+const N_MIN_FN: u32 = 198;
+const N_MAX_FN: u32 = 199;
+const N_SWAP: u32 = 200;
+const N_REPLACE: u32 = 201;
+const N_TAKE_FN: u32 = 202;
+const N_FORMATTER_STD: u32 = 203;
+const N_ERROR_STD: u32 = 204;
+const N_ADD: u32 = 205;
+const N_NEG: u32 = 245;
+const N_NOT: u32 = 247;
+const N_INDEX: u32 = 249;
+const N_INDEX_MUT: u32 = 251;
+const N_OUTPUT: u32 = 253;
+const N_DISPLAY: u32 = 254;
+const N_WRITE: u32 = 255;
+const N_0: u32 = 256; // from here on the names of the fields of `struct A(u32, u32)`
+const N_WORDS: u32 = 267; // how many there are
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tok {
@@ -754,6 +790,10 @@ struct Compiler {
     compares: u32, // the argument of a call is the right side of a comparison, whose left side was behind so many references, and 1
     compare_ty: u32, // and what that is expected to be
     rank: u32, // which of less, equal and more give true in it, or 0 for ==
+    ready: Expr, // when `operand` is READY: that argument
+    piece_at: u32, // or, if this isn't 0, a piece of text in piece_file
+    piece_file: u32,
+    part_name: u32, // for derive: the name of that part, or 0
     part_at: u32, // for derive: which part of the type it is about now
     part_ty: u32,
     any_part: bool, // a type parameter has every trait
@@ -897,7 +937,7 @@ fn main() {
             loops: 0, loop_base: 0, label: 0, loop_label: [0; LOOPS], loop_kind: [0; LOOPS], loop_breaks: [0; LOOPS], loop_continues: [0; LOOPS], loop_deep: [0; LOOPS], loop_lives: [(0, 0); LOOPS],
             loop_ty: [0; LOOPS], loop_want: [0; LOOPS], loop_mark: [no_mark(); LOOPS],
             noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16], brought: [0; STD_NAMES],
-            of_param: false, op: 0, operand: 0, bound_at: 0, compares: 0, compare_ty: 0, rank: 0, part_at: 0, part_ty: 0, any_part: false,
+            of_param: false, op: 0, operand: 0, bound_at: 0, compares: 0, compare_ty: 0, rank: 0, ready: plain(Val::Unit, UNIT), piece_at: 0, piece_file: 0, part_name: 0, part_at: 0, part_ty: 0, any_part: false,
             sees: 0, is_pub: false, traits: false, is_static: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u32, names: 0, types: 0, members: 0, payloads: 0,
             fns: 0, params: 0, taken: 0, derives: 0, checking, lacks: false, main_bound: 0,
             name_at: [0; NAMES], name_link: [0; NAMES], word: [0; 32],

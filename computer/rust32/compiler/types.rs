@@ -357,7 +357,7 @@ impl Compiler {
                 self.global_val[i]
             }
             NOTHING => {
-                if (self.noted || (name == N_STRING || name == N_ORDER) && !self.prelude) && self.file != PRELUDE {
+                if (self.noted || (name == N_STRING || name == N_ORDER || name >= N_FORMATTER && name <= N_FMT_RESULT) && !self.prelude) && self.file != PRELUDE {
                     if self.prelude {
                         self.fail(Why::Type);
                     }
@@ -942,6 +942,11 @@ impl Compiler {
         }
         let name = self.of_std(name);
         let t = self.named_type(name);
+        if self.only_lives() && name == N_FORMATTER {
+            // `Formatter<'_>`: it has no lifetime here
+            self.skip_angles();
+            return t;
+        }
         if self.only_lives() {
             self.advance();
             self.life_inner = self.type_lives(t);
@@ -1241,6 +1246,9 @@ impl Compiler {
             N_CMP | N_MAX_FN | N_MIN_FN | N_CLAMP => N_ORD,
             N_CLONE_FN => N_CLONE,
             N_DEFAULT_FN => N_DEFAULT,
+            N_SHOW_DEBUG => N_DEBUG,
+            N_TO_STRING => N_DISPLAY,
+            N_SHOW if self.is_opaque(ty) => N_DISPLAY,
             _ => return 0,
         };
         let i = ty as usize;

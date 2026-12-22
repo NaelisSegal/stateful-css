@@ -270,6 +270,11 @@ impl Compiler {
         let ty = self.both(left.ty, right.ty);
         self.check_value(left, ty);
         self.check_value(right, ty);
+        if ty == UNIT {
+            // () and () are the same
+            self.top = base;
+            return plain(Val::Const(if op == Tok::Same || op == Tok::LessSame || op == Tok::MoreSame { 1 } else { 0 }), BOOL);
+        }
         let shape = self.shape[ty as usize];
         if shape == Shape::Open && self.count[ty as usize] & ANY_TYPE != 0 {
             // what they are comes later, and then this is written again
@@ -1599,7 +1604,7 @@ impl Compiler {
     }
 
     // Something that is written after the fn. Gives a register with its address.
-    fn after_fn(&mut self, at: u32, file: u32) -> u32 {
+    pub fn after_fn(&mut self, at: u32, file: u32) -> u32 {
         let i = self.strings as usize;
         if i >= STRINGS {
             self.fail(Why::TooMany);
@@ -1655,7 +1660,7 @@ impl Compiler {
         self.want_at = self.at;
     }
 
-    fn name(&mut self, name: u32, at: u32) -> Expr {
+    pub fn name(&mut self, name: u32, at: u32) -> Expr {
         if name == N_ANY {
             self.fail(Why::Expression);
         }
@@ -1674,7 +1679,16 @@ impl Compiler {
         if self.tok == Tok::Not {
             if name == N_VEC_MACRO {
                 self.advance();
-                return self.vec_macro(if at == self.want_at { self.want } else { NONE }, self.top);
+                let mut want = if at == self.want_at { self.want } else { NONE };
+                if want != NONE {
+                    // unless something is done with it before it goes there
+                    self.squares = true;
+                    if !self.is_last_call() {
+                        want = NONE;
+                    }
+                    self.squares = false;
+                }
+                return self.vec_macro(want, self.top);
             }
             return self.macro_call(name);
         }
@@ -1718,7 +1732,25 @@ impl Compiler {
             self.of_type = ty;
             return self.call(f, plain(Val::Unit, UNIT), self.top);
         }
-        if self.file == PRELUDE && name >= N_EACH && name <= N_PART_DEFAULT {
+        if (name == N_DISPLAY || name == N_DEBUG) && self.take(Tok::PathSep) {
+            // `fmt::Display::fmt(&a, f)`
+            if self.num != N_FMT {
+                self.fail(Why::NotYet);
+            }
+            self.advance();
+            self.expect(Tok::LParen);
+            let base = self.top;
+            let e = self.inside();
+            if !self.is_ref(self.real(e.ty)) && e.ty != STR {
+                self.fail(Why::Mismatch);
+            }
+            self.expect(Tok::Comma);
+            let e = self.by_method(e, if name == N_DISPLAY { N_SHOW } else { N_SHOW_DEBUG }, base, 1);
+            self.take(Tok::Comma);
+            self.expect(Tok::RParen);
+            return e;
+        }
+        if self.file == PRELUDE && name >= N_EACH && name <= N_FIELD {
             return self.derive_word(name);
         }
         let val = self.global_val[name as usize];
@@ -1793,6 +1825,11 @@ impl Compiler {
                 }
                 yes = self.when(e);
             }
+            N_FORMAT | N_WRITE_TO | N_WRITELN => {
+                let e = self.format(name);
+                self.no_struct = no_struct;
+                return e;
+            }
             N_MATCHES => {
                 let e = self.matches();
                 self.no_struct = no_struct;
@@ -1862,7 +1899,7 @@ impl Compiler {
 
     // After the name of a type: a struct's value, a variant, or a function that belongs to it.
     // Or after a variant that goes by its name alone, which is `bare`.
-    fn in_type(&mut self, ty: u32, bare: u32) -> Expr {
+    pub fn in_type(&mut self, ty: u32, bare: u32) -> Expr {
         let longer = self.longer;
         self.longer = false;
         let mut ty = ty;
@@ -1875,6 +1912,10 @@ impl Compiler {
             let mut want = self.want;
             if want != NONE {
                 want = self.real(want);
+                if bare != 0 && !self.is_last_call() {
+                    // `Some(1).map(..)`: that is wanted of more than this
+                    want = NONE;
+                }
             }
             if want != NONE && self.inner[want as usize] == ty && self.is_made(want) {
                 ty = want;

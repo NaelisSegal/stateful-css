@@ -463,3 +463,101 @@ use std::cmp::Ordering; #[derive(PartialEq)] struct S(u32); impl PartialOrd for 
 use std::cmp::Ordering; #[derive(PartialEq)] struct S(u32); impl PartialOrd for S { fn partial_cmp(&self, o: &S) -> Option<Ordering> { Some(self.0.cmp(&o.0)) } } fn main() { store(0xd000, Box::new(S(1)).cmp(&Box::new(S(2))) as u32); halt(); }
 === unwrap Debug ok
 #[derive(Debug)] struct E; #[derive(Debug)] enum K { A(Vec<u32>), B(E) } fn f() -> Result<u32, K> { if load(1) == 1234567 { Err(K::B(E)) } else { Ok(3) } } fn main() { store(0xd000, f().unwrap() + f().expect("x")); let r: Result<u32, &str> = Ok(3); store(0xd001, r.unwrap()); let q: Result<u32, ()> = Ok(3); store(0xd002, q.unwrap()); halt(); }
+=== fmt plain
+fn main() { let s = format!("a{}b", 5); store(0xd000, s.len() as u32 + (s == "a5b") as u32 * 10); halt(); }
+=== fmt many
+fn put(at: u32, s: &str) { for (i, b) in s.bytes().enumerate() { store(0xd000 + at + i as u32, b as u32); } } fn main() { let x = -3; let name = "Bo"; let t = String::from("q"); put(0, &format!("{x} {} {name}{{}} {} {0} {k}", 1u8, 'c', k = t)); put(64, &format!("nothing")); put(128, &format!("{}", true)); put(192, &format!("")); halt(); }
+=== fmt specs
+fn put(at: u32, s: &str) { for (i, b) in s.bytes().enumerate() { store(0xd000 + at + i as u32, b as u32); } } fn main() { let w = 7; put(0, &format!("[{:5}] [{:<5}] [{:^5}] [{:>5}] [{:05}] [{:+}] [{:*^7}]", 42, 42, 42, 42, -42, 42, 42)); put(128, &format!("[{:5}] [{:>5}] [{:.2}] [{:-^6.1}] [{:w$}] [{:>6$}]", "ab", "ab", "abc", "xyz", "q", 9, 3)); put(256, &format!("{:x} {:X} {:#x} {:#010b} {:o} {:x} {:08.3}", 255, 255u8, 255, 5, 8, -1i8, 12)); halt(); }
+=== fmt display
+use std::fmt; struct P { x: i32, y: i32 } impl fmt::Display for P { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "({}, {})", self.x, self.y) } } fn put(at: u32, s: &str) { for (i, b) in s.bytes().enumerate() { store(0xd000 + at + i as u32, b as u32); } } fn main() { let p = P { x: 1, y: -2 }; put(0, &format!("{} {p}", p)); put(64, &p.to_string()); put(128, &format!("{:>9}|{}", p, 3)); let v = [P { x: 0, y: 0 }]; for q in &v { put(256, &format!("{}", q)); } halt(); }
+=== fmt display more
+use std::fmt::{self, Display, Formatter}; struct W<T>(T); impl<T: Display> Display for W<T> { fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { f.write_str("<")?; for i in 0..2 { if i > 0 { write!(f, ",")?; } write!(f, "{}", self.0)?; } f.write_str(">") } } enum E { A, B(u32) } impl Display for E { fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { match self { E::A => f.pad("A"), E::B(n) => write!(f, "B{n:>3}") } } } fn show<T: Display>(x: T) -> String { format!("{x:>5}!") } fn put(at: u32, s: &str) { for (i, b) in s.bytes().enumerate() { store(0xd000 + at + i as u32, b as u32); } } fn main() { put(0, &format!("{}{}", W(E::A), W(W(7)))); put(64, &show(E::A)); put(128, &show(E::B(4))); put(192, &show("ab")); put(256, &show(Box::new(3u8))); halt(); }
+=== fmt debug
+#[derive(Debug, Clone)] struct P { x: i32, name: String } #[derive(Debug)] struct U; #[derive(Debug)] struct T3(u32, U); #[derive(Debug)] enum E { A, B(u32, char), C { p: P, q: Option<u8> } } fn put(at: u32, s: &str) { for (i, b) in s.bytes().enumerate() { store(0xd000 + at + i as u32, b as u32); } } fn main() { let p = P { x: 1, name: String::from("a\"b\n") }; put(0, &format!("{:?} {:?}", p, T3(4, U))); put(128, &format!("{:?} {:?} {:?}", E::A, E::B(3, '\''), E::C { p: p.clone(), q: Some(2) })); let v = vec![Some(1), None]; put(256, &format!("{:?} {:?} {:?} {:?}", v, [1u8, 2], &v[1..], (1, "x", 'y'))); let r: Result<(), String> = Ok(()); put(384, &format!("{:?} {:?} {:?} {:?}", r, (5,), Box::new(true), 1.cmp(&2))); put(512, &format!("{:3?} {:?}", vec![1, 2], "\u{e9}\u{a0}\t\u{7f}")); halt(); }
+=== fmt own debug
+use std::fmt; struct P(u32); impl fmt::Debug for P { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "P#{}", self.0) } } impl fmt::Display for P { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(self, f)?; write!(f, "!") } } #[derive(Debug)] struct Q { p: P } fn put(at: u32, s: &str) { for (i, b) in s.bytes().enumerate() { store(0xd000 + at + i as u32, b as u32); } } fn main() { put(0, &format!("{:?} {} {:?}", P(3), P(4), Q { p: P(5) })); assert_eq!(1, 1); let r: Result<u32, P> = Ok(3); store(0xd100, r.unwrap()); halt(); }
+=== fmt write
+use std::fmt::Write; fn main() { let mut s = String::from("x"); write!(s, "{}-{}", 1, 2).unwrap(); writeln!(s, " {}", 'c').unwrap(); writeln!(&mut s).unwrap(); store(0xd000, (s == "x1-2 c\n\n") as u32 + s.len() as u32 * 10); halt(); }
+=== fmt error
+use std::fmt; struct B(u32); impl fmt::Display for B { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { store(0xd010 + self.0, 1); if self.0 == 1 { return Err(fmt::Error); } write!(f, "b") } } use std::fmt::Write; fn main() { let mut s = String::new(); let r = write!(s, "{}{}{}", B(0), B(1), B(2)); store(0xd000, r.is_err() as u32 + s.len() as u32 * 10); store(0xd001, (r == Err(fmt::Error)) as u32); let t = format!("{}", B(1)); store(0xd002, t.len() as u32 + 5); halt(); }
+=== fmt order
+fn n(k: u32) -> u32 { let a = load(0xd000); store(0xd000, a * 10 + k); k } fn main() { let s = format!("{1}{0}{}", n(1), n(2)); store(0xd001, s.len() as u32 + (s == "211") as u32 * 10); halt(); }
+=== fmt in template
+use std::fmt::{Debug, Display}; fn f<T: Debug + Display>(x: &T) -> usize { format!("{x} {x:?} {:?}", Some(x)).len() } fn g<T>(v: &[T]) -> String where T: Debug { format!("{v:?}") } fn main() { store(0xd000, f(&3) as u32 * 100 + f(&"a") as u32); store(0xd001, g(&["a", "b"]).len() as u32); halt(); }
+=== fmt parse error
+fn put(at: u32, s: &str) { for (i, b) in s.bytes().enumerate() { store(0xd000 + at + i as u32, b as u32); } } fn main() { let mut at = 0; for t in ["", "x", "999", "-1"] { let e = t.parse::<u8>().unwrap_err(); put(at, &format!("{e}|{e:?}")); at += 128; } halt(); }
+=== fmt to_string
+fn main() { store(0xd000, 5.to_string().len() as u32 + (&&7u8).to_string().len() as u32 * 10); let v: Vec<String> = vec![1, 20].iter().map(|x| x.to_string()).collect(); store(0xd001, v[1].len() as u32); halt(); }
+=== R fmt no Display
+struct P; fn main() { let s = format!("{}", P); store(0xd000, s.len() as u32); halt(); }
+=== R fmt Vec Display
+fn main() { let s = format!("{}", vec![1]); store(0xd000, s.len() as u32); halt(); }
+=== R fmt no Debug
+struct P; fn main() { let s = format!("{:?}", P); store(0xd000, s.len() as u32); halt(); }
+=== R fmt no Debug inside
+struct P; fn main() { let s = format!("{:?}", vec![P]); store(0xd000, s.len() as u32); halt(); }
+=== R fmt too few
+fn main() { let s = format!("{} {}", 1); store(0xd000, s.len() as u32); halt(); }
+=== R fmt too many
+fn main() { let s = format!("{}", 1, 2); store(0xd000, s.len() as u32); halt(); }
+=== R fmt bad index
+fn main() { let s = format!("{1}", 1); store(0xd000, s.len() as u32); halt(); }
+=== R fmt unused name
+fn main() { let s = format!("{}", 1, a = 2); store(0xd000, s.len() as u32); halt(); }
+=== R fmt unknown name
+fn main() { let s = format!("{b}"); store(0xd000, s.len() as u32); halt(); }
+=== R fmt lone brace
+fn main() { let s = format!("a}"); store(0xd000, s.len() as u32); halt(); }
+=== R fmt open brace
+fn main() { let s = format!("a{"); store(0xd000, s.len() as u32); halt(); }
+=== R fmt not text
+fn main() { let t = "a"; let s = format!(t); store(0xd000, s.len() as u32); halt(); }
+=== R fmt hex of text
+fn main() { let s = format!("{:x}", "a"); store(0xd000, s.len() as u32); halt(); }
+=== R fmt opaque
+fn f<T>(x: T) -> String { format!("{x}") } fn main() { store(0xd000, f(1).len() as u32); halt(); }
+=== R fmt opaque debug
+use std::fmt::Display; fn f<T: Display>(x: T) -> String { format!("{x:?}") } fn main() { store(0xd000, f(1).len() as u32); halt(); }
+=== R fmt write without use
+fn main() { let mut s = String::new(); write!(s, "a").unwrap(); halt(); }
+=== R fmt write itself
+use std::fmt::Write; fn main() { let mut s = String::new(); write!(s, "{}", s).unwrap(); halt(); }
+=== R fmt write not mut
+use std::fmt::Write; fn main() { let s = String::new(); write!(s, "a").unwrap(); halt(); }
+=== R fmt moved
+fn main() { let s = String::from("a"); let t = s; let u = format!("{s}"); store(0xd000, u.len() as u32 + t.len() as u32); halt(); }
+=== R fmt mut borrowed
+fn main() { let mut s = String::from("a"); let r = &mut s; let u = format!("{s}"); r.push('c'); store(0xd000, u.len() as u32); halt(); }
+=== R fmt impl wrong
+use std::fmt; struct P; impl fmt::Display for P { fn fmt(&self, f: &mut fmt::Formatter) -> bool { true } } fn main() { halt(); }
+=== R fmt impl no use
+struct P; impl Display for P { fn fmt(&self, f: &mut Formatter) -> bool { true } } fn main() { halt(); }
+=== R fmt impl missing
+use std::fmt; struct P; impl fmt::Display for P { } fn main() { halt(); }
+=== R fmt impl twice
+use std::fmt; #[derive(Debug)] struct P; impl fmt::Debug for P { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { Ok(()) } } fn main() { halt(); }
+=== R to_string without Display
+struct P; fn main() { store(0xd000, P.to_string().len() as u32); halt(); }
+=== R width not usize
+fn main() { let w = 5u32; let s = format!("{:w$}", 1); store(0xd000, s.len() as u32); halt(); }
+=== R inner name
+fn main() { store(0xd000, "abc".__text().len() as u32); halt(); }
+=== own Display word
+struct Display { a: u32 } struct Error(u32); trait Write { fn write(&self) -> u32; } impl Write for Error { fn write(&self) -> u32 { self.0 } } fn main() { let d = Display { a: 3 }; store(0xd000, d.a + Error(4).write()); halt(); }
+=== fmt value kept
+fn main() { let s = format!("{}{}", String::from("ab"), format!("{}", 7)); let t = s.clone() + &format!("{:?}", s); store(0xd000, t.len() as u32); let mut all = String::new(); for i in 0..5 { all += &format!("{i},"); all.push_str(&i.to_string()); } store(0xd001, all.len() as u32); halt(); }
+=== R parse to ref
+fn main() { let x = "5".parse::<&u32>().unwrap(); store(0xd000, *x); halt(); }
+=== R fmt in user name
+fn main() { let x = 5u32; x.fmt(3); halt(); }
+=== R fmt temp in let
+use std::fmt; struct F<'a>(&'a str); impl<'a> fmt::Display for F<'a> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str(self.0) } } fn main() { let g; { let s = String::from("a"); g = F(&s); } store(0xd000, format!("{g}").len() as u32); halt(); }
+=== fmt lifetime
+use std::fmt; struct F<'a>(&'a str); impl<'a> fmt::Display for F<'a> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str(self.0) } } fn main() { let s = String::from("a"); let g = F(&s); store(0xd000, format!("{g}{}", g).len() as u32); halt(); }
+=== fmt in loops
+use std::fmt; struct M { c: Vec<Vec<u32>> } impl fmt::Display for M { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { for (i, r) in self.c.iter().enumerate() { if i != 0 { writeln!(f)?; } for x in r { write!(f, "{x:3}")?; } } Ok(()) } } fn main() { let m = M { c: vec![vec![1, 2], vec![30, 400]] }; let s = m.to_string(); for (i, b) in s.bytes().enumerate() { store(0xd000 + i as u32, b as u32); } halt(); }
+=== unit same
+fn main() { let a: Result<(), u32> = Ok(()); let b: Result<(), u32> = Err(3); store(0xd000, (a == b) as u32 + (a == Ok(())) as u32 * 2 + (() == ()) as u32 * 8); halt(); }
+=== fmt eq ord text
+fn main() { let mut v = vec![format!("b{}", 1), format!("a{}", 2)]; v.sort(); assert_eq!(v[0], "a2"); store(0xd000, v[0].len() as u32); let t = format!("{0:?} {0}", v[1]); store(0xd001, t.len() as u32); halt(); }

@@ -4,7 +4,7 @@
 // down here too, and what this compiler can't do it has to say.
 //
 //   node computer/tests/rust32.mjs                            everything, with 80 random programs
-//   node computer/tests/rust32.mjs programs features wrong strict borrows closures iterators generics values text random patterns large        some of it
+//   node computer/tests/rust32.mjs programs features wrong strict borrows closures iterators generics values text format random patterns large        some of it
 //   FUZZ=1000 SEED=5000 node computer/tests/rust32.mjs random
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -18,6 +18,7 @@ import { patterns } from './rust32-patterns.mjs';
 import { helpers, start, programs as borrowing, later, borrows as borrower } from './rust32-borrows.mjs';
 import * as closing from './rust32-closures.mjs';
 import * as going from './rust32-iterators.mjs';
+import { formats } from './rust32-format.mjs';
 import { texts } from './rust32-text.mjs';
 import { values } from './rust32-values.mjs';
 import * as typing from './rust32-generics.mjs';
@@ -185,11 +186,11 @@ if (part('borrows')) {
   console.log(`borrows: ${n} random:`, seen);
 }
 
-for (const kind of ['random', 'closures', 'iterators', 'values', 'text']) if (part(kind)) {
+for (const kind of ['random', 'closures', 'iterators', 'values', 'text', 'format']) if (part(kind)) {
   const first = +(process.env.SEED ?? 1), n = +(process.env.FUZZ ?? 80), seen = {}; let panics = 0, steps = 0;
   const note = k => { seen[k] = (seen[k] ?? 0) + 1; };
   await each(Array.from({ length: n }, (_, i) => first + i), async seed => {
-    const text = kind === 'text' ? head + texts(seed) : kind === 'values' ? head + values(seed) : kind === 'iterators' ? going.chains(seed) : program(seed, undefined, kind === 'closures'), wasm = /\b[ui]size\b/.test(text.slice(text.indexOf('struct P'), text.search(/struct (Q|Down)/))), file = write({ main: text }), keep = what => { odd.push(`${kind} ${seed}: ${what}`); if (process.env.KEEP) fs.copyFileSync(file, path.join(process.env.KEEP, kind[0] + seed + '.rs')); };
+    const text = kind === 'format' ? head + formats(seed) : kind === 'text' ? head + texts(seed) : kind === 'values' ? head + values(seed) : kind === 'iterators' ? going.chains(seed) : program(seed, undefined, kind === 'closures'), wasm = /\b[ui]size\b/.test(text.slice(text.indexOf('struct P'), text.search(/struct (Q|Down)/))), file = write({ main: text }), keep = what => { odd.push(`${kind} ${seed}: ${what}`); if (process.env.KEEP) fs.copyFileSync(file, path.join(process.env.KEEP, kind[0] + seed + '.rs')); };
     const [built, c] = await Promise.all([native(file, false, wasm), here(file)]);
     if (built.status) { if (/error\[E0(499|50\d|38\d|525|59\d|7\d\d)\]/.test(built.stderr)) { if (c.error) note('borrowed'); else keep('a borrow that is wrong: ' + built.stderr.slice(0, 500)); } else if (/error\[E0(689|28\d)\]/.test(built.stderr)) { if (c.error) note('type left out'); else keep('rustc wants a type'); } else if (/literal out of range/.test(built.stderr) && c.error === 'Number') note('too big'); else keep('rustc: ' + built.stderr.slice(0, 500)); }
     else if (c.error) { if (cant.test(c.error)) { note(c.error); if (process.env.FIND === c.error) keep(`${c.error} on line ${c.line}`); } else if (/^(Zero|Number|Index)$/.test(c.error) && (!wasm && (await run(file + '.exe', [], { MACHINE_OUT: file + '.mem' })).status === 101 || (await native(file, true)).status)) note('known to panic'); else if (/^(Zero|Number|Index)$/.test(c.error) && await never(file, c.line, wasm)) note('would panic, and is never reached'); else keep(`${c.error} on line ${c.line}`); }
