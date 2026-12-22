@@ -85,7 +85,7 @@ be written in Rust and compiled on the page.
    on the page it compiles its own source into the same code, word for word (8 hours).
 6. More of Rust. *Partly done*, on a model of the processor and not yet on the page: generics,
    `Option` and `Result`, `Box`, `Vec` and `String`, and values that move. Borrow checking,
-   closures and more are still to come.
+   closures and iterators came next, in the 32-bit compiler below.
 7. [A 32-bit CSS computer](computer/c32/README.md) with 262,144 words of memory.
    Its [Rust compiler](computer/rust32/README.md) rebuilt itself word for word on the model.
    In Chrome the CSS machine has compiled and run Rust from the shell. A full C32 self-build
