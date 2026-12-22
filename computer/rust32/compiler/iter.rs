@@ -7,7 +7,7 @@ use items::*;
 use borrow::*;
 use flow::*;
 
-struct Reading {
+pub struct Reading {
     outer: u32,
     inner: u32,
     named: u32,
@@ -44,14 +44,14 @@ impl Compiler {
     }
 
     // What was found so far about a type that is being read, to go on with after reading another.
-    fn reading(&self) -> Reading {
+    pub fn reading(&self) -> Reading {
         Reading {
             outer: self.life_outer, inner: self.life_inner, named: self.life_named, list: self.life_list,
             elided: self.elided, hint: self.hint, by_ref: self.by_ref, is_static: self.is_static,
         }
     }
 
-    fn read_on(&mut self, from: &Reading) {
+    pub fn read_on(&mut self, from: &Reading) {
         self.life_outer = from.outer;
         self.life_inner = from.inner;
         self.life_named = from.named;
@@ -66,7 +66,13 @@ impl Compiler {
     // something else that has type parameters.
     pub fn item_of(&mut self, ty: u32) -> u32 {
         let t = self.iterator_in(ty);
-        let m = self.find_member(t, N_ITEM, Member::Type) as usize;
+        self.type_in(t, N_ITEM, N_NEXT)
+    }
+
+    // The type that an impl for this one gives a name, or NONE. It is noted as `name`, and `with` is a
+    // fn of the same impl.
+    pub fn type_in(&mut self, t: u32, name: u32, with: u32) -> u32 {
+        let m = self.find_member(t, name, Member::Type) as usize;
         if m != 0 {
             return self.real(self.member_at[m]);
         }
@@ -74,11 +80,11 @@ impl Compiler {
             return NONE;
         }
         let of = self.inner[t as usize];
-        let m = self.find_member(of, N_ITEM, Member::Type) as usize;
+        let m = self.find_member(of, name, Member::Type) as usize;
         if m == 0 {
             return NONE;
         }
-        let next = self.find_member(of, N_NEXT, Member::Method) as usize;
+        let next = self.find_member(of, with, Member::Method) as usize;
         let f = self.member_at[next] as usize;
         let back = self.back;
         let base = self.tps;
@@ -103,6 +109,8 @@ impl Compiler {
         if self.tok != Tok::PathSep {
             return ty;
         }
+        let of_param = self.of_param;
+        self.of_param = false;
         let mark = self.mark();
         self.advance();
         if self.file == PRELUDE && self.take_name(N_TARGET) {
@@ -113,6 +121,9 @@ impl Compiler {
                 self.fail(Why::Type);
             }
             return self.real(self.inner[ty as usize]);
+        }
+        if self.take_name(N_OUTPUT) {
+            return self.output_of(ty, of_param);
         }
         let all = self.take_name(N_INTO_ITER_TYPE);
         if !all && !self.take_name(N_ITEM) {

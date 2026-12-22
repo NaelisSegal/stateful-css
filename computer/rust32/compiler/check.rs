@@ -3,6 +3,7 @@
 // bounds say and nothing else. What is written for that isn't kept: if there was anything to
 // check, the compiler starts again, and compiles.
 use super::*;
+use flow::*;
 use code::*;
 use items::*;
 use borrow::*;
@@ -26,6 +27,84 @@ const LEN: u32 = 2;
 const INTO_ITER: u32 = 3;
 const MOST_OF: u32 = 4; // max, and min after it
 
+const NAMED_ONES: u32 = !(DONE | ELIDED) & 0xFFFF; // the bits of lifetimes that have a name
+
+// What std::ops has, in the word list: each trait and then its method. For + and the like there is
+// Add and then AddAssign.
+pub fn is_op(name: u32) -> bool {
+    name >= N_ADD && name < N_OUTPUT && name - N_ADD & 1 == 0
+}
+
+// The trait that has a method with this name, or 0.
+pub fn op_with(name: u32) -> u32 {
+    if name > N_ADD && name < N_OUTPUT && name - N_ADD & 1 == 1 {
+        return name - 1;
+    }
+    match name {
+        N_EQ_FN => N_PARTIAL_EQ,
+        N_PARTIAL_CMP => N_PARTIAL_ORD,
+        N_CMP => N_ORD,
+        N_CLONE_FN => N_CLONE,
+        N_DEFAULT_FN => N_DEFAULT,
+        _ => 0,
+    }
+}
+
+pub fn method_of(op: u32) -> u32 {
+    match op {
+        N_PARTIAL_EQ => N_EQ_FN,
+        N_PARTIAL_ORD => N_PARTIAL_CMP,
+        N_ORD => N_CMP,
+        N_CLONE => N_CLONE_FN,
+        N_DEFAULT => N_DEFAULT_FN,
+        _ => op + 1,
+    }
+}
+
+// The traits that are there without a `use`, and that an impl can be for.
+fn is_there_anyway(name: u32) -> bool {
+    match name {
+        N_PARTIAL_EQ | N_EQ | N_PARTIAL_ORD | N_ORD | N_CLONE | N_DEFAULT => true,
+        _ => false,
+    }
+}
+
+// What derive can give: its bit, and its name.
+pub fn derive_bit(k: u32) -> u32 {
+    match k {
+        0 => 1,
+        1 => 2,
+        _ => k + 2,
+    }
+}
+
+pub fn derive_name(k: u32) -> u32 {
+    match k {
+        0 => N_PARTIAL_EQ,
+        1 => N_CLONE,
+        2 => N_EQ,
+        3 => N_PARTIAL_ORD,
+        4 => N_ORD,
+        5 => N_DEBUG,
+        _ => N_DEFAULT,
+    }
+}
+
+pub fn has_output(op: u32) -> bool {
+    op >= N_ADD && (op < N_NEG && op - N_ADD & 2 == 0 || op >= N_NEG && op <= N_INDEX)
+}
+
+// The module that `use` finds a name in, or 0.
+fn module_of(name: u32) -> u32 {
+    match name {
+        N_OPS | N_CMP | N_MEM | N_FMT => N_STD,
+        N_DEBUG => N_FMT,
+        N_ORDERING | N_MIN_FN | N_MAX_FN => N_CMP,
+        N_SWAP | N_REPLACE | N_TAKE_FN => N_MEM,
+        _ => if is_op(name) { N_OPS } else { 0 },
+    }
+}
+
 impl Compiler {
     // Gives false if there is nothing to check.
     pub fn check_templates(&mut self) -> bool {
@@ -36,6 +115,12 @@ impl Compiler {
             if self.fn_at[f] == TEMPLATE && self.fn_name[f] >> 12 != PRELUDE {
                 self.check_template(f);
                 any = true;
+            }
+        }
+        for m in 1..self.members as usize + 1 {
+            let file = self.payloads_of(m) & 15;
+            if self.member_of[m] >> 12 == Member::Trait as u32 && self.member_at[m] > BY_DERIVE && file != PRELUDE {
+                self.check_impl(file, self.member_at[m]);
             }
         }
         for t in FIRST_TYPE..types {
@@ -64,8 +149,340 @@ impl Compiler {
         for k in 0..n {
             self.give_type(self.tp_ty[k as usize]);
         }
-        self.made_from(t, n);
+        let made = self.made_from(t, n);
+        self.any_part = true;
+        self.check_derives(made);
+        self.any_part = false;
         self.tps = 0;
+    }
+
+    // An impl with type parameters: has a type that is all it asks for what its trait wants too?
+    fn check_impl(&mut self, file: u32, at: u32) {
+        self.clear_params();
+        self.go_to(file, at);
+        self.type_params(0, 0);
+        self.stand_ins();
+        let name = self.impl_trait();
+        if name != 0 && name != N_ITERATOR {
+            let ty = self.read_type();
+            for step in 0..METHODS + 1 {
+                self.enter_file(file, at, 0, UNIT);
+                self.bounds_of(0, step);
+                self.exit();
+            }
+            self.has_others(ty, name);
+        }
+        self.tps = 0;
+    }
+
+    // Have the parts of a struct or enum the traits that it gets with derive?
+    pub fn check_derives(&mut self, t: u32) {
+        let at = self.at;
+        for k in 0..7 {
+            let name = derive_name(k);
+            let m = self.trait_of(t, name);
+            if m == 0 || self.member_at[m] != BY_DERIVE {
+                continue;
+            }
+            let mut good = match name {
+                N_EQ | N_PARTIAL_ORD => self.has_trait(t, N_PARTIAL_EQ),
+                N_ORD => self.has_trait(t, N_EQ) && self.has_trait(t, N_PARTIAL_ORD),
+                _ => true,
+            };
+            let shape = self.shape[t as usize];
+            for m in 1..self.members as usize + 1 {
+                let is = self.member_of[m];
+                let of = if shape == Shape::Enum { is == t | (Member::Variant as u32) << 12 } else { is == t | (Member::Field as u32) << 12 };
+                let mut n = 0;
+                while of && self.derive_part(t, m, n) {
+                    let ty = self.part_ty;
+                    good &= self.has_trait(ty, name);
+                    n += 1;
+                }
+            }
+            if !good {
+                self.fail_at(Why::Mismatch, at);
+            }
+        }
+    }
+
+    // Part `n` of a tuple, a struct or variant `m` of an enum: where it is and its type go to part_at and
+    // part_ty. For a struct, m can also be one of its fields, and then n is 0.
+    fn derive_part(&mut self, t: u32, m: usize, n: u32) -> bool {
+        let i = t as usize;
+        let mut at = 0;
+        match self.shape[i] {
+            Shape::Struct => {
+                let mut f = m;
+                if m == 0 {
+                    if n >= self.count[i] {
+                        return false;
+                    }
+                    f = self.field_at(t, n);
+                } else if n != 0 {
+                    return false;
+                }
+                self.part_at = self.member_at[f];
+                self.part_ty = self.member_ty[f] & 0xFFF;
+                return true;
+            }
+            Shape::Tuple => {
+                if n >= self.count[i] {
+                    return false;
+                }
+                for k in 0..n {
+                    at += self.size[self.tuple_part(t, k) as usize];
+                }
+                self.part_ty = self.tuple_part(t, n);
+            }
+            Shape::Enum => {
+                if n >= self.payloads_of(m) {
+                    return false;
+                }
+                at = 1;
+                let first = self.member_ty[m] + n;
+                for k in self.member_ty[m]..first {
+                    at += self.size[self.payload_ty[k as usize] as usize];
+                }
+                self.part_ty = self.payload_ty[first as usize];
+            }
+            _ => return false,
+        }
+        self.part_at = at;
+        true
+    }
+
+    // The words of the prelude that a derive is written with. Self is the type.
+    //   __tag(x)           the number of the variant, the value of a number, or else 0
+    //   __each { }         this for each part. Of an enum, only for the variant that self is
+    //   __build(x)         a new one where each part is x, and of an enum the variant that self is
+    //   x.__part           the part that it is about
+    //   __default()        a new one of the type that the part has
+    pub fn derive_word(&mut self, name: u32) -> Expr {
+        let ty = self.real(self.this);
+        let is_enum = self.shape[ty as usize] == Shape::Enum;
+        let plain_word = self.shape[ty as usize] == Shape::Word;
+        if name == N_TAG {
+            self.expect(Tok::LParen);
+            let e = self.inside();
+            self.expect(Tok::RParen);
+            let e = self.follow_all(e);
+            if plain_word {
+                return e;
+            }
+            if !is_enum {
+                return plain(Val::Const(0), U32);
+            }
+            let r = self.new_reg();
+            self.fetch(r, e.val);
+            let mut tag = plain(Val::Reg(r), ty);
+            if self.bound[ty as usize] != 0 && !self.is_made(ty) {
+                tag = self.number_of(tag, ty);
+            }
+            return plain(tag.val, ISIZE);
+        }
+        if name == N_PART_DEFAULT {
+            self.expect(Tok::LParen);
+            self.expect(Tok::RParen);
+            let of = self.real(self.part_ty);
+            let f = self.find_method(of, N_DEFAULT_FN);
+            self.of_type = of;
+            self.bare = true;
+            return self.call(f, plain(Val::Unit, UNIT), self.top);
+        }
+        let builds = name == N_BUILD;
+        if builds && plain_word {
+            self.skip_round();
+            return plain(Val::Const(0), ty);
+        }
+        let mut place = Val::Unit;
+        let mut whole = 0;
+        if builds {
+            whole = self.new_whole();
+            place = self.new_place(ty);
+            self.expect(Tok::LParen);
+        }
+        let text = self.mark();
+        let mut read = false;
+        let mut done = 0;
+        for m in 0..if is_enum { self.members as usize + 1 } else { 1 } {
+            if is_enum && self.member_of[m] != ty | (Member::Variant as u32) << 12 || is_enum && !builds && self.payloads_of(m) == 0 {
+                continue;
+            }
+            self.top = text.top;
+            let mut no = 0;
+            if is_enum {
+                let r = self.new_reg();
+                self.fetch(r, Val::At(THIS, 0));
+                no = self.jump_if(r, self.member_at[m], false, 0);
+            }
+            let mut n = 0;
+            let mut end = if is_enum { 1 } else { 0 };
+            while self.derive_part(ty, m, n) {
+                self.top = text.top;
+                self.reread(&text);
+                read = true;
+                if builds {
+                    let of = self.part_ty;
+                    end = self.part_at + self.size[of as usize];
+                    self.value_to(offset(place, self.part_at), of, whole, false);
+                } else {
+                    let e = self.block();
+                    self.check(e.ty, UNIT);
+                }
+                n += 1;
+            }
+            if builds {
+                self.zeros(place, ty, end);
+                if is_enum {
+                    self.number(2, self.member_at[m]);
+                    self.put(2, place);
+                    done = self.jump_on(done);
+                }
+            }
+            self.land(no);
+        }
+        self.land(done);
+        self.top = text.top;
+        if !read {
+            // there are no parts
+            self.reread(&text);
+            let mut depth = 1u32;
+            if !builds {
+                self.advance();
+            }
+            while depth != 0 {
+                match self.tok {
+                    Tok::LParen | Tok::LBrace | Tok::LBracket => depth += 1,
+                    Tok::RParen | Tok::RBrace | Tok::RBracket => depth -= 1,
+                    _ => {}
+                }
+                if depth != 0 || !builds {
+                    self.advance();
+                }
+            }
+        }
+        if !builds {
+            return plain(Val::Unit, UNIT);
+        }
+        self.expect(Tok::RParen);
+        self.made(place, ty, whole)
+    }
+
+    // ---- == and < for what isn't a word ----
+
+    // Is there a method for == (or for < and the like) of this type?
+    pub fn has_method_for(&mut self, ty: u32, equal: bool) -> bool {
+        let i = ty as usize;
+        let of = if equal { N_PARTIAL_EQ } else { N_PARTIAL_ORD };
+        let has = match self.shape[i] {
+            Shape::Word => return ty == STR && !equal,
+            Shape::Struct | Shape::Enum | Shape::Tuple | Shape::Array | Shape::Slice => !self.is_opaque(ty) && !(equal && self.can_compare[i]),
+            _ => false,
+        };
+        if has && !self.has_trait(ty, of) {
+            self.fail(Why::Mismatch);
+        }
+        has
+    }
+
+    // The left side was read, and it was behind `deep` references.
+    pub fn compare_parts(&mut self, op: Tok, left: Expr, deep: u32, base: u32, least: u32) -> Expr {
+        let mut ty = self.real(left.ty);
+        let equal = op == Tok::Same || op == Tok::NotSame;
+        if !self.prelude {
+            self.load_prelude();
+        }
+        if self.is_array(ty) || self.is_from(ty, N_VEC) {
+            let inner = if self.is_array(ty) { self.inner[ty as usize] } else { self.arg_of(ty, 0) };
+            ty = self.make_type(Shape::Slice, inner, 0);
+        }
+        self.want = NONE;
+        let f = self.find_method(ty, if equal { N_EQ_FN } else { N_RANK });
+        self.compares = deep + 1;
+        self.rank = match op {
+            Tok::Less => 1,
+            Tok::LessSame => 3,
+            Tok::More => 4,
+            Tok::MoreSame => 6,
+            _ => 0,
+        };
+        self.operand = least;
+        self.of_type = ty;
+        let e = self.call(f, left, base);
+        if op == Tok::NotSame { self.not(e, NONE) } else { e }
+    }
+
+    // What a sequence is: 1 for a Vec, 2 for an array, 3 for a slice.
+    fn row_kind(&self, ty: u32) -> u32 {
+        if self.is_from(ty, N_VEC) {
+            1
+        } else if self.is_array(ty) {
+            2
+        } else if self.shape[ty as usize] == Shape::Slice {
+            3
+        } else {
+            0
+        }
+    }
+
+    // The right side of a comparison, as an argument. Rust has == for some types that are not the same,
+    // like a Vec and a slice, but not all of them.
+    pub fn right_side(&mut self, e: Expr, deep: u32, left: u32, same: bool) -> Expr {
+        let left = self.real(left);
+        let mut e = e;
+        let mut far = 0;
+        while self.is_ref(self.real(e.ty)) {
+            e = self.follow(e);
+            far += 1;
+        }
+        e.ty = self.real(e.ty);
+        let a = self.row_kind(left);
+        let b = self.row_kind(e.ty);
+        let mut good = deep == far;
+        if a != b && !same {
+            good |= if a == 3 { deep == far + 1 } else { deep + 1 == far };
+        }
+        if !good || a != b && (same || a == 0 || b == 0 || a == 2 && b == 1) || a == 2 && b == 2 && self.count[left as usize] != self.count[e.ty as usize] {
+            if self.shape[e.ty as usize] == Shape::Open {
+                self.fail(Why::NoType);
+            }
+            self.fail(Why::Mismatch);
+        }
+        if e.ty == STR { e } else { self.reference(e, false) }
+    }
+
+    // == where the left side is a &str or a String.
+    pub fn compare_text(&mut self, op: Tok, left: Expr, deep: u32, base: u32, least: u32) -> Expr {
+        let mut left = left;
+        let own = left.ty != STR;
+        if own {
+            self.bare = true;
+            left = self.method(left, N_AS_STR, base);
+        }
+        left = self.park(left);
+        let writes = self.var_writes;
+        self.wants(STR);
+        let mut right = self.binary(least);
+        if self.var_writes != writes && left.can_set {
+            self.fail(Why::NotYet);
+        }
+        let mut far = 0;
+        while self.is_ref(self.real(right.ty)) {
+            right = self.follow(right);
+            far += 1;
+        }
+        right.ty = self.real(right.ty);
+        let other = self.is_made_string(right.ty);
+        if other {
+            self.bare = true;
+            let top = self.top;
+            right = self.method(right, N_AS_STR, top);
+        }
+        if deep != far && (own == other || if own { deep != far + 1 } else { deep + 1 != far }) {
+            self.fail(Why::Mismatch);
+        }
+        self.compare(op, left, right, base)
     }
 
     fn clear_params(&mut self) {
@@ -138,6 +555,442 @@ impl Compiler {
         0
     }
 
+    // ---- std ----
+
+    // `use std::a::{b, c}`, from the b on, or what is in the { }. `module` is the a.
+    pub fn use_std(&mut self, module: u32) {
+        if self.take(Tok::LBrace) {
+            while !self.take(Tok::RBrace) {
+                self.use_std(module);
+                if !self.take(Tok::Comma) {
+                    self.expect(Tok::RBrace);
+                    break;
+                }
+            }
+            return;
+        }
+        if self.tok != Tok::Name {
+            self.fail(Why::NotYet);
+        }
+        let mut name = self.num;
+        self.advance();
+        if name == N_SELF && module != N_STD {
+            name = module;
+        } else {
+            if self.take(Tok::PathSep) {
+                if module_of(name) != N_STD || module != N_STD {
+                    self.fail(Why::NotYet);
+                }
+                self.use_std(name);
+                return;
+            }
+            if module == N_CMP && (name == N_PARTIAL_EQ || name == N_EQ || name == N_PARTIAL_ORD || name == N_ORD) {
+                // these are there anyway
+                return;
+            }
+            if module_of(name) != module {
+                self.fail(Why::NotYet);
+            }
+        }
+        if self.tok == Tok::As {
+            self.fail(Why::NotYet);
+        }
+        let i = (name - N_DEBUG) as usize;
+        if self.brought[i] >> self.file & 1 != 0 {
+            self.fail(Why::Twice);
+        }
+        self.brought[i] |= 1 << self.file;
+    }
+
+    // Does this name mean the one of std here?
+    fn is_brought(&self, name: u32) -> bool {
+        if name < N_DEBUG || name >= N_0 {
+            return false;
+        }
+        let files = self.brought[(name - N_DEBUG) as usize];
+        files >> self.file & 1 != 0 || files & 1 != 0 && self.sees & 1 != 0 && self.global_ty[name as usize] & KIND == NOTHING
+    }
+
+    // After a name: if it is one of std, or the first of a path to one, what the prelude has it as.
+    pub fn of_std(&mut self, name: u32) -> u32 {
+        if self.file == PRELUDE || name < N_STD || name >= N_0 {
+            return name;
+        }
+        let mut name = name;
+        let brought = self.is_brought(name);
+        if name <= N_FMT {
+            if self.tok != Tok::PathSep || !brought && (name != N_STD || self.find_module(name) != 0) {
+                return name;
+            }
+            while name >= N_STD && name <= N_FMT {
+                self.expect(Tok::PathSep);
+                let next = self.expect_name();
+                if module_of(next) != name {
+                    self.fail(Why::NotYet);
+                }
+                name = next;
+            }
+        } else if !brought {
+            return name;
+        }
+        if name >= N_ORDERING && name <= N_TAKE_FN {
+            return name - N_ORDERING + N_ORDER;
+        }
+        name
+    }
+
+    // The name of a trait, or a path to one of std. Those have to be brought in.
+    fn trait_name(&mut self) -> u32 {
+        let name = self.expect_name();
+        let is = self.of_std(name);
+        if is == name && (is == N_DEBUG || is_op(is)) && !self.is_trait(is) && !self.is_brought(is) {
+            self.fail(Why::Unknown);
+        }
+        is
+    }
+
+    // In an impl: is it for a trait? That gives its name, and goes on to what the impl is for. A
+    // type can have the name of a trait that wasn't brought in.
+    pub fn impl_trait(&mut self) -> u32 {
+        if self.tok != Tok::Name {
+            return 0;
+        }
+        let mark = self.mark();
+        let word = self.num;
+        self.advance();
+        let name = self.of_std(word);
+        let known = self.is_trait(name) || name == N_ITERATOR || is_there_anyway(name) || is_op(name) && (name != word || self.is_brought(name));
+        if !known {
+            self.reread(&mark);
+            return 0;
+        }
+        self.bound_at = self.at;
+        if name != N_ITERATOR && !self.is_trait(name) {
+            self.skip_angles();
+        }
+        self.expect(Tok::For);
+        name
+    }
+
+    // An impl of a trait of std starts. Gives the type that its fn takes besides self.
+    pub fn start_std(&mut self, ty: u32, name: u32, at: u32) -> u32 {
+        if !self.prelude && !is_op(name) {
+            // Ordering is there
+            self.load_prelude();
+        }
+        if self.global_ty[name as usize] & KIND != NOTHING || self.shape[ty as usize] != Shape::Struct && self.shape[ty as usize] != Shape::Enum && self.shape[ty as usize] != Shape::Template
+            || self.is_made(ty) {
+            self.fail(Why::NotYet);
+        }
+        if name == N_INDEX_MUT && self.find_member(ty, N_INDEX, Member::Trait) == 0 {
+            self.fail(Why::Order);
+        }
+        if self.impl_at != 0 {
+            return ty;
+        }
+        self.rhs(ty, name, at)
+    }
+
+    // `<T>` after the name of such a trait: its T, or else Self.
+    fn rhs(&mut self, ty: u32, name: u32, at: u32) -> u32 {
+        let mark = self.mark();
+        let file = self.file;
+        self.go_to(file, at);
+        let mut rhs = ty;
+        if self.take(Tok::Less) {
+            if name == N_NEG || name == N_NOT {
+                self.fail(Why::Arguments);
+            }
+            rhs = self.read_type();
+            self.close_angle();
+            if !is_op(name) && rhs != ty {
+                self.fail(Why::NotYet);
+            }
+        } else if name == N_INDEX || name == N_INDEX_MUT {
+            self.fail(Why::Arguments);
+        }
+        self.reread(&mark);
+        rhs
+    }
+
+    // The same for a fn of an impl with type parameters, which are known from `base` on.
+    pub fn other_side(&mut self, f: usize, base: u32, this: u32) -> u32 {
+        self.enter(f, self.fn_first[f], base, this);
+        self.skip_angles();
+        let name = self.impl_trait();
+        let rhs = self.rhs(this, name, self.bound_at);
+        self.exit();
+        rhs
+    }
+
+    // The trait of std that this fn of a type is for, or 0.
+    pub fn op_of(&self, f: usize, this: u32) -> u32 {
+        let op = op_with(self.fn_name[f] & 0xFFF);
+        if op == 0 || self.fn_name[f] >> 12 == PRELUDE || self.fn_first[f] == 0 || this == UNIT || this == NEVER || !self.has_op(this, op) {
+            return 0;
+        }
+        op
+    }
+
+    // Is this fn what the trait of std says?
+    pub fn is_like_std(&mut self, f: u32, this: u32, op: u32, rhs: u32) -> bool {
+        let i = f as usize;
+        let first = self.fn_first[i] as usize;
+        if !is_op(op) {
+            let mut gives = match op {
+                N_PARTIAL_EQ => BOOL,
+                N_PARTIAL_ORD | N_ORD => self.named_type(N_ORDER),
+                _ => this,
+            };
+            if op == N_PARTIAL_ORD {
+                self.give_type(gives);
+                gives = self.made_from(self.global_val[N_OPTION as usize], 1);
+            }
+            let takes = match op {
+                N_DEFAULT => 0,
+                N_CLONE => 1,
+                _ => 2,
+            };
+            let own = self.make_type(Shape::Ref, this, 0);
+            let mut good = self.takes(i) == takes && self.has_self(i) == (takes != 0) && self.fits_in(self.fn_result[i], gives);
+            for k in 0..takes as usize {
+                good = good && self.real(self.param_ty[first + k]) == own;
+                if good && self.param_life[first + k] >> HALF & NAMED_ONES != 0 {
+                    self.fail(Why::NotYet);
+                }
+            }
+            return good;
+        }
+        let sets = op < N_NEG && (op - N_ADD) & 2 != 0;
+        let one = op == N_NEG || op == N_NOT;
+        let mut own = this;
+        if sets || op == N_INDEX || op == N_INDEX_MUT {
+            own = self.make_type(if op == N_INDEX { Shape::Ref } else { Shape::RefMut }, this, 0);
+        }
+        let mut gives = UNIT;
+        if !sets {
+            let of = if op == N_INDEX_MUT { N_INDEX } else { op };
+            gives = self.type_in(this, of, of + 1);
+            if gives == NONE {
+                // it has to be before the fn
+                self.fail(Why::Order);
+            }
+            if of == N_INDEX {
+                gives = self.make_type(if op == N_INDEX { Shape::Ref } else { Shape::RefMut }, gives, 0);
+            }
+        }
+        if !self.has_self(i) || self.takes(i) != if one { 1 } else { 2 } || self.real(self.param_ty[first]) != own {
+            return false;
+        }
+        let takes = if one { rhs } else { self.param_ty[first + 1] };
+        if !self.fits_in(takes, rhs) || !self.fits_in(self.fn_result[i], gives) {
+            return false;
+        }
+        // with lifetimes of its own it could be another fn than the trait has
+        if self.param_life[first] >> HALF & NAMED_ONES != 0 || op >= N_INDEX && self.fn_life[i] >> HALF & NAMED_ONES != 0 {
+            self.fail(Why::NotYet);
+        }
+        true
+    }
+
+    // Does this type have its own way to do what this trait of std is for?
+    pub fn has_op(&self, ty: u32, op: u32) -> bool {
+        let ty = self.real(ty);
+        let shape = self.shape[ty as usize];
+        (shape == Shape::Struct || shape == Shape::Enum) && !self.is_trait(op) && self.says(ty, op)
+    }
+
+    // The method for an operator, or 0 if it is the usual one.
+    pub fn own_op(&mut self, left: Expr, op: Tok, sets: bool) -> u32 {
+        let name = N_ADD + (op as u32 - Tok::Plus as u32) * 4 + if sets { 2 } else { 0 };
+        if self.has_op(left.ty, name) {
+            return name + 1;
+        }
+        if op == Tok::Plus && self.is_made_string(self.real(left.ty)) {
+            return if sets { N_ADD_ASSIGN_STR } else { N_ADD_STR };
+        }
+        0
+    }
+
+    // `left` and what comes next, up to what binds less than `least`, given to a method.
+    pub fn by_method(&mut self, left: Expr, name: u32, base: u32, least: u32) -> Expr {
+        let ty = self.real(left.ty);
+        self.operand = least;
+        self.want = NONE;
+        let f = self.find_method(ty, name);
+        self.of_type = ty;
+        self.call(f, left, base)
+    }
+
+    // After the [ of a place with an index of its own kind: is that place changed? It is if an = or the
+    // like comes after it, or a `&mut` was before it. A method can do it too, but that isn't seen.
+    pub fn changed_after(&mut self, before: bool) -> bool {
+        let mark = self.mark();
+        let mut depth = 1u32;
+        loop {
+            match self.tok {
+                Tok::LBracket | Tok::LParen | Tok::LBrace => depth += 1,
+                Tok::RBracket | Tok::RParen | Tok::RBrace => depth -= 1,
+                Tok::End => depth = 0,
+                _ => {}
+            }
+            self.advance();
+            if depth == 0 {
+                while self.take(Tok::Dot) {
+                    self.advance();
+                }
+                if self.tok != Tok::LBracket {
+                    break;
+                }
+            }
+        }
+        let is = set_operator(self.tok) != Tok::End || before && self.tok != Tok::LParen;
+        self.reread(&mark);
+        is
+    }
+
+    // `T::Output` or `Self::Output`.
+    pub fn output_of(&mut self, ty: u32, of_param: bool) -> u32 {
+        self.life_outer = self.life_inner;
+        if ty == NEVER {
+            return NEVER;
+        }
+        let mut is = NONE;
+        let mut op = N_ADD;
+        while op <= N_INDEX {
+            let one = if self.is_number(ty) && op <= N_NOT { ty } else { self.type_in(ty, op, op + 1) };
+            if one != NONE {
+                if op == self.op && !of_param {
+                    is = one;
+                    break;
+                }
+                if is != NONE && (is != one || self.is_opaque(ty)) {
+                    self.fail(Why::NotYet);
+                }
+                is = one;
+            }
+            op += 2;
+        }
+        // outside its impl it has to be said which trait is meant, unless a bound does
+        if is == NONE || !of_param && op > N_INDEX {
+            self.fail(Why::Type);
+        }
+        if self.has_ref[is as usize] {
+            self.fail(Why::NotYet);
+        }
+        is
+    }
+
+    // `<Rhs, Output = X>` in a bound: what is noted for it is the X, as the type `name`.
+    fn op_types(&mut self, t: u32, name: u32) {
+        let is = self.op_bound(t);
+        let mut gives = is.1;
+        if !has_output(name) {
+            return;
+        }
+        let m = self.find_member(t, name, Member::Type) as usize;
+        if m != 0 {
+            self.fail(Why::NotYet);
+        }
+        if gives == NONE {
+            gives = self.opaque(Shape::Struct, 0);
+        }
+        self.add_member(t, name, Member::Type, gives);
+    }
+
+    // Reads that, and gives both types. The first is `t` if it isn't there, and the second NONE.
+    fn op_bound(&mut self, t: u32) -> (u32, u32) {
+        let mut rhs = t;
+        let mut gives = NONE;
+        if self.take(Tok::Less) {
+            loop {
+                if self.take_name(N_OUTPUT) {
+                    self.expect(Tok::Assign);
+                    gives = self.read_type();
+                } else {
+                    rhs = self.read_type();
+                }
+                if !self.take(Tok::Comma) {
+                    break;
+                }
+            }
+            self.close_angle();
+        }
+        (self.real(rhs), if gives == NONE { NONE } else { self.real(gives) })
+    }
+
+    // The method that a type with this bound has.
+    fn op_fn(&mut self, t: u32, name: u32) {
+        let mark = self.mark();
+        let is = self.op_bound(t);
+        self.reread(&mark);
+        let first = self.params;
+        let sets = name < N_NEG && (name - N_ADD) & 2 != 0;
+        let own = if sets { self.make_type(Shape::RefMut, t, 0) } else { t };
+        self.add_param(own);
+        self.param_life[first as usize] = 0;
+        if name < N_NEG {
+            self.add_param(is.0);
+            self.param_life[first as usize + 1] = 0;
+        }
+        let gives = if sets { UNIT } else { self.type_in(t, name, 0) };
+        let g = self.bare_fn(name + 1, first, gives);
+        self.fn_params[g] = WITH_SELF | if name < N_NEG { 2 } else { 1 };
+        self.fn_life[g] = 0;
+        self.is_pub = true;
+        let m = self.add_member(t, name + 1, Member::Method, g as u32) as usize;
+        self.member_link[m] |= self.home();
+    }
+
+    // Does this type have it, with these types?
+    fn op_holds(&mut self, t: u32, name: u32) -> bool {
+        let mark = self.mark();
+        let is = self.op_bound(t);
+        self.reread(&mark);
+        let t = self.real(t);
+        let open = self.shape[t as usize] == Shape::Open;
+        if open && !self.is_number(t) {
+            self.fail(Why::NoType);
+        }
+        let sets = name < N_NEG && (name - N_ADD) & 2 != 0;
+        if self.is_number(t) || t == BOOL {
+            let bits = name >= N_ADD + 20 && name < N_ADD + 32 || name == N_NOT;
+            if open && name == N_NEG {
+                self.note_open(t, SIGNED);
+            }
+            let signed = open || self.kind(t) & 1 == 0;
+            return (t != BOOL || bits) && (name != N_NEG || signed) && self.fits_in(is.0, t) && (is.1 == NONE || self.fits_in(is.1, t));
+        }
+        if !self.has_op(t, name) {
+            return false;
+        }
+        if has_output(name) && is.1 != NONE {
+            let gives = self.type_in(t, name, name + 1);
+            if !self.fits_in(gives, is.1) {
+                return false;
+            }
+        }
+        if name >= N_NEG {
+            return true;
+        }
+        // what it takes besides self
+        let f = self.find_method(t, name + 1) as usize;
+        if self.fn_at[f] == TEMPLATE {
+            let back = self.back;
+            let base = self.tps;
+            self.enter(f, self.fn_first[f], base, UNIT);
+            self.type_params(0, 0);
+            self.impl_self(t);
+            self.exit();
+            let rhs = self.other_side(f, base, t);
+            self.tps = base;
+            self.back = back;
+            return self.fits_in(rhs, is.0);
+        }
+        let takes = self.param_ty[self.fn_first[f] as usize + 1];
+        self.fits_in(takes, is.0)
+    }
+
     // One step of what a type with this trait can do, for a trait of the program.
     fn has_step(&mut self, t: u32, name: u32, step: u32) {
         if step == ABLE {
@@ -158,6 +1011,15 @@ impl Compiler {
 
     // Go along what a trait of the program says that a type has to have too.
     fn others(&mut self, t: u32, name: u32, step: u32) {
+        if !self.is_trait(name) {
+            // those of std
+            self.lacks |= !match name {
+                N_EQ | N_PARTIAL_ORD => self.has_trait(t, N_PARTIAL_EQ),
+                N_ORD => self.has_trait(t, N_EQ) && self.has_trait(t, N_PARTIAL_ORD),
+                _ => true,
+            };
+            return;
+        }
         let back = self.back;
         self.enter_file(0, self.fn_first[self.global_val[name as usize] as usize], self.tps, t);
         if self.take(Tok::Colon) {
@@ -286,12 +1148,15 @@ impl Compiler {
             if self.tok != Tok::Name {
                 self.fail(Why::NotYet);
             }
-            let name = self.num;
-            self.advance();
+            let name = self.trait_name();
             if self.is_trait(name) && step != HOLDS && (!item || step >= ITEMS_ABLE && self.is_opaque(t)) {
                 self.has_step(t, name, if item && step == ITEMS_ABLE { ABLE } else { step });
             } else if step == HOLDS {
-                if !self.has_trait(t, name) {
+                if is_op(name) {
+                    if !self.op_holds(t, name) {
+                        self.lacks = true;
+                    }
+                } else if !self.has_trait(t, name) {
                     self.lacks = true;
                 }
                 self.skip_bound_rest();
@@ -385,13 +1250,23 @@ impl Compiler {
             N_DEBUG => if self.says(t, name) == false {
                 self.add_member(t, name, Member::Trait, 0);
             },
-            N_ITERATOR | N_INTO_ITERATOR | N_DOUBLE_ENDED | N_EXACT_SIZE | N_FN | N_FN_MUT | N_FN_ONCE | N_DEFAULT | N_SEND | N_SYNC | N_SIZED => {}
+            N_DEFAULT => if self.says(t, name) == false {
+                self.add_member(t, name, Member::Trait, 0);
+            },
+            N_ADD..=N_NOT => if self.says(t, name) == false {
+                self.add_member(t, name, Member::Trait, 0);
+            },
+            N_ITERATOR | N_INTO_ITERATOR | N_DOUBLE_ENDED | N_EXACT_SIZE | N_FN | N_FN_MUT | N_FN_ONCE | N_SEND | N_SYNC | N_SIZED => {}
             _ => self.fail(Why::NotYet),
         }
     }
 
     fn items_of(&mut self, t: u32, name: u32) {
         let into = name == N_INTO_ITERATOR;
+        if is_op(name) && !self.is_trait(name) {
+            self.op_types(t, name);
+            return;
+        }
         if self.is_trait(name) || !into && name != N_ITERATOR && name != N_DOUBLE_ENDED && name != N_EXACT_SIZE {
             self.skip_bound_rest();
             return;
@@ -446,6 +1321,8 @@ impl Compiler {
         } else if name >= N_FN && name <= N_FN_ONCE {
             self.called_fn(t, name);
             return;
+        } else if is_op(name) {
+            self.op_fn(t, name);
         }
         self.skip_bound_rest();
     }
@@ -589,7 +1466,10 @@ impl Compiler {
         let i = ty as usize;
         let shape = self.shape[i];
         if self.is_trait(name) {
-            return self.says(ty, name);
+            return self.says(ty, name) && self.impl_holds(ty, name);
+        }
+        if self.any_part && self.is_opaque(ty) {
+            return true;
         }
         match name {
             N_COPY_TRAIT => return shape == Shape::Open || self.can_copy[i],
@@ -602,9 +1482,18 @@ impl Compiler {
                 }
                 return match shape {
                     Shape::Array | Shape::Tuple => self.parts_have(ty, name),
-                    _ => self.has_method(ty, N_CLONE_FN) != 0 && self.parts_have(ty, name),
+                    Shape::Struct | Shape::Enum => if self.trait_of(ty, name) != 0 { self.impl_holds(ty, name) } else { self.own_method(ty, N_CLONE_FN) != 0 && self.parts_have(ty, name) && self.is_of_prelude(ty) },
+                    _ => false,
                 };
             }
+            N_DEFAULT => return match shape {
+                Shape::Word => true,
+                Shape::Tuple => self.parts_have(ty, name),
+                Shape::Open => {
+                    self.fail(Why::NoType);
+                }
+                _ => self.is_made_string(ty) || self.is_from(ty, N_VEC) || self.is_from(ty, N_OPTION) || self.says(ty, name) && self.impl_holds(ty, name),
+            },
             N_PARTIAL_EQ | N_EQ | N_PARTIAL_ORD | N_ORD => {}
             N_DEBUG => if self.is_opaque(ty) {
                 return self.says(ty, name);
@@ -618,7 +1507,7 @@ impl Compiler {
                 return self.has_method(ty, self.fn_name[f as usize] & 0xFFF) != 0;
             }
             // these are looked at where they say what another type parameter is
-            N_ITERATOR | N_INTO_ITERATOR | N_FROM_ITERATOR | N_FN | N_FN_MUT | N_FN_ONCE | N_DEFAULT | N_SEND | N_SYNC | N_SIZED => return true,
+            N_ITERATOR | N_INTO_ITERATOR | N_FROM_ITERATOR | N_FN | N_FN_MUT | N_FN_ONCE | N_SEND | N_SYNC | N_SIZED => return true,
             _ => self.fail(Why::NotYet),
         }
         if self.is_opaque(ty) {
@@ -638,7 +1527,7 @@ impl Compiler {
                     return true;
                 }
                 let known = self.is_from(ty, N_VEC) || self.is_from(ty, N_OPTION) || self.is_from(ty, N_BOX) || self.is_from(ty, N_RESULT);
-                (known || self.says(ty, name)) && self.parts_have(ty, name)
+                if known { self.parts_have(ty, name) } else { self.says(ty, name) && self.impl_holds(ty, name) }
             }
             _ => self.parts_have(ty, name),
         }
@@ -647,6 +1536,51 @@ impl Compiler {
     // Was it derived, or is there an impl?
     fn says(&self, ty: u32, name: u32) -> bool {
         self.find_member(ty, name, Member::Trait) != 0 || self.is_made(ty) && self.find_member(self.inner[ty as usize], name, Member::Trait) != 0
+    }
+
+    // The entry for that, or 0.
+    fn trait_of(&self, ty: u32, name: u32) -> usize {
+        let m = self.find_member(ty, name, Member::Trait);
+        if m == 0 && self.is_made(ty) {
+            return self.find_member(self.inner[ty as usize], name, Member::Trait) as usize;
+        }
+        m as usize
+    }
+
+    fn is_of_prelude(&self, ty: u32) -> bool {
+        self.is_made(ty) && self.inner[self.inner[ty as usize] as usize] == PRELUDE || self.is_made_string(ty)
+    }
+
+    // A type that was made from one with type parameters has a trait. Is what it was made with all that
+    // the impl asks for? With derive, that is the same trait.
+    fn impl_holds(&mut self, ty: u32, name: u32) -> bool {
+        if !self.is_made(ty) || self.find_member(ty, name, Member::Trait) != 0 {
+            return true;
+        }
+        let m = self.trait_of(ty, name);
+        let at = self.member_at[m];
+        if at == BY_DERIVE {
+            return self.parts_have(ty, name);
+        }
+        let file = self.payloads_of(m) & 15;
+        let back = self.back;
+        let base = self.tps;
+        let read = self.reading();
+        let lacks = self.lacks;
+        self.enter_file(file, at, base, UNIT);
+        self.type_params(0, 0);
+        self.impl_self(ty);
+        self.exit();
+        self.lacks = false;
+        self.enter_file(file, at, base, ty);
+        self.bounds_of(base, HOLDS);
+        self.exit();
+        let holds = !self.lacks;
+        self.lacks = lacks;
+        self.tps = base;
+        self.back = back;
+        self.read_on(&read);
+        holds
     }
 
     // Do the types that this one is made of have a trait?

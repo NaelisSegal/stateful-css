@@ -99,11 +99,26 @@ impl Compiler {
     // together.
     fn operate(&mut self, op: Tok, strength: u32, left: Expr, base: u32, least: u32) -> Expr {
         let mut left = left;
+        let own = if strength == 3 { 0 } else { self.own_op(left, op, false) };
+        if own != 0 {
+            return self.by_method(left, own, base, least);
+        }
         let of = left.ty;
         let mut deep = 0;
         while strength == 3 && self.is_ref(left.ty) {
             left = self.follow(left);
             deep += 1;
+        }
+        if strength == 3 {
+            let ty = self.real(left.ty);
+            let equal = op == Tok::Same || op == Tok::NotSame;
+            if equal && (ty == STR || self.is_made_string(ty)) {
+                return self.compare_text(op, left, deep, base, least);
+            }
+            if self.has_method_for(ty, equal) {
+                self.compare_ty = if deep == 0 { ty } else { of };
+                return self.compare_parts(op, left, deep, base, least);
+            }
         }
         left = self.through(left);
         left = self.park(left);
@@ -251,7 +266,7 @@ impl Compiler {
         self.compare(Tok::Same, plain(Val::Var(r), STR), text, base)
     }
 
-    fn compare(&mut self, op: Tok, left: Expr, right: Expr, base: u32) -> Expr {
+    pub fn compare(&mut self, op: Tok, left: Expr, right: Expr, base: u32) -> Expr {
         let ty = self.both(left.ty, right.ty);
         self.check_value(left, ty);
         self.check_value(right, ty);
@@ -686,7 +701,7 @@ impl Compiler {
     }
 
     // The numbers that `A = 5` gave the variants of an enum, instead of the ones they have here.
-    fn number_of(&mut self, e: Expr, ty: u32) -> Expr {
+    pub fn number_of(&mut self, e: Expr, ty: u32) -> Expr {
         let mut r = 0;
         let mut done = 0;
         let mut known = NONE;
@@ -721,13 +736,23 @@ impl Compiler {
             Tok::Not => {
                 let hint = if self.at == self.want_at { self.want } else { NONE };
                 self.advance();
+                let base = self.top;
                 let e = self.unary();
+                if self.has_op(e.ty, N_NOT) {
+                    self.bare = true;
+                    return self.by_method(e, N_NOT + 1, base, 0);
+                }
                 self.not(e, hint)
             }
             Tok::Minus => {
                 self.advance();
                 self.minus_at = self.at;
+                let base = self.top;
                 let e = self.unary();
+                if self.has_op(e.ty, N_NEG) {
+                    self.bare = true;
+                    return self.by_method(e, N_NEG + 1, base, 0);
+                }
                 self.minus(e)
             }
             Tok::Star => {
@@ -752,6 +777,9 @@ impl Compiler {
                 }
                 self.advance();
                 let change = self.take(Tok::Mut);
+                if change {
+                    self.change_at = self.at;
+                }
                 if !change && self.tok == Tok::LBracket {
                     let e = self.static_array();
                     if e.ty != UNIT {
@@ -960,7 +988,7 @@ impl Compiler {
         }
     }
 
-    fn not(&mut self, e: Expr, hint: u32) -> Expr {
+    pub fn not(&mut self, e: Expr, hint: u32) -> Expr {
         self.known_by_now(e.ty);
         let mut ty = self.real(e.ty);
         if self.is_number(ty) {
@@ -1044,6 +1072,7 @@ impl Compiler {
         let base = self.top;
         let homes = self.homes;
         let want = if self.at == self.want_at { self.want } else { NONE };
+        let changes = self.at == self.change_at;
         let mut e = self.primary();
         loop {
             if self.tok == Tok::LBracket || self.tok == Tok::Dot || self.tok == Tok::Question || self.tok == Tok::LParen {
@@ -1051,7 +1080,7 @@ impl Compiler {
             }
             if self.tok == Tok::LBracket {
                 self.advance();
-                e = self.element(e, base);
+                e = self.element(e, base, changes);
             } else if self.tok == Tok::Question {
                 self.advance();
                 e = self.try_value(e);
@@ -1083,6 +1112,13 @@ impl Compiler {
                     name += N_0;
                 } else {
                     self.expect_name();
+                }
+                if name == N_PART && self.file == PRELUDE {
+                    e = self.follow_all(e);
+                    e.val = offset(e.val, self.part_at);
+                    e.ty = self.part_ty;
+                    self.go_part(e, self.part_at, self.size[e.ty as usize], e.ty, false);
+                    continue;
                 }
                 if (name < N_0 || name > N_WORDS) && (self.tok == Tok::LParen || self.tok == Tok::PathSep) {
                     self.want = want;
@@ -1166,9 +1202,15 @@ impl Compiler {
         self.is_made(ty) && self.inner[ty as usize] == self.global_val[name as usize]
     }
 
-    fn element(&mut self, e: Expr, base: u32) -> Expr {
+    fn element(&mut self, e: Expr, base: u32, changes: bool) -> Expr {
         let may_change = e.can_set && e.in_var();
         let mut e = self.follow_all(e);
+        if self.has_op(e.ty, N_INDEX) {
+            let change = self.changed_after(changes) && self.has_op(e.ty, N_INDEX_MUT);
+            let to = self.by_method(e, if change { N_INDEX_MUT + 1 } else { N_INDEX + 1 }, base, 1);
+            self.expect(Tok::RBracket);
+            return self.follow(to);
+        }
         let vec = self.is_from(e.ty, N_VEC);
         let slice = self.shape[e.ty as usize] == Shape::Slice;
         // the length of these is not known here. For a Vec it comes before what is in it
@@ -1614,6 +1656,7 @@ impl Compiler {
                 }
             }
         }
+        let name = self.of_std(name);
         let mut kind = self.what_is(name);
         if self.file == PRELUDE && name >= N_HEAP && name <= N_TAKE {
             return self.machine_call(name);
@@ -1621,6 +1664,20 @@ impl Compiler {
         if kind == NOTHING && !self.prelude && name >= N_OPTION {
             self.load_prelude();
             kind = self.what_is(name);
+        }
+        if name == N_DEFAULT && self.take(Tok::PathSep) {
+            // `Default::default()`, where it is known what it has to be
+            if self.want == NONE || self.num != N_DEFAULT_FN {
+                self.fail(Why::NoType);
+            }
+            self.advance();
+            let ty = self.real(self.want);
+            let f = self.find_method(ty, N_DEFAULT_FN);
+            self.of_type = ty;
+            return self.call(f, plain(Val::Unit, UNIT), self.top);
+        }
+        if self.file == PRELUDE && name >= N_EACH && name <= N_PART_DEFAULT {
+            return self.derive_word(name);
         }
         let val = self.global_val[name as usize];
         if kind != NOTHING {
@@ -1872,7 +1929,7 @@ impl Compiler {
     }
 
     // The same for what was put together.
-    fn made(&mut self, place: Val, ty: u32, whole: u32) -> Expr {
+    pub fn made(&mut self, place: Val, ty: u32, whole: u32) -> Expr {
         let mut e = self.temporary(place, ty);
         e.from = self.whole(whole);
         e
@@ -1880,7 +1937,7 @@ impl Compiler {
 
     // Read an expression and put its value in a place. It is part of `whole`, and its field may
     // say 'static.
-    fn value_to(&mut self, place: Val, ty: u32, whole: u32, stays: bool) {
+    pub fn value_to(&mut self, place: Val, ty: u32, whole: u32, stays: bool) {
         let top = self.top;
         if self.tok == Tok::LBracket {
             // an array can be made where it has to go
@@ -2042,7 +2099,7 @@ impl Compiler {
 
     // The words of an enum's value that its variant has no use for are 0, from this one on, if
     // the type can be compared.
-    fn zeros(&mut self, place: Val, ty: u32, from: u32) {
+    pub fn zeros(&mut self, place: Val, ty: u32, from: u32) {
         if self.can_compare[ty as usize] {
             for at in from..self.size[ty as usize] {
                 self.put(0, offset(place, at));

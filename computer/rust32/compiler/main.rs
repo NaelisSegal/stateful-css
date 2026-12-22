@@ -39,10 +39,11 @@ use closure::*;
 use machine::*;
 use place::*;
 
-const NAMES: usize = 2048;
+const NAMES: usize = 2304;
+const STD_NAMES: usize = 104; // the ones that `use std::` can bring in are among these, from Debug on
 const BUCKETS: usize = 256; // find_name counts on this
-const TYPES: usize = 1024;
-const MEMBERS: usize = 2048;
+const TYPES: usize = 640;
+const MEMBERS: usize = 1664;
 const PAYLOADS: usize = 160;
 const FNS: usize = 720;
 const PARAMS: usize = 2100;
@@ -56,13 +57,13 @@ const FIXES: usize = 256;
 const CHECKED: usize = 6;
 const KNOWN: usize = 512;
 const HIDDEN: u32 = 0x10000; // with the name of a variable: it can't be seen now
-const PATS: usize = 640;
+const PATS: usize = 384;
 const ROWS: usize = 512;
-const CELLS: usize = 2048;
+const CELLS: usize = 1024;
 const LOOPS: usize = 12; // loops inside each other
 const TPS: usize = 32; // type parameters that mean something at one time
-const BINDS: usize = 2048; // the types that all made types and functions were made with
-const NOTES: usize = 2048; // what a fn does with its variables: see borrow.rs
+const BINDS: usize = 1280; // the types that all made types and functions were made with
+const NOTES: usize = 1600; // what a fn does with its variables: see borrow.rs
 const PATHS: usize = 640;
 const HOMES: usize = 192;
 const REGIONS: usize = 512; // less than 4096
@@ -76,6 +77,7 @@ const NONE: u32 = 0xFFFFFFFF; // no type
 const IS_ENUM: u32 = 8; // with what a struct or enum with type parameters derives: it is an enum
 const STALE: u32 = 0xFFFFFFFF; // the size of a type that was made from something that has changed
 const TEMPLATE: u32 = 0xFFFFFFFF; // the place of a fn with type parameters, which has no code of its own
+const BY_DERIVE: u32 = 1; // in member_at of a Trait that a type has. Else it is where its impl has type parameters
 const ITS_CONST: u32 = 0xFFFFFFFE; // in fn_at, for a const of a trait. Its value is in fn_first, if fn_params says it has one
 const PLACED: u32 = 0x80000000; // in fn_at: the rest is where the fn is, and not the calls that wait for that
 const WITH_SELF: u32 = 0x8000; // in fn_params
@@ -265,8 +267,39 @@ const N_MATCHES: u32 = 134;
 const N_INLINE: u32 = 135;
 const N_MUST_USE: u32 = 136;
 const N_SIZED: u32 = 137;
-const N_0: u32 = 138; // from here on the names of the fields of `struct A(u32, u32)`
-const N_WORDS: u32 = 149; // how many there are
+const N_DERIVED: u32 = 138;
+const N_RANK: u32 = 139;
+const N_EACH: u32 = 140;
+const N_PART: u32 = 141;
+const N_BUILD: u32 = 142;
+const N_TAG: u32 = 143;
+const N_PART_DEFAULT: u32 = 144;
+const N_EQ_FN: u32 = 145;
+const N_PARTIAL_CMP: u32 = 146;
+const N_DEFAULT_FN: u32 = 147;
+const N_CLAMP: u32 = 148;
+const N_ADD_STR: u32 = 149;
+const N_ADD_ASSIGN_STR: u32 = 150;
+const N_ORDER: u32 = 151;
+const N_STD: u32 = 157;
+const N_OPS: u32 = 158;
+const N_CMP: u32 = 159;
+const N_MEM: u32 = 160;
+const N_FMT: u32 = 161;
+const N_ORDERING: u32 = 162;
+const N_MIN_FN: u32 = 163;
+const N_MAX_FN: u32 = 164;
+const N_SWAP: u32 = 165;
+const N_REPLACE: u32 = 166;
+const N_TAKE_FN: u32 = 167;
+const N_ADD: u32 = 168;
+const N_NEG: u32 = 208;
+const N_NOT: u32 = 210;
+const N_INDEX: u32 = 212;
+const N_INDEX_MUT: u32 = 214;
+const N_OUTPUT: u32 = 216;
+const N_0: u32 = 217; // from here on the names of the fields of `struct A(u32, u32)`
+const N_WORDS: u32 = 228; // how many there are
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tok {
@@ -474,6 +507,7 @@ struct Back {
     end: u32,
     lives: (u32, u32, u32),
     binding: bool,
+    op: u32,
 }
 
 // A trait that closures have, as it stands after a type parameter. What isn't known yet is NEVER.
@@ -521,6 +555,7 @@ struct Compiler {
     checked: u32, // how many variables are known to be below a limit
     renamed: u32, // the place after an instruction whose result can still go elsewhere
     made_at: u32, // and where that instruction is
+    change_at: u32, // what comes after a `&mut`
     minus_at: u32, // where what comes after a - starts
     halved: bool, // that was a number like 128i8, which is only right after a -. It has its sign
     // The types that numbers turned out to have after code was written for them as i32s: where
@@ -705,6 +740,17 @@ struct Compiler {
     modules: [u32; 16], // their names
     uses: [u32; 16], // what a file has a `use` for
     shares: [u32; 16], // and with `pub use`
+    brought: [u32; STD_NAMES], // for a name of std: a bit for each file that has a `use` for it
+    of_param: bool, // the type before a :: is a type parameter
+    op: u32, // the trait of std that the impl here is for, which says what Self::Output is
+    operand: u32, // a call has its argument after an operator, up to one that binds less than this. 1 is an index
+    bound_at: u32, // what comes after the name of the trait in an impl
+    compares: u32, // the argument of a call is the right side of a comparison, whose left side was behind so many references, and 1
+    compare_ty: u32, // and what that is expected to be
+    rank: u32, // which of less, equal and more give true in it, or 0 for ==
+    part_at: u32, // for derive: which part of the type it is about now
+    part_ty: u32,
+    any_part: bool, // a type parameter has every trait
     sees: u32, // the ones that can be seen from this file
     is_pub: bool, // the item that is next
     traits: bool,
@@ -718,7 +764,7 @@ struct Compiler {
     payloads: u32,
     params: u32,
     taken: u32,
-    derives: u32, // 1 for Copy, 2 for PartialEq, 4 for Clone, and from 16 on Eq, PartialOrd, Ord and Debug
+    derives: u32, // 1 for Copy, 2 for PartialEq, 4 for Clone, and from 16 on Eq, PartialOrd, Ord, Debug and Default
     checking: bool, // the fns with type parameters are checked first
     lacks: bool, // a type doesn't have what a bound says
     main_bound: u32, // where in a list of bounds the one is that says most, or 0
@@ -824,13 +870,13 @@ fn main() {
     loop {
         let mut c = Compiler {
             tok: Tok::End, num: 0, at: 0, next: 0, end: 0,
-            pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, stored: 0, oldest: 0, checked: 0, renamed: 0, made_at: 0, minus_at: NONE, halved: false,
+            pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, stored: 0, oldest: 0, checked: 0, renamed: 0, made_at: 0, minus_at: NONE, change_at: NONE, halved: false,
             known_at: [0; KNOWN], known_ty: [0; KNOWN], knowns: 0, redo: false,
             frame: 0, frame_most: 0, vars_most: VARS + 1, writes: 0, var_writes: 0, locals: 0, returns: 0,
             result: UNIT, result_from: 0, result_at: Val::Unit, in_main: false, calls: false, this_used: false, this_place: false, f: 0, data: 0, data_most: 0,
             strings: 0, const_strings: 0, fixes: 0, this: UNIT, hint: NONE, want: NONE, want_at: NONE, of_type: NONE, binding: false, making: false,
             impl_at: 0, tps: 0, tp_base: 0, tp_end: 0,
-            back: Back { mark: no_mark(), file: 0, this: 0, base: 0, end: 0, lives: (0, 0, 0), binding: false },
+            back: Back { mark: no_mark(), file: 0, this: 0, base: 0, end: 0, lives: (0, 0, 0), binding: false, op: 0 },
             far: false, bad: [0; 4], bads: 0, bad_new: NONE, long: false, tail: [0; 4], tail_from: [0; 4], taken_from: 0, taken_to: 0, binds: 0, given: 0, made_first: 0, impl_tps: 0, keep: 0, no_range: false, no_struct: false,
             prelude: false, heaps: 0,
             notes: 2, note_is: [0; NOTES], note_path: [0; NOTES], note_outer: [0; NOTES], note_inner: [0; NOTES], note_seen: [0; NOTES], note_live: [0; NOTES], note_wait: [0; WAITS],
@@ -844,7 +890,8 @@ fn main() {
             caps: 0, cap_name: [0; CAPS], cap_ty: [0; CAPS], cap_is: [0; CAPS], signature: no_signature(), caught: [0; 16], caught_count: 0, closures: 0, stale: [0; 8], stale_count: 0, renewed: NONE, at_once: false, implied: 0, in_trait: false, bare: false, squares: false, by_bound: 0,
             loops: 0, loop_base: 0, label: 0, loop_label: [0; LOOPS], loop_kind: [0; LOOPS], loop_breaks: [0; LOOPS], loop_continues: [0; LOOPS], loop_deep: [0; LOOPS], loop_lives: [(0, 0); LOOPS],
             loop_ty: [0; LOOPS], loop_want: [0; LOOPS], loop_mark: [no_mark(); LOOPS],
-            noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],
+            noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16], brought: [0; STD_NAMES],
+            of_param: false, op: 0, operand: 0, bound_at: 0, compares: 0, compare_ty: 0, rank: 0, part_at: 0, part_ty: 0, any_part: false,
             sees: 0, is_pub: false, traits: false, is_static: false, file: 0, files: 1, source: load(SOURCE), main: FNS as u32, names: 0, types: 0, members: 0, payloads: 0,
             fns: 0, params: 0, taken: 0, derives: 0, checking, lacks: false, main_bound: 0,
             name_at: [0; NAMES], name_link: [0; NAMES], word: [0; 32],

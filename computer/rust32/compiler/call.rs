@@ -3,11 +3,13 @@ use super::*;
 use code::*;
 use expr::*;
 use borrow::*;
+use check::*;
 use items::*;
 
 impl Compiler {
     // `e.name(`, with the arguments still to come.
     pub fn method(&mut self, e: Expr, name: u32, base: u32) -> Expr {
+        let mut e = e;
         let want = self.want;
         self.want = NONE;
         let mut ty = self.real(e.ty);
@@ -75,9 +77,15 @@ impl Compiler {
             return self.same_words(e, base);
         }
         if self.is_number(ty) && !self.is_ref(ty) {
-            // rustc wants to know which type it is here
+            // rustc wants to know which type it is here, if the method isn't one of a trait
             if ty == NUM || ty == NEG || self.shape[ty as usize] == Shape::Open {
-                self.fail(Why::NoType);
+                if name != N_CMP && name != N_PARTIAL_CMP && name != N_EQ_FN {
+                    self.fail(Why::NoType);
+                }
+                if ty == NUM || ty == NEG {
+                    ty = self.open_value(e);
+                    e.ty = ty;
+                }
             }
             if name >= N_WRAPPING_ADD && name <= N_WRAPPING_SHR {
                 let e = self.follow_all(e);
@@ -172,6 +180,9 @@ impl Compiler {
     fn other_ref(&mut self, e: Expr, ty: u32, want: u32) -> Expr {
         let mut of = self.real(self.inner[ty as usize]);
         if want == STR {
+            if of == STR {
+                return self.follow(e);
+            }
             if !self.prelude || of != self.global_val[N_STRING as usize] {
                 return e;
             }
@@ -445,6 +456,13 @@ impl Compiler {
         self.at_once = false;
         let bare = self.bare;
         self.bare = false;
+        let operand = self.operand;
+        self.operand = 0;
+        let compares = self.compares;
+        self.compares = 0;
+        let rank = self.rank;
+        self.rank = 0;
+        let compare_ty = self.compare_ty;
         if made {
             this_ty = self.template(i, this_ty);
         }
@@ -454,7 +472,7 @@ impl Compiler {
             self.put(r, place);
         }
         let mut result = result;
-        if made && result != NONE && !self.is_last_call() {
+        if made && result != NONE && (operand != 0 || !self.is_last_call()) {
             // what is wanted is said of more than this call
             result = NONE;
         }
@@ -521,19 +539,26 @@ impl Compiler {
                     if bare {
                         break;
                     }
-                    self.expect(Tok::LParen);
+                    if operand == 0 {
+                        self.expect(Tok::LParen);
+                    }
                     continue;
                 }
             } else {
                 if open {
                     self.fail(Why::Unknown);
                 }
-                if want != NEVER {
+                if compares != 0 {
+                    self.wants(compare_ty);
+                } else if want != NEVER {
                     self.wants(want);
                 } else {
                     self.wants_closure(i, n, own, this_ty);
                 }
-                let e = self.inside();
+                let mut e = if operand > 1 || compares != 0 { self.binary(operand) } else { self.inside() };
+                if compares != 0 {
+                    e = self.right_side(e, compares - 1, first.ty, rank != 0);
+                }
                 let mut said = want != NEVER;
                 if want == NEVER {
                     // the argument says what a type parameter stands for
@@ -571,12 +596,21 @@ impl Compiler {
                 }
                 n += 1;
                 k += 1;
+                if rank != 0 {
+                    let r = self.new_reg();
+                    self.number(r, rank);
+                    n += 1;
+                    k += 1;
+                }
+                if operand != 0 {
+                    break;
+                }
             }
             if !self.take(if squares { Tok::Semi } else { Tok::Comma }) {
                 break;
             }
         }
-        if !bare {
+        if !bare && operand == 0 {
             self.expect(end);
         }
         self.gives_up = moves;
@@ -714,12 +748,13 @@ impl Compiler {
     // have a meaning: they are the ones from `base` on.
     pub fn enter(&mut self, f: usize, at: u32, base: u32, this: u32) {
         self.enter_file(self.fn_name[f] >> 12, at, base, this);
+        self.op = op_with(self.fn_name[f] & 0xFFF);
     }
 
     pub fn enter_file(&mut self, file: u32, at: u32, base: u32, this: u32) {
         self.back = Back {
             mark: self.mark(), file: self.file, this: self.this, base: self.tp_base, end: self.tp_end,
-            lives: (self.life_base, self.life_end, self.impl_lives), binding: self.binding,
+            lives: (self.life_base, self.life_end, self.impl_lives), binding: self.binding, op: self.op,
         };
         self.life_base = self.life_end;
         self.impl_lives = self.life_end;
@@ -739,6 +774,7 @@ impl Compiler {
         self.life_end = back.lives.1;
         self.impl_lives = back.lives.2;
         self.binding = back.binding;
+        self.op = back.op;
         self.come_back(&back.mark, back.file);
     }
 
@@ -785,10 +821,7 @@ impl Compiler {
     // After the type parameters of an impl: the type it is for, as far as `hint` shows what
     // they stand for.
     pub fn impl_self(&mut self, hint: u32) -> u32 {
-        if self.is(N_ITERATOR) || self.tok == Tok::Name && self.global_ty[self.num as usize] & KIND == IS_TRAIT {
-            self.advance();
-            self.expect(Tok::For);
-        }
+        self.impl_trait();
         self.hint = hint;
         self.read_type()
     }
@@ -913,6 +946,10 @@ impl Compiler {
             if self.fn_name[f] >> 12 != PRELUDE && !self.holds(f, base) {
                 self.fail(Why::Mismatch);
             }
+            let mut rhs = this;
+            if self.op_of(f, this) != 0 {
+                rhs = self.other_side(f, base, this);
+            }
             g = self.fns;
             if self.fn_first[f] != 0 {
                 self.enter(f, self.fn_first[f], base, this);
@@ -935,6 +972,10 @@ impl Compiler {
             self.keep = self.types;
             self.exit();
             if self.fn_name[f] & 0xFFF == N_NEXT && self.iterates(this) && !self.is_next(g, this) {
+                self.fail(Why::Mismatch);
+            }
+            let op = self.op_of(f, this);
+            if op != 0 && !self.is_like_std(g, this, op, rhs) {
                 self.fail(Why::Mismatch);
             }
         }

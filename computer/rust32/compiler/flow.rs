@@ -10,7 +10,7 @@ pub const WHILE: u32 = 1; // or for: a break in it has no value
 const BLOCK: u32 = 2; // only a break with its label leaves it
 
 // For `+=` this is `+`, for `=` it is `=`, and for anything else it is the end.
-fn set_operator(tok: Tok) -> Tok {
+pub fn set_operator(tok: Tok) -> Tok {
     match tok {
         Tok::Assign => Tok::Assign,
         Tok::PlusSet => Tok::Plus,
@@ -460,6 +460,12 @@ impl Compiler {
             self.fail(Why::NotMut);
         }
         self.advance();
+        let own = if op == Tok::Assign { 0 } else { self.own_op(place, op, true) };
+        if own != 0 {
+            let e = self.by_method(place, own, start.top, 1);
+            self.top = start.top;
+            return e;
+        }
         let right = self.mark();
         let mut top = self.top;
         if op == Tok::Assign {

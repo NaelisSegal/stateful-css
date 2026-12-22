@@ -3,6 +3,7 @@
 use super::*;
 use read::*;
 use borrow::*;
+use check::*;
 
 const PATH: u32 = 1; // what was before an item
 const DERIVE: u32 = 2;
@@ -392,6 +393,7 @@ impl Compiler {
                     N_PARTIAL_ORD => 32,
                     N_ORD => 64,
                     N_DEBUG => 128,
+                    N_DEFAULT => 256,
                     // the others give nothing that is here to use
                     _ => 0,
                 };
@@ -432,7 +434,7 @@ impl Compiler {
     }
 
     // The number of a module's file, 15 for the machine, or 0 if there is no such module yet.
-    fn find_module(&self, name: u32) -> u32 {
+    pub fn find_module(&self, name: u32) -> u32 {
         if name == N_MACHINE {
             return if self.machine { 15 } else { 0 };
         }
@@ -454,6 +456,15 @@ impl Compiler {
         }
         if !from_root || file == 0 || self.tok != Tok::Star {
             let name = self.expect_name();
+            if name == N_STD && !from_root && self.find_module(name) == 0 {
+                if self.is_pub {
+                    self.fail(Why::NotYet);
+                }
+                self.expect(Tok::PathSep);
+                self.use_std(N_STD);
+                self.expect(Tok::Semi);
+                return;
+            }
             if LIBRARY != 0 && name == N_OS && !from_root {
                 self.library = true;
                 k = 15;
@@ -606,7 +617,15 @@ impl Compiler {
     }
 
     // The lifetimes in a type don't show in another name for it. Only now is it known if there are any.
+    // A name that a file has of std can't be one of its own as well.
     fn check_aliases(&mut self) {
+        for i in N_DEBUG..N_0 {
+            let has = self.global_ty[i as usize];
+            if has & KIND != NOTHING && self.brought[(i - N_DEBUG) as usize] >> (has >> HOME & 15) & 1 != 0 {
+                self.file = has >> HOME & 15;
+                self.fail_at(Why::Twice, self.name_at[i as usize]);
+            }
+        }
         for i in 1..self.names as usize + 1 {
             let has = self.global_ty[i];
             if has & ALIAS != 0 && self.has_life[self.real(self.global_val[i]) as usize] {
@@ -738,24 +757,20 @@ impl Compiler {
             self.skip_angles();
         }
         self.impl_lives = self.life_end;
-        let name = self.num;
+        let name = self.impl_trait();
         let mut from = 0;
         let mut to = 0;
-        if self.tok == Tok::Name && self.global_ty[name as usize] & KIND == IS_TRAIT {
-            self.advance();
-            self.expect(Tok::For);
+        if self.is_trait(name) {
             from = self.global_val[name as usize] + 1;
             to = self.global_ty[name as usize] - IS_TRAIT;
         }
-        let iterator = self.is(N_ITERATOR);
-        if iterator {
-            if !self.prelude {
-                self.load_prelude();
-            }
-            self.advance();
-            self.expect(Tok::For);
+        let iterator = name == N_ITERATOR;
+        if iterator && !self.prelude {
+            self.load_prelude();
         }
-        let is_trait = to != 0 || iterator;
+        let is_trait = name != 0;
+        let of_std = if iterator || to != 0 { 0 } else { name };
+        let rhs_at = self.bound_at;
         let mut ty = 0;
         if self.impl_at != 0 {
             let mut name = self.num;
@@ -783,8 +798,15 @@ impl Compiler {
             self.fail(Why::NotYet);
         }
         self.this = ty;
-        if to != 0 {
-            self.add_member(ty, name, Member::Trait, 0);
+        if is_trait {
+            // for one with type parameters: where they are
+            let m = self.add_member(ty, name, Member::Trait, self.impl_at) as usize;
+            self.member_link[m] |= self.home();
+        }
+        self.op = of_std;
+        let mut rhs = ty;
+        if of_std != 0 {
+            rhs = self.start_std(ty, of_std, rhs_at);
         }
         let first = self.fns;
         let members = self.members;
@@ -799,16 +821,16 @@ impl Compiler {
             if is_trait && self.is_pub {
                 self.fail(Why::Expected);
             }
-            if iterator {
+            if iterator || of_std != 0 {
                 self.is_pub = true;
                 if self.take_name(N_TYPE) {
-                    self.item_type(ty);
+                    self.item_type(ty, of_std);
                     continue;
                 }
             }
             if self.take(Tok::Const) {
                 let is = self.its_const();
-                let mut good = is.3 && !iterator && (!is_trait || is.1 != STR);
+                let mut good = is.3 && !iterator && of_std == 0 && (!is_trait || is.1 != STR);
                 if to != 0 {
                     let f = self.of_trait(is.0, from, to);
                     good &= f != 0 && self.fn_at[f] == ITS_CONST && self.fn_result[f] == is.1;
@@ -829,6 +851,13 @@ impl Compiler {
                 if name != N_NEXT || self.impl_at == 0 && !self.is_next(f, ty) {
                     self.fail_at(Why::Mismatch, at);
                 }
+            } else if of_std != 0 {
+                if name != method_of(of_std) {
+                    self.fail_at(Why::NotYet, at);
+                }
+                if self.impl_at == 0 && !self.is_like_std(f, ty, of_std, rhs) {
+                    self.fail_at(Why::Mismatch, at);
+                }
             } else if is_trait && self.impl_at == 0 && !self.in_trait(f, from, to, ty) {
                 self.fail_at(Why::Mismatch, at);
             }
@@ -837,6 +866,10 @@ impl Compiler {
         if iterator && (self.fns - first != 1 || self.find_member(ty, N_ITEM, Member::Type) == 0) {
             self.fail(Why::Missing);
         }
+        if of_std != 0 && (self.fns - first != if of_std == N_EQ { 0 } else { 1 } || has_output(of_std) && self.find_member(ty, of_std, Member::Type) == 0) {
+            self.fail(Why::Missing);
+        }
+        self.op = 0;
         if to != 0 {
             self.is_pub = true;
             let more = self.members - members;
@@ -887,10 +920,10 @@ impl Compiler {
         n
     }
 
-    // `type Item = T;` in an impl of Iterator. If that has type parameters, only where the T is
-    // gets noted.
-    fn item_type(&mut self, of: u32) {
-        if !self.is(N_ITEM) {
+    // `type Item = T;` in an impl of Iterator, or `type Output = T;` in one of `op`, which it is
+    // noted under. If that has type parameters, only where the T is gets noted.
+    fn item_type(&mut self, of: u32, op: u32) {
+        if !self.is(if op == 0 { N_ITEM } else { N_OUTPUT }) || op != 0 && !has_output(op) {
             self.fail(Why::Unknown);
         }
         self.advance();
@@ -902,7 +935,7 @@ impl Compiler {
             is = self.read_type();
             self.expect(Tok::Semi);
         }
-        self.add_member(of, N_ITEM, Member::Type, is);
+        self.add_member(of, if op == 0 { N_ITEM } else { op }, Member::Type, is);
     }
 
     // Is it `fn next(&mut self) -> Option<Self::Item>`?
@@ -1238,7 +1271,13 @@ impl Compiler {
                     f = self.global_ty[self.num as usize] - IS_TRAIT;
                     self.skip_type();
                 }
-                Tok::Struct | Tok::Enum => self.skip_type(),
+                Tok::Struct | Tok::Enum => {
+                    let t = self.global_val[self.num as usize];
+                    if self.shape[t as usize] != Shape::Template {
+                        self.check_derives(t);
+                    }
+                    self.skip_type();
+                }
                 Tok::Const => {
                     // a type like [u32; 4] has a ; too
                     self.skip_to(Tok::Assign);
@@ -1259,13 +1298,11 @@ impl Compiler {
                         // these are made when they are used
                         self.until_brace();
                     } else {
-                        if self.is(N_ITERATOR) || self.is_trait(self.num) {
-                            name = self.num;
-                            self.skip_to(Tok::For);
-                        }
+                        name = self.impl_trait();
                         self.this = self.read_type();
                     }
-                    if name != N_ITERATOR && name != 0 {
+                    self.op = if self.is_trait(name) { 0 } else { name };
+                    if name != 0 && name != N_ITERATOR {
                         self.has_others(self.this, name);
                     }
                     self.expect(Tok::LBrace);
@@ -1289,6 +1326,7 @@ impl Compiler {
                     self.life_end = 0;
                     self.impl_lives = 0;
                     self.this = UNIT;
+                    self.op = 0;
                 }
                 _ => {}
             }
@@ -1342,7 +1380,9 @@ impl Compiler {
         self.impl_lives = self.life_end;
         self.made_first = first;
         self.go_to(file, self.fn_result[f]);
+        self.op = op_with(self.fn_name[f] & 0xFFF);
         self.write_fn(g);
+        self.op = 0;
         self.this = UNIT;
         self.tps = 0;
         self.tp_end = 0;

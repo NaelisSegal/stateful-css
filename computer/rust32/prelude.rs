@@ -1,4 +1,4 @@
-// as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while self Self static super crate _ u8 u32 usize bool char str u16 i8 i16 i32 isize machine main derive Clone Copy PartialEq len as_bytes text text_len text_file load store copy halt call key __int __signed __unsigned move where Fn FnMut FnOnce type Iterator __iterator IntoIterator FromIterator os allow path clone Option Result Vec Box String Item next into_iter IntoIter iter iter_mut __Range __RangeInclusive __IntoIter __Iter __IterMut __OptionIter as_str vec __RangeFrom Target __own __times __empty __by_ref __Any Eq PartialOrd Ord DoubleEndedIterator ExactSizeIterator Default Send Sync heap size_of cast take panic assert wrapping_add wrapping_sub wrapping_mul wrapping_neg wrapping_div wrapping_rem wrapping_shl wrapping_shr MIN MAX BITS __slice Debug assert_eq assert_ne unreachable todo unimplemented matches inline must_use Sized 0 1 2 3 4 5 6 7 8 9 10 11
+// as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while self Self static super crate _ u8 u32 usize bool char str u16 i8 i16 i32 isize machine main derive Clone Copy PartialEq len as_bytes text text_len text_file load store copy halt call key __int __signed __unsigned move where Fn FnMut FnOnce type Iterator __iterator IntoIterator FromIterator os allow path clone Option Result Vec Box String Item next into_iter IntoIter iter iter_mut __Range __RangeInclusive __IntoIter __Iter __IterMut __OptionIter as_str vec __RangeFrom Target __own __times __empty __by_ref __Any Eq PartialOrd Ord DoubleEndedIterator ExactSizeIterator Default Send Sync heap size_of cast __take panic assert wrapping_add wrapping_sub wrapping_mul wrapping_neg wrapping_div wrapping_rem wrapping_shl wrapping_shr MIN MAX BITS __slice Debug assert_eq assert_ne unreachable todo unimplemented matches inline must_use Sized __Derived __rank __each __part __build __tag __default eq partial_cmp default clamp __add __add_assign __Ordering __min __max __swap __replace __taken std ops cmp mem fmt Ordering min max swap replace take Add add AddAssign add_assign Sub sub SubAssign sub_assign Mul mul MulAssign mul_assign Div div DivAssign div_assign Rem rem RemAssign rem_assign BitAnd bitand BitAndAssign bitand_assign BitOr bitor BitOrAssign bitor_assign BitXor bitxor BitXorAssign bitxor_assign Shl shl ShlAssign shl_assign Shr shr ShrAssign shr_assign Neg neg Not not Index index IndexMut index_mut Output 0 1 2 3 4 5 6 7 8 9 10 11
 // The line above is the compiler's: the words it knows, in the order of their numbers in main.rs.
 //
 // What a program can use without saying where it is from: Option, Result, Box, Vec and String. The compiler
@@ -12,6 +12,10 @@ pub enum Option<T> {
 }
 
 impl<T> Option<T> {
+    pub fn default() -> Option<T> {
+        None
+    }
+
     pub fn clone(&self) -> Option<T> {
         match self {
             Some(a) => Some(a.clone()),
@@ -160,13 +164,13 @@ impl<T> Option<T> {
 
     // Leaves a None, and gives what was there.
     pub fn take(&mut self) -> Option<T> {
-        let was = take::<Option<T>>(cast::<usize>(self));
+        let was = __take::<Option<T>>(cast::<usize>(self));
         *self = None;
         was
     }
 
     pub fn replace(&mut self, value: T) -> Option<T> {
-        let was = take::<Option<T>>(cast::<usize>(self));
+        let was = __take::<Option<T>>(cast::<usize>(self));
         *self = Some(value);
         was
     }
@@ -293,6 +297,152 @@ fn copy(from: u32, to: u32, words: u32) {
     }
 }
 
+// `use std::mem::swap;` and the like bring these in, without the __.
+pub fn __swap<T>(a: &mut T, b: &mut T) {
+    let was = __take::<T>(cast::<usize>(a));
+    *a = __take::<T>(cast::<usize>(b));
+    *b = was;
+}
+
+pub fn __replace<T>(place: &mut T, value: T) -> T {
+    let was = __take::<T>(cast::<usize>(place));
+    *place = value;
+    was
+}
+
+pub fn __min<T: Ord>(a: T, b: T) -> T {
+    if b < a { b } else { a }
+}
+
+pub fn __max<T: Ord>(a: T, b: T) -> T {
+    if b < a { a } else { b }
+}
+
+// ---- what std's traits say ----
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum __Ordering {
+    Less = -1,
+    Equal = 0,
+    Greater = 1,
+}
+
+impl __Ordering {
+    pub fn reverse(self) -> __Ordering {
+        match self {
+            __Ordering::Less => __Ordering::Greater,
+            __Ordering::Equal => __Ordering::Equal,
+            __Ordering::Greater => __Ordering::Less,
+        }
+    }
+
+    pub fn then(self, other: __Ordering) -> __Ordering {
+        if self == __Ordering::Equal { other } else { self }
+    }
+
+    pub fn then_with<F: FnOnce() -> __Ordering>(self, f: F) -> __Ordering {
+        if self == __Ordering::Equal { f() } else { self }
+    }
+
+    pub fn is_eq(self) -> bool {
+        self == __Ordering::Equal
+    }
+
+    pub fn is_ne(self) -> bool {
+        self != __Ordering::Equal
+    }
+
+    pub fn is_lt(self) -> bool {
+        self == __Ordering::Less
+    }
+
+    pub fn is_gt(self) -> bool {
+        self == __Ordering::Greater
+    }
+
+    pub fn is_le(self) -> bool {
+        self != __Ordering::Greater
+    }
+
+    pub fn is_ge(self) -> bool {
+        self != __Ordering::Less
+    }
+}
+
+// What derive gives a type, and what a tuple or a number has. `Self` is the type. The words with __ are
+// explained in check.rs: __each repeats what comes after it for each part.
+pub struct __Derived<I> {
+    it: I,
+}
+
+impl<__Derived> __Derived {
+    pub fn eq(&self, other: &Self) -> bool {
+        if __tag(self) != __tag(other) {
+            return false;
+        }
+        __each {
+            if self.__part != other.__part {
+                return false;
+            }
+        };
+        true
+    }
+
+    pub fn partial_cmp(&self, other: &Self) -> Option<__Ordering> {
+        let a = __tag(self);
+        let b = __tag(other);
+        if a != b {
+            return Some(if a < b { __Ordering::Less } else { __Ordering::Greater });
+        }
+        __each {
+            let is = (&self.__part).partial_cmp(&other.__part);
+            if is != Some(__Ordering::Equal) {
+                return is;
+            }
+        };
+        Some(__Ordering::Equal)
+    }
+
+    pub fn cmp(&self, other: &Self) -> __Ordering {
+        let a = __tag(self);
+        let b = __tag(other);
+        if a != b {
+            return if a < b { __Ordering::Less } else { __Ordering::Greater };
+        }
+        __each {
+            let is = (&self.__part).cmp(&other.__part);
+            if is != __Ordering::Equal {
+                return is;
+            }
+        };
+        __Ordering::Equal
+    }
+
+    // Is it less (1), equal (2) or more (4)?
+    pub fn __rank(&self, other: &Self, which: u32) -> bool {
+        match self.partial_cmp(other) {
+            Some(is) => which >> (is as i32 + 1) as u32 & 1 != 0,
+            None => false,
+        }
+    }
+
+    pub fn max(self, other: Self) -> Self {
+        if (&other).cmp(&self) == __Ordering::Less { self } else { other }
+    }
+
+    pub fn min(self, other: Self) -> Self {
+        if (&other).cmp(&self) == __Ordering::Less { other } else { self }
+    }
+
+    pub fn clone(&self) -> Self {
+        __build((&self.__part).clone())
+    }
+
+    pub fn default() -> Self {
+        __build(__default())
+    }
+}
+
 // One value, somewhere else.
 pub struct Box<T> {
     at: u32,
@@ -300,14 +450,25 @@ pub struct Box<T> {
 
 impl<T> Box<T> {
     pub fn clone(&self) -> Box<T> {
-        let inner: &T = cast::<&T>(self.at);
-        Box::new(inner.clone())
+        Box::new((&**self).clone())
     }
 
     pub fn new(value: T) -> Box<T> {
         let mut b: Box<T> = Box { at: alloc(size_of::<T>()) };
         *b = value;
         b
+    }
+
+    pub fn eq(&self, other: &Box<T>) -> bool {
+        **self == **other
+    }
+
+    pub fn partial_cmp(&self, other: &Box<T>) -> Option<__Ordering> {
+        (**self).partial_cmp(&**other)
+    }
+
+    pub fn cmp(&self, other: &Box<T>) -> __Ordering {
+        (**self).cmp(&**other)
     }
 }
 
@@ -318,6 +479,10 @@ pub struct Vec<T> {
 }
 
 impl<T> Vec<T> {
+    pub fn default() -> Vec<T> {
+        Vec::new()
+    }
+
     pub fn clone(&self) -> Vec<T> {
         self.to_vec()
     }
@@ -378,7 +543,7 @@ impl<T> Vec<T> {
             return None;
         }
         store(self.at, len - 1);
-        Some(take::<T>(self.at + 1 + (len - 1) * size_of::<T>()))
+        Some(__take::<T>(self.at + 1 + (len - 1) * size_of::<T>()))
     }
 
     pub fn into_iter(self) -> __IntoIter<T> {
@@ -437,7 +602,7 @@ impl<T> Vec<T> {
         }
         let size = size_of::<T>();
         let at = self.at + 1 + i as u32 * size;
-        let value = take::<T>(at);
+        let value = __take::<T>(at);
         copy(at + size, at, (len - 1 - i as u32) * size);
         store(self.at, len - 1);
         value
@@ -450,7 +615,7 @@ impl<T> Vec<T> {
         }
         // one more at the end makes the room, and then they move down
         let size = size_of::<T>();
-        self.push(take::<T>(self.at + 1));
+        self.push(__take::<T>(self.at + 1));
         let mut at = self.at + 1 + len * size;
         let to = self.at + 1 + i as u32 * size;
         while at > to {
@@ -558,6 +723,18 @@ impl String {
         String::from(self.as_str())
     }
 
+    pub fn default() -> String {
+        String::new()
+    }
+
+    pub fn partial_cmp(&self, other: &String) -> Option<__Ordering> {
+        Some(self.cmp(other))
+    }
+
+    pub fn cmp(&self, other: &String) -> __Ordering {
+        self.as_bytes().cmp(other.as_bytes())
+    }
+
     fn from_iter<I: Iterator<Item = char>>(it: I) -> String {
         let mut s = String::new();
         for c in it {
@@ -568,6 +745,16 @@ impl String {
 
     pub fn eq(&self, other: &str) -> bool {
         self.as_str() == other
+    }
+
+    pub fn __add(self, text: &str) -> String {
+        let mut all = self;
+        all.push_str(text);
+        all
+    }
+
+    pub fn __add_assign(&mut self, text: &str) {
+        self.push_str(text);
     }
 }
 
@@ -586,6 +773,18 @@ impl str {
 
     pub fn bytes<'a>(&'a self) -> __Cloned<__Iter<'a, u8>> {
         self.as_bytes().iter().cloned()
+    }
+
+    pub fn partial_cmp(&self, other: &str) -> Option<__Ordering> {
+        Some(self.as_bytes().cmp(other.as_bytes()))
+    }
+
+    pub fn cmp(&self, other: &str) -> __Ordering {
+        self.as_bytes().cmp(other.as_bytes())
+    }
+
+    pub fn __rank(&self, other: &str, which: u32) -> bool {
+        which >> (self.cmp(other) as i32 + 1) as u32 & 1 != 0
     }
 
     pub fn to_string(&self) -> String {
@@ -933,6 +1132,63 @@ impl<T> [T] {
             }
         }
         true
+    }
+
+    pub fn eq(&self, other: &[T]) -> bool {
+        if self.len() != other.len() {
+            return false;
+        }
+        for i in 0..self.len() {
+            if self[i] != other[i] {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn partial_cmp(&self, other: &[T]) -> Option<__Ordering> {
+        let mut i = 0;
+        while i < self.len() && i < other.len() {
+            let is = (&self[i]).partial_cmp(&other[i]);
+            if is != Some(__Ordering::Equal) {
+                return is;
+            }
+            i += 1;
+        }
+        Some(self.len().cmp(&other.len()))
+    }
+
+    pub fn cmp(&self, other: &[T]) -> __Ordering {
+        let mut i = 0;
+        while i < self.len() && i < other.len() {
+            let is = (&self[i]).cmp(&other[i]);
+            if is != __Ordering::Equal {
+                return is;
+            }
+            i += 1;
+        }
+        self.len().cmp(&other.len())
+    }
+
+    pub fn __rank(&self, other: &[T], which: u32) -> bool {
+        match self.partial_cmp(other) {
+            Some(is) => which >> (is as i32 + 1) as u32 & 1 != 0,
+            None => false,
+        }
+    }
+
+    pub fn sort_by<F: FnMut(&T, &T) -> __Ordering>(&mut self, mut f: F) {
+        for i in 1..self.len() {
+            let mut j = i;
+            while j > 0 && f(&self[j], &self[j - 1]) == __Ordering::Less {
+                self.swap(j, j - 1);
+                j -= 1;
+            }
+        }
+    }
+
+    pub fn sort_unstable_by<F: FnMut(&T, &T) -> __Ordering>(&mut self, f: F) {
+        self.sort_by(f);
     }
 
     // Equal ones stay in their order.
@@ -1432,7 +1688,7 @@ impl<T> Iterator for __IntoIter<T> {
             return None;
         }
         self.from += 1;
-        Some(take::<T>(cast::<u32>(&self.all[self.from - 1])))
+        Some(__take::<T>(cast::<u32>(&self.all[self.from - 1])))
     }
 }
 
@@ -1442,7 +1698,7 @@ impl<T> __IntoIter<T> {
             return None;
         }
         self.to -= 1;
-        Some(take::<T>(cast::<u32>(&self.all[self.to])))
+        Some(__take::<T>(cast::<u32>(&self.all[self.to])))
     }
 
     pub fn len(&self) -> usize {

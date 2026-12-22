@@ -132,6 +132,16 @@ impl Compiler {
             self.load_prelude();
             kind = self.what_is(self.num);
         }
+        if kind == NOTHING {
+            // a path starts with something there is
+            let mark = self.mark();
+            self.advance();
+            let path = self.tok == Tok::PathSep;
+            self.reread(&mark);
+            if path {
+                return false;
+            }
+        }
         kind != IS_CONST && kind != IS_TYPE && kind != IS_VARIANT
     }
 

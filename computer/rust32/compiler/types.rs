@@ -1,5 +1,6 @@
 // Types, and the fields, variants and methods that belong to them.
 use super::*;
+use check::*;
 
 // What of a number fits a type of this kind, as a word: what `as` does.
 pub fn cut(kind: u32, n: u32) -> u32 {
@@ -356,7 +357,7 @@ impl Compiler {
                 self.global_val[i]
             }
             NOTHING => {
-                if self.noted && self.file != PRELUDE {
+                if (self.noted || (name == N_STRING || name == N_ORDER) && !self.prelude) && self.file != PRELUDE {
                     if self.prelude {
                         self.fail(Why::Type);
                     }
@@ -390,23 +391,15 @@ impl Compiler {
             self.fail(Why::Twice);
         }
         self.global_ty[name as usize] = IS_TYPE | self.home();
-        // Copy can't be without Clone, and the others not without PartialEq.
         let has = self.derives;
-        if has & 5 == 1 || has & 0x70 != 0 && has & 2 == 0 || has & 64 != 0 && has & 0x30 != 0x30 {
+        if has & 5 == 1 || has & 256 != 0 && shape == Shape::Enum {
             self.fail(Why::NotYet);
         }
-        if self.file != PRELUDE {
-            for k in 0..5 {
-                let (bit, name) = match k {
-                    0 => (2, N_PARTIAL_EQ),
-                    4 => (128, N_DEBUG),
-                    1 => (16, N_EQ),
-                    2 => (32, N_PARTIAL_ORD),
-                    _ => (64, N_ORD),
-                };
-                if has & bit != 0 {
-                    self.add_member(t, name, Member::Trait, 0);
-                }
+        // whether its parts have them is looked at when all is known
+        for k in 0..7 {
+            if has & 1 << derive_bit(k) != 0 {
+                let m = self.add_member(t, derive_name(k), Member::Trait, BY_DERIVE) as usize;
+                self.member_link[m] |= self.home();
             }
         }
         self.advance();
@@ -801,7 +794,13 @@ impl Compiler {
                 }
             };
         }
-        if self.take(Tok::And) {
+        let two = self.tok == Tok::AndAnd;
+        if two || self.take(Tok::And) {
+            if two {
+                // the second one is still to come
+                self.tok = Tok::And;
+                self.at += 1;
+            }
             let life = self.read_life();
             if self.take_name(N_STR) {
                 self.life_outer = life;
@@ -911,6 +910,7 @@ impl Compiler {
                 self.life_inner = self.tp_bit(name);
                 self.life_outer = self.life_inner;
                 if self.tok == Tok::PathSep {
+                    self.of_param = true;
                     return self.belongs_to(if self.tp_ty[k] == NONE { NEVER } else { self.real(self.tp_ty[k]) });
                 }
                 if self.tp_ty[k] == NONE {
@@ -940,6 +940,7 @@ impl Compiler {
             self.implied = 2;
             return NEVER;
         }
+        let name = self.of_std(name);
         let t = self.named_type(name);
         if self.only_lives() {
             self.advance();
@@ -1218,11 +1219,46 @@ impl Compiler {
     // A fn of a type, or of the one with type parameters that it was made from.
     pub fn find_method(&mut self, ty: u32, name: u32) -> u32 {
         let m = self.has_method(ty, name);
+        if m == 0 && self.has_open(ty) {
+            // an impl for one of the types that it may be could have it
+            self.fail(Why::NoType);
+        }
         self.check_member(m);
         self.member_at[m as usize]
     }
 
-    pub fn has_method(&self, ty: u32, name: u32) -> u32 {
+    pub fn has_method(&mut self, ty: u32, name: u32) -> u32 {
+        let m = self.own_method(ty, name);
+        if m == 0 { self.derived_method(ty, name) } else { m }
+    }
+
+    // The method that a trait of std gives a type, if it doesn't have one itself. It is the one of
+    // __Derived in the prelude, which is made for each type.
+    fn derived_method(&mut self, ty: u32, name: u32) -> u32 {
+        let of = match name {
+            N_EQ_FN => N_PARTIAL_EQ,
+            N_PARTIAL_CMP | N_RANK => N_PARTIAL_ORD,
+            N_CMP | N_MAX_FN | N_MIN_FN | N_CLAMP => N_ORD,
+            N_CLONE_FN => N_CLONE,
+            N_DEFAULT_FN => N_DEFAULT,
+            _ => return 0,
+        };
+        let i = ty as usize;
+        let shape = self.shape[i];
+        if self.is_array(ty) || shape == Shape::Slice || shape == Shape::Template || self.is_ref(ty) || ty == STR || ty == UNIT || self.is_from(ty, N_VEC)
+            || of == N_CLONE && (self.can_copy[i] || self.can_clone[i]) || of == N_ORD && name != N_CMP && self.iterates(ty) {
+            return 0;
+        }
+        if !self.prelude {
+            self.load_prelude();
+        }
+        if !self.has_trait(ty, of) {
+            return 0;
+        }
+        self.find_member(self.global_val[N_DERIVED as usize], name, Member::Method)
+    }
+
+    pub fn own_method(&self, ty: u32, name: u32) -> u32 {
         let mut m = self.find_member(ty, name, Member::Method);
         if m == 0 && self.is_made(ty) {
             m = self.find_member(self.inner[ty as usize], name, Member::Method);
@@ -1306,17 +1342,12 @@ impl Compiler {
             self.can_copy[t as usize] = false;
             self.can_clone[t as usize] = true;
         }
-        // A clone is a copy of the words. That is wrong for a part that has its own way to clone.
-        if self.can_clone[t as usize] && (!self.can_copy[p] && !self.can_clone[p] || self.shape[p] == Shape::RefMut) {
-            if !made {
-                self.fail(Why::NotYet);
-            }
+        // A clone is a copy of the words, and two are equal if their words are. Else, for a part that has
+        // its own way to do it, there is a method.
+        if !self.can_copy[p] && !self.can_clone[p] || self.shape[p] == Shape::RefMut {
             self.can_clone[t as usize] = false;
         }
-        if self.can_compare[t as usize] && !self.can_compare[p] {
-            if !made {
-                self.fail(Why::NotYet);
-            }
+        if !self.can_compare[p] {
             self.can_compare[t as usize] = false;
         }
     }
@@ -1487,10 +1518,17 @@ impl Compiler {
                     self.fail(Why::NotYet);
                 }
                 self.advance();
-                self.clear_notes();
-                let e = self.expr();
-                self.check_value(e, ISIZE);
-                number = self.const_value(e);
+                if self.file == PRELUDE {
+                    // this can be read in the middle of a fn, whose notes have to stay
+                    let less = self.take(Tok::Minus);
+                    number = if less { 0u32.wrapping_sub(self.num) } else { self.num };
+                    self.expect(Tok::Num);
+                } else {
+                    self.clear_notes();
+                    let e = self.expr();
+                    self.check_value(e, ISIZE);
+                    number = self.const_value(e);
+                }
             }
             if number != n {
                 // the number of the variant is another one

@@ -95,3 +95,241 @@ fn main() { let c = b'\u{41}'; halt(); }
 fn main() { let c = '\u{d800}'; halt(); }
 === R moved in matches
 fn main() { let s = Some(String::new()); if matches!(s, Some(t) if t.len() == 0) { } let u = s; halt(); }
+=== add sub neg
+use std::ops::{Add, Sub, Neg, AddAssign}; #[derive(Clone, Copy, PartialEq, Debug)] struct V { x: i32, y: i32 } impl Add for V { type Output = V; fn add(self, o: V) -> V { V { x: self.x + o.x, y: self.y + o.y } } } impl Sub for V { type Output = Self; fn sub(self, o: Self) -> Self::Output { V { x: self.x - o.x, y: self.y - o.y } } } impl Neg for V { type Output = V; fn neg(self) -> V { V { x: -self.x, y: -self.y } } } impl AddAssign for V { fn add_assign(&mut self, o: V) { self.x += o.x; self.y += o.y; } } fn main() { let a = V { x: 1, y: 2 }; let b = V { x: 10, y: 20 }; let mut c = a + b - V { x: 5, y: 5 } + -a; c += b; c += a + a; store(0xd000, c.x as u32); store(0xd001, c.y as u32); assert_eq!(a + b, b + a); halt(); }
+=== mul by a number
+use std::ops::Mul; use std::ops::{Shl, BitOr, Not, Rem}; #[derive(Clone, Copy)] struct A(u32); impl Mul<u32> for A { type Output = A; fn mul(self, k: u32) -> A { A(self.0 * k) } } impl Shl<usize> for A { type Output = u32; fn shl(self, k: usize) -> u32 { self.0 << k } } impl BitOr for A { type Output = A; fn bitor(self, k: A) -> A { A(self.0 | k.0) } } impl Not for A { type Output = bool; fn not(self) -> bool { self.0 == 0 } } impl Rem<A> for A { type Output = u32; fn rem(self, k: A) -> u32 { self.0 % k.0 } } fn main() { let a = A(3); store(0xd000, (a * 5 * 2).0); store(0xd001, a << 2); store(0xd002, (a | A(8) * 2).0); store(0xd003, !a as u32 + !A(0) as u32); store(0xd004, A(17) % a); halt(); }
+=== index
+use std::ops::{Index, IndexMut}; struct Grid { w: usize, cells: Vec<u32> } impl Index<(usize, usize)> for Grid { type Output = u32; fn index(&self, p: (usize, usize)) -> &u32 { &self.cells[p.1 * self.w + p.0] } } impl IndexMut<(usize, usize)> for Grid { fn index_mut(&mut self, p: (usize, usize)) -> &mut u32 { &mut self.cells[p.1 * self.w + p.0] } } fn main() { let mut g = Grid { w: 4, cells: vec![0; 16] }; g[(1, 2)] = 7; g[(1, 2)] += 3; let r = &mut g[(0, 0)]; *r += 9; store(0xd000, g[(1, 2)]); store(0xd001, g[(0, 0)] + g.cells[9]); halt(); }
+=== index output self
+use std::ops::Index; struct P { a: [u32; 3] } impl Index<usize> for P { type Output = u32; fn index(&self, i: usize) -> &Self::Output { &self.a[i] } } fn sum(p: &P) -> u32 { let mut s = 0; for i in 0..3 { s += p[i]; } s } fn main() { let p = P { a: [4, 5, 6] }; store(0xd000, sum(&p) * p[1]); halt(); }
+=== generic add
+use std::ops::{Add, Mul}; #[derive(Clone, Copy)] struct V<T> { x: T, y: T } impl<T: Add<Output = T>> Add for V<T> { type Output = V<T>; fn add(self, o: V<T>) -> V<T> { V { x: self.x + o.x, y: self.y + o.y } } } impl<T: Mul<Output = T> + Add<Output = T> + Copy> V<T> { fn dot(self, o: V<T>) -> T { self.x * o.x + self.y * o.y } } fn twice<T: Add<Output = T> + Copy>(a: T) -> T { a + a } fn main() { let a = V { x: 1u32, y: 2 }; let c = twice(a + V { x: 5, y: 6 }); store(0xd000, c.x * 100 + c.y); store(0xd001, a.dot(c)); store(0xd002, twice(7u8) as u32); let w = twice(V { x: -3i32, y: 4 }); store(0xd003, w.x as u32); halt(); }
+=== generic output self
+use std::ops::Add; #[derive(Clone, Copy)] struct V<T> { x: T } impl<T: Add<Output = T>> Add for V<T> { type Output = Self; fn add(self, o: Self) -> Self::Output { V { x: self.x + o.x } } } fn main() { store(0xd000, (V { x: 3u32 } + V { x: 4 }).x); halt(); }
+=== t output
+use std::ops::Add; fn f<T: Add>(a: T, b: T) -> T::Output { a + b } fn main() { store(0xd000, f(3u32, 4)); halt(); }
+=== bound with rhs and assign
+use std::ops::{Mul, AddAssign}; #[derive(Clone, Copy)] struct M(u32); impl Mul<u32> for M { type Output = M; fn mul(self, k: u32) -> M { M(self.0 * k) } } impl AddAssign for M { fn add_assign(&mut self, o: M) { self.0 += o.0; } } fn f<T: Mul<u32, Output = T> + AddAssign + Copy>(a: T) -> T { let mut s = a; for i in 1..4 { s += a * i; } s } fn main() { store(0xd000, f(M(2)).0); store(0xd001, f(3u32)); halt(); }
+=== string add
+fn main() { let a = String::from("ab"); let b = String::from("cd"); let mut c = a + "x" + &b; c += "yz"; c += &b; store(0xd000, c.len() as u32); store(0xd001, c.as_bytes()[2] as u32); halt(); }
+=== swap replace take min max
+use std::mem; use std::cmp::{min, max}; use std::mem::swap; fn main() { let mut a = 3u32; let mut b = 5; swap(&mut a, &mut b); store(0xd000, a * 10 + b); let c = mem::replace(&mut a, 9); store(0xd001, a * 10 + c); store(0xd002, max(a, b) * 100 + min(a, b)); store(0xd003, std::cmp::max(3, 4) + std::cmp::min(8u32, 9)); let mut s = String::from("abc"); let t = mem::replace(&mut s, String::new()); store(0xd004, s.len() as u32 * 10 + t.len() as u32); let (mut x, mut y) = ([1u32, 2], [3u32, 4]); mem::swap(&mut x, &mut y); store(0xd005, x[0]); halt(); }
+=== own min
+fn min(a: u32, b: u32) -> u32 { a + b } struct Index { add: u32 } impl Index { fn add(&self) -> u32 { self.add } } fn main() { store(0xd000, min(1, 2) + Index { add: 4 }.add()); halt(); }
+=== own trait add
+trait Add { fn add(&self, k: u32) -> u32; } struct S(u32); impl Add for S { fn add(&self, k: u32) -> u32 { self.0 + k } } fn main() { store(0xd000, S(3).add(4)); halt(); }
+=== debug bound
+use std::fmt::Debug; use std::fmt; fn f<T: PartialEq + Debug>(a: T, b: T) { assert_eq!(a, b); } fn g<T: fmt::Debug + PartialEq>(a: T, b: T) { assert_eq!(a, b); } fn h<T: std::fmt::Debug + PartialEq>(a: T, b: T) { assert_ne!(a, b); } fn main() { f(1, 1); g(2, 2); h(1, 2); store(0xd000, 1); halt(); }
+=== method call of an operator
+use std::ops::Add; struct S(u32); impl Add for S { type Output = S; fn add(self, o: S) -> S { S(self.0 + o.0) } } fn main() { store(0xd000, S(1).add(S(2)).0); halt(); }
+=== add ref rhs
+use std::ops::{Add, AddAssign}; struct B { d: Vec<u32> } impl<'a> Add<&'a B> for B { type Output = B; fn add(self, o: &'a B) -> B { let mut d = self.d; for x in &o.d { d.push(*x); } B { d } } } impl AddAssign<&str> for B { fn add_assign(&mut self, s: &str) { self.d.push(s.len() as u32); } } fn main() { let a = B { d: vec![1, 2] }; let b = B { d: vec![3] }; let mut c = a + &b; c += "four"; store(0xd000, c.d.len() as u32 * 100 + c.d[2] * 10 + c.d[3] + b.d[0]); halt(); }
+=== add in condition and many registers
+use std::ops::Add; #[derive(Clone, Copy, PartialEq)] struct S(u32); impl Add for S { type Output = S; fn add(self, o: S) -> S { S(self.0 + o.0) } } fn main() { let a = S(1); let k = 5; let t = k * 2 + (k + 1) * (k + (a + S(k) + a).0 * 3) + k; store(0xd000, t); if a + S(2) == S(3) { store(0xd001, 1); } let v = [a + a, S(3) + a + S(k)]; store(0xd002, v[1].0 + v[0].0); halt(); }
+=== R moved by add
+use std::ops::Add; struct S(u32); impl Add for S { type Output = S; fn add(self, o: S) -> S { S(self.0 + o.0) } } fn main() { let a = S(1); let b = a + S(2); let c = a + b; halt(); }
+=== R moved by right
+use std::ops::Add; struct S(u32); impl Add for S { type Output = S; fn add(self, o: S) -> S { S(self.0 + o.0) } } fn main() { let a = S(1); let b = S(2) + a; let c = a; halt(); }
+=== R not brought
+struct S(u32); impl Add for S { type Output = S; fn add(self, o: S) -> S { S(self.0 + o.0) } } fn main() { halt(); }
+=== R bound not brought
+fn f<T: Debug>(a: T) { } fn main() { halt(); }
+=== R fn not brought
+fn main() { let mut a = 1; let mut b = 2; swap(&mut a, &mut b); halt(); }
+=== R mod not brought
+fn main() { let mut a = 1; let mut b = 2; mem::swap(&mut a, &mut b); halt(); }
+=== R twice brought
+use std::mem::swap; use std::mem::swap; fn main() { halt(); }
+=== R brought and own
+use std::cmp::min; fn min(a: u32) -> u32 { a } fn main() { halt(); }
+=== R inherent add is no operator
+struct S(u32); impl S { fn add(self, o: S) -> S { S(self.0 + o.0) } } fn main() { let a = S(1) + S(2); halt(); }
+=== R own trait add is no operator
+trait Add { fn add(self, o: S) -> S; } struct S(u32); impl Add for S { fn add(self, o: S) -> S { S(self.0 + o.0) } } fn main() { let a = S(1) + S(2); halt(); }
+=== R ref add
+use std::ops::Add; #[derive(Clone, Copy)] struct S(u32); impl Add for S { type Output = S; fn add(self, o: S) -> S { S(self.0 + o.0) } } fn main() { let a = &S(1); let b = a + S(2); halt(); }
+=== R add ref
+use std::ops::Add; #[derive(Clone, Copy)] struct S(u32); impl Add for S { type Output = S; fn add(self, o: S) -> S { S(self.0 + o.0) } } fn main() { let a = &S(1); let b = S(2) + a; halt(); }
+=== R wrong rhs
+use std::ops::Add; struct S(u32); impl Add<u32> for S { type Output = S; fn add(self, o: S) -> S { S(self.0 + o.0) } } fn main() { halt(); }
+=== R wrong output
+use std::ops::Add; struct S(u32); impl Add for S { type Output = u32; fn add(self, o: S) -> S { S(self.0 + o.0) } } fn main() { halt(); }
+=== R wrong self
+use std::ops::Add; struct S(u32); impl Add for S { type Output = S; fn add(&self, o: S) -> S { S(self.0 + o.0) } } fn main() { halt(); }
+=== R missing output
+use std::ops::Add; struct S(u32); impl Add for S { fn add(self, o: S) -> S { S(self.0 + o.0) } } fn main() { halt(); }
+=== R output for assign
+use std::ops::AddAssign; struct S(u32); impl AddAssign for S { type Output = S; fn add_assign(&mut self, o: S) { } } fn main() { halt(); }
+=== R extra fn
+use std::ops::Add; struct S(u32); impl Add for S { type Output = S; fn add(self, o: S) -> S { S(self.0 + o.0) } fn b() {} } fn main() { halt(); }
+=== R generic wrong output
+use std::ops::Add; struct S<T>(T); impl<T> Add for S<T> { type Output = u32; fn add(self, o: S<T>) -> S<T> { self } } fn main() { let a = S(1u32) + S(2); halt(); }
+=== R no bound
+fn f<T: Copy>(a: T) -> T { a + a } fn main() { halt(); }
+=== R bound without output
+use std::ops::Add; fn f<T: Copy + Add>(a: T) -> T { a + a } fn main() { halt(); }
+=== R bound not met
+use std::ops::Add; struct S(u32); fn f<T: Add<Output = T>>(a: T, b: T) -> T { a + b } fn main() { let x = f(S(1), S(2)); halt(); }
+=== R bound output not met
+use std::ops::Add; struct S(u32); impl Add for S { type Output = u32; fn add(self, o: S) -> u32 { self.0 + o.0 } } fn f<T: Add<Output = T>>(a: T, b: T) -> T { a + b } fn main() { let x = f(S(1), S(2)); halt(); }
+=== R bool add
+use std::ops::Add; fn f<T: Add<Output = T>>(a: T, b: T) -> T { a + b } fn main() { let x = f(true, false); halt(); }
+=== R neg unsigned
+use std::ops::Neg; fn f<T: Neg<Output = T>>(a: T) -> T { -a } fn main() { let x = f(1u32); halt(); }
+=== R self output in inherent
+use std::ops::Add; struct S(u32); impl Add for S { type Output = S; fn add(self, o: S) -> S { self } } impl S { fn f(self) -> Self::Output { self } } fn main() { halt(); }
+=== R add assign not mut
+use std::ops::AddAssign; struct S(u32); impl AddAssign for S { fn add_assign(&mut self, o: S) { } } fn main() { let a = S(1); a += S(2); halt(); }
+=== R add for assign
+use std::ops::Add; struct S(u32); impl Add for S { type Output = S; fn add(self, o: S) -> S { self } } fn main() { let mut a = S(1); a += S(2); halt(); }
+=== R index not mut
+use std::ops::Index; struct S([u32; 2]); impl Index<usize> for S { type Output = u32; fn index(&self, i: usize) -> &u32 { &self.0[i] } } fn main() { let mut a = S([1, 2]); a[0] = 3; halt(); }
+=== R index mut without index
+use std::ops::IndexMut; struct S([u32; 2]); impl IndexMut<usize> for S { fn index_mut(&mut self, i: usize) -> &mut u32 { &mut self.0[i] } } fn main() { halt(); }
+=== R index borrowed
+use std::ops::{Index, IndexMut}; struct S([u32; 2]); impl Index<usize> for S { type Output = u32; fn index(&self, i: usize) -> &u32 { &self.0[i] } } impl IndexMut<usize> for S { fn index_mut(&mut self, i: usize) -> &mut u32 { &mut self.0[i] } } fn main() { let mut a = S([1, 2]); let r = &a[0]; a[1] = 3; store(0xd000, *r); halt(); }
+=== R index long life
+use std::ops::Index; struct S<'a>(&'a [u32; 2]); impl<'a> Index<usize> for S<'a> { type Output = u32; fn index(&self, i: usize) -> &'a u32 { &self.0[i] } } fn f() -> u32 { let k = [1, 2]; let r = { let s = S(&k); &s[0] }; *r } fn main() { halt(); }
+=== R string add string
+fn main() { let a = String::from("ab"); let b = String::from("cd"); let c = a + b; halt(); }
+=== R str add
+fn main() { let c = "a" + "b"; halt(); }
+=== R string moved by add
+fn main() { let a = String::from("ab"); let c = a + "b"; let d = a.len(); halt(); }
+=== R swap borrowed twice
+use std::mem::swap; fn main() { let mut a = 1; swap(&mut a, &mut a); halt(); }
+=== R min no ord
+use std::cmp::min; struct S(u32); fn main() { let a = min(S(1), S(2)); halt(); }
+=== generic with open numbers
+use std::ops::{Add, Neg}; fn twice<T: Add<Output = T> + Copy>(a: T) -> T { a + a } fn neg<T: Neg<Output = T>>(a: T) -> T { -a } fn main() { let x = twice(5); let y: u8 = twice(6); let z = neg(3); store(0xd000, x as u32 + y as u32); store(0xd001, z as u32); halt(); }
+=== s1
+use std::mem::swap; fn main() { let mut a = 3u32; let mut b = 5;
+ swap(&mut a, &mut b);
+ store(0xd000, a * 10 + b); halt(); }
+=== s2
+use std::cmp::min; fn main() { store(0xd000, min(3, 4)); halt(); }
+=== s3
+use std::mem::replace; fn main() { let mut a = 3u32; store(0xd000, replace(&mut a, 4)); halt(); }
+=== string eq
+fn main() { let a = String::from("ab"); let b = String::from("ab"); let c = "ab"; store(0xd000, (a == b) as u32 + (a == c) as u32 * 2 + (c == a) as u32 * 4 + (a == "abc") as u32 * 8 + (&a == &b) as u32 * 16 + (a != c) as u32 * 32 + (&a == c) as u32 * 64 + ("x" != a) as u32 * 128); if a.clone() + "c" == "abc" { store(0xd001, 1); } let v = vec![a, b]; store(0xd002, (v[0] == v[1]) as u32); halt(); }
+=== string order
+fn main() { let a = String::from("ab"); let b = String::from("b"); store(0xd000, (a < b) as u32 + (a >= b) as u32 * 2 + ("a" < "ab") as u32 * 4 + ("a" > "ab") as u32 * 8 + ("b" >= "ab") as u32 * 16 + (a <= a) as u32 * 32); let mut v = vec![b, a, String::from("aa"), String::new()]; v.sort(); for i in 0..4 { store(0xd001 + i as u32, v[i].len() as u32); } store(0xd005, (v[1] == "aa") as u32); halt(); }
+=== vec eq
+fn main() { let a = vec![1u32, 2, 3]; let b = vec![1, 2, 3]; let s: &[u32] = &a; store(0xd000, (a == b) as u32 + (a == [1, 2, 3]) as u32 * 2 + (a == vec![1, 2]) as u32 * 4 + (s == &b[..]) as u32 * 8 + (a != &[1, 2, 4]) as u32 * 16 + (s == [1, 2, 3]) as u32 * 32 + (&a[1..] == &b[..2]) as u32 * 64); store(0xd001, (a < vec![1, 2, 4]) as u32 + (a > vec![1, 2]) as u32 * 2 + ([1, 2] < [1, 3]) as u32 * 4 + (s <= &b[..]) as u32 * 8); halt(); }
+=== vec of strings eq
+fn main() { let a = vec![String::from("x"), String::from("yy")]; let mut b = a.clone(); store(0xd000, (a == b) as u32); b[1].push('z'); store(0xd001, (a == b) as u32 + (a < b) as u32 * 2); assert_eq!(a, vec!["x".to_string(), "yy".to_string()]); assert_eq!(b.len(), 2); assert!(b.contains(&String::from("x"))); assert_ne!(a, b); halt(); }
+=== derive with strings
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)] struct P { name: String, age: u32, tags: Vec<String> } fn main() { let a = P { name: String::from("bo"), age: 3, tags: vec![String::from("t")] }; let mut b = a.clone(); store(0xd000, (a == b) as u32); b.name.push('x'); b.tags.push(String::from("u")); store(0xd001, (a == b) as u32 + (a < b) as u32 * 2 + (a > b) as u32 * 4 + a.name.len() as u32 * 8 + b.tags.len() as u32 * 100); let mut c = P { name: String::from("bo"), ..b.clone() }; c.age = 1; store(0xd002, (c < a) as u32); assert_eq!(a, a.clone()); halt(); }
+=== derive enum with strings
+#[derive(Debug, Clone, PartialEq, PartialOrd)] enum E { A, B(String, u32), C { x: Vec<u32>, y: i32 }, D(Box<E>) } fn main() { let all = [E::A, E::B(String::from("q"), 1), E::B(String::from("q"), 2), E::C { x: vec![1], y: -4 }, E::C { x: vec![1], y: 4 }, E::D(Box::new(E::A)), E::D(Box::new(E::B(String::new(), 0)))]; for i in 0..7 { let mut bits = 0; for j in 0..7 { let k = all[j].clone(); bits = bits * 8 + (all[i] == k) as u32 + (all[i] < k) as u32 * 2 + (all[i] >= k) as u32 * 4; } store(0xd000 + i as u32, bits); } halt(); }
+=== cmp of numbers and tuples
+use std::cmp::Ordering; fn n(o: Ordering) -> u32 { match o { Ordering::Less => 1, Ordering::Equal => 2, Ordering::Greater => 3 } } fn main() { store(0xd000, n(1u32.cmp(&2)) * 100 + n(5u32.cmp(&5)) * 10 + n((-1i32).cmp(&-2))); store(0xd001, n((1, 'b').cmp(&(1, 'a'))) * 10 + n(true.cmp(&false))); store(0xd002, ((1, "b") < (1, "c")) as u32 + ((2u8, 3i32) >= (2, 4)) as u32 * 2); store(0xd003, n(1u8.cmp(&2).reverse().then(Ordering::Less)) + (Some(3) > None) as u32 * 10 + (Some(3) < Some(4)) as u32 * 20); store(0xd004, Ordering::Less as i32 as u32); store(0xd005, n(3u8.cmp(&3).then_with(|| 4u8.cmp(&3)))); store(0xd006, (Some(1).cmp(&None) == Ordering::Greater) as u32); store(0xd007, 'a'.max('b') as u32 + (3, 4).max((3, 5)).1); halt(); }
+=== sort by
+use std::cmp::Ordering; #[derive(Clone, Debug)] struct P { name: String, age: u32 } fn main() { let mut v = vec![P { name: String::from("c"), age: 3 }, P { name: String::from("a"), age: 3 }, P { name: String::from("b"), age: 1 }]; v.sort_by(|a, b| b.age.cmp(&a.age).then_with(|| a.name.cmp(&b.name))); for i in 0..3 { store(0xd000 + i as u32, v[i].name.as_bytes()[0] as u32); } v.sort_by(|a, b| a.name.partial_cmp(&b.name).unwrap()); for i in 0..3 { store(0xd003 + i as u32, v[i].name.as_bytes()[0] as u32); } v.sort_by_key(|p| p.age); store(0xd006, v[0].age); let w = [3u32, 1, 2]; let mut x = w; x.sort_unstable_by(|a, b| b.cmp(a)); store(0xd007, x[0] * 100 + x[1] * 10 + x[2]); halt(); }
+=== own partial eq and ord
+use std::cmp::Ordering; #[derive(Debug, Clone, Copy)] struct V { a: u32, b: u32 } impl PartialEq for V { fn eq(&self, o: &Self) -> bool { self.a == o.a } } impl Eq for V {} impl PartialOrd for V { fn partial_cmp(&self, o: &V) -> Option<Ordering> { Some(self.cmp(o)) } } impl Ord for V { fn cmp(&self, o: &Self) -> Ordering { o.a.cmp(&self.a) } } fn main() { let x = V { a: 1, b: 2 }; let y = V { a: 1, b: 3 }; let z = V { a: 2, b: 0 }; store(0xd000, (x == y) as u32 + (x != z) as u32 * 2 + (x < z) as u32 * 4 + (x > z) as u32 * 8 + (x <= y) as u32 * 16); let mut v = vec![x, z, y]; v.sort(); store(0xd001, v[0].a * 100 + v[1].b * 10 + v[2].b); store(0xd002, x.max(z).a + z.min(x).a * 10); assert!(vec![x] == vec![y]); assert_eq!(Some(x), Some(y)); assert_eq!((x, 1), (y, 1)); halt(); }
+=== own partial eq inside derive
+#[derive(Debug, Clone, Copy)] struct M(u32); impl PartialEq for M { fn eq(&self, o: &M) -> bool { self.0 % 10 == o.0 % 10 } } #[derive(Debug, PartialEq, Clone)] struct W { m: M, k: [M; 2] } fn main() { let a = W { m: M(1), k: [M(2), M(3)] }; let b = W { m: M(11), k: [M(12), M(33)] }; assert_eq!(a, b); assert_ne!(a, W { m: M(11), k: [M(12), M(34)] }); store(0xd000, 1); halt(); }
+=== default
+#[derive(Default, Debug, PartialEq, Clone, Copy)] struct D(u8); #[derive(Default, Debug, PartialEq, Clone)] struct C { a: u32, b: bool, c: String, d: Vec<u8>, e: Option<u32>, f: (i32, char), g: D } fn main() { let c = C::default(); let d = C { a: 5, ..Default::default() }; store(0xd000, c.a + d.a + c.b as u32 + c.c.len() as u32 + c.d.len() as u32 + c.e.is_none() as u32 + c.f.0 as u32 + c.f.1 as u32 + c.g.0 as u32); let x: u32 = Default::default(); let s = String::default(); store(0xd001, x + u8::default() as u32 + s.len() as u32); assert_ne!(c, d); halt(); }
+=== own default and clone
+struct S { n: u32 } impl Default for S { fn default() -> S { S { n: 7 } } } impl Clone for S { fn clone(&self) -> Self { S { n: self.n + 1 } } } #[derive(Clone, Default)] struct T { s: S, v: Vec<S> } fn main() { let t = T::default(); let mut u = t.clone(); u.v.push(u.s.clone()); let w = u.clone(); store(0xd000, t.s.n * 1000 + u.s.n * 100 + w.s.n * 10 + w.v[0].n); halt(); }
+=== generic default and ord
+use std::cmp::Ordering; #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Default)] struct W<T> { x: T, y: Vec<T> } fn big<T: Ord + Clone>(a: &[T]) -> T { let mut m = a[0].clone(); for x in a { if *x > m { m = x.clone(); } } m } fn make<T: Default>() -> T { T::default() } fn c<T: Ord>(a: &T, b: &T) -> bool { a.cmp(b) == Ordering::Less } fn main() { let a = W { x: String::from("a"), y: vec![String::from("b")] }; let b = W { x: String::from("a"), y: vec![String::from("c")] }; store(0xd000, (big(&[a.clone(), b.clone(), a.clone()]) == b) as u32 + c(&a, &b) as u32 * 2 + (a.y[0] < b.y[0]) as u32 * 4); let d: W<u32> = make(); store(0xd001, d.x + d.y.len() as u32 + make::<u8>() as u32); halt(); }
+=== clone of tuples and arrays in structs
+#[derive(Clone)] struct S<'a> { t: (String, u32), r: &'a u32, o: Option<String>, b: Box<Vec<u32>> } fn main() { let n = 5; let s = S { t: (String::from("a"), 2), r: &n, o: Some(String::from("bc")), b: Box::new(vec![1, 2]) }; let mut u = s.clone(); u.t.0.push('z'); u.b.push(3); let (a, b) = s.t.clone(); store(0xd000, a.len() as u32 * 1000 + b * 100 + u.t.0.len() as u32 * 10 + *u.r); store(0xd001, s.b.len() as u32 * 10 + u.b.len() as u32 + u.o.unwrap().len() as u32 * 100); halt(); }
+=== box eq and option of string
+fn main() { let a = Box::new(String::from("k")); let b = Box::new(String::from("k")); assert!(a == b); let x = Some(String::from("k")); assert_eq!(x, Some(String::from("k"))); assert!(x != None); assert!(x.as_ref() == Some(&a)); let r: Result<Vec<u32>, String> = Ok(vec![1]); assert_eq!(r, Ok(vec![1])); store(0xd000, 1); halt(); }
+=== eq of discriminants
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)] enum E { A = 5, B = 1, C } fn main() { store(0xd000, (E::A > E::B) as u32 + (E::C > E::B) as u32 * 2 + (E::C < E::A) as u32 * 4 + (E::A.max(E::C) == E::A) as u32 * 8); let mut v = [E::A, E::B, E::C]; v.sort(); store(0xd001, v[0] as u32 * 100 + v[1] as u32 * 10 + v[2] as u32); halt(); }
+=== refs
+fn f(a: &String, b: &&str) -> bool { a == *b } fn main() { let a = String::from("q"); let b = &a; let c = &&b; assert!(f(&a, &"q")); assert!(b == **c); let v: Vec<&str> = vec!["a", "b"]; assert!(v == ["a", "b"]); assert!(v.contains(&"b")); let w = vec![1, 2]; assert!(&w == &vec![1, 2]); assert!((&w, 1) == (&vec![1, 2], 1)); store(0xd000, 3); halt(); }
+=== R no partial eq
+struct S { v: Vec<u32> } fn main() { let a = S { v: vec![] } == S { v: vec![] }; halt(); }
+=== R no partial ord
+#[derive(PartialEq)] struct S { v: Vec<u32> } fn main() { let a = S { v: vec![] } < S { v: vec![] }; halt(); }
+=== R derive part without
+struct A; #[derive(PartialEq)] struct S { v: Vec<A> } fn main() { halt(); }
+=== R derive clone without
+struct A; #[derive(Clone)] struct S { v: A } fn main() { halt(); }
+=== R derive debug without
+struct A; #[derive(Debug)] struct S { v: A } fn main() { halt(); }
+=== R derive default without
+struct A; #[derive(Default)] struct S { v: A } fn main() { halt(); }
+=== R derive ord without eq
+#[derive(PartialEq, PartialOrd, Ord)] struct S { v: u32 } fn main() { halt(); }
+=== R derive eq without partial
+#[derive(Eq)] struct S { v: u32 } fn main() { halt(); }
+=== R impl eq without partial
+struct S { v: u32 } impl Eq for S {} fn main() { halt(); }
+=== R impl ord without partial
+use std::cmp::Ordering; #[derive(PartialEq, Eq)] struct S { v: u32 } impl Ord for S { fn cmp(&self, o: &S) -> Ordering { self.v.cmp(&o.v) } } fn main() { halt(); }
+=== R impl generic eq without partial
+struct S<T> { v: T } impl<T> Eq for S<T> {} fn main() { halt(); }
+=== R impl generic supertrait
+trait A {} trait B: A {} struct S<T> { v: T } impl<T> B for S<T> {} fn main() { halt(); }
+=== R impl generic supertrait bound
+trait A {} trait B: A {} struct S<T> { v: T } impl<T: Copy> A for S<T> {} impl<T> B for S<T> {} fn main() { halt(); }
+=== R derive and impl
+#[derive(PartialEq)] struct S { v: u32 } impl PartialEq for S { fn eq(&self, o: &S) -> bool { true } } fn main() { halt(); }
+=== R wrong eq
+struct S { v: u32 } impl PartialEq for S { fn eq(&self, o: S) -> bool { true } } fn main() { halt(); }
+=== R wrong cmp result
+use std::cmp::Ordering; #[derive(PartialEq)] struct S { v: u32 } impl PartialOrd for S { fn partial_cmp(&self, o: &S) -> Ordering { Ordering::Less } } fn main() { halt(); }
+=== R wrong clone
+struct S { v: u32 } impl Clone for S { fn clone(self) -> S { self } } fn main() { halt(); }
+=== R wrong default
+struct S { v: u32 } impl Default for S { fn default() -> u32 { 3 } } fn main() { halt(); }
+=== R vec eq types
+fn main() { let a = vec![1u32] == vec![1u8]; halt(); }
+=== R array eq vec
+fn main() { let a = [1u32] == vec![1u32]; halt(); }
+=== R array sizes
+fn main() { let a = [1u32] == [1u32, 2]; halt(); }
+=== R vec eq ref vec
+fn main() { let v = vec![1u32]; let a = v == &v; halt(); }
+=== R string eq ref string
+fn main() { let v = String::new(); let a = v == &v; halt(); }
+=== R string less str
+fn main() { let v = String::new(); let a = v < "a"; halt(); }
+=== R ref str eq char
+fn main() { let a = "a" == 'a'; halt(); }
+=== R option of others
+fn main() { let a = Some(String::new()) == Some("a"); halt(); }
+=== R generic eq bound
+fn f<T>(a: Vec<T>, b: Vec<T>) -> bool { a == b } fn main() { halt(); }
+=== R generic clone bound
+#[derive(Clone)] struct W<T> { x: T } struct A; fn main() { let a = W { x: A }; let b = a.clone(); halt(); }
+=== R generic default bound
+struct A; fn make<T: Default>() -> T { T::default() } fn main() { let a: A = make(); halt(); }
+=== R no default bound
+fn make<T>() -> T { T::default() } fn main() { let a: u32 = make(); halt(); }
+=== R moved by max
+fn main() { let a = String::from("a"); let b = a.max(String::from("b")); let c = a; halt(); }
+=== R cmp needs a reference
+fn main() { let a = 1u32.cmp(2); halt(); }
+=== R cmp other type
+fn main() { let a = 1u32.cmp(&2u8); halt(); }
+=== R sort by bool
+fn main() { let mut v = vec![1u32]; v.sort_by(|a, b| a < b); halt(); }
+=== R sort no ord
+#[derive(PartialEq)] struct A(u32); fn main() { let mut v = vec![A(1)]; v.sort(); halt(); }
+=== R borrowed while compared
+fn main() { let mut a = String::from("a"); let r = &mut a; let b = a == "a"; r.push('c'); halt(); }
+=== R default of nothing known
+fn main() { let a = Default::default(); halt(); }
+=== u1
+fn main() { let mut v = vec![3, 1, 2]; v.sort_by(|a, b| b.cmp(a)); store(0xd000, v[0]); let w = [-3, 1]; store(0xd001, (w[0].cmp(&w[1]) as i32) as u32); let q: Vec<u8> = { let mut z = vec![200, 100]; z.sort_by(|a, b| a.cmp(b)); z }; store(0xd002, q[0] as u32); halt(); }
+=== u2
+fn main() { store(0xd000, 5.cmp(&6) as u32 + (-5).cmp(&6) as u32); let x = 3; let y = x.cmp(&4); let z: u32 = x; store(0xd001, y as u32 + z); halt(); }
+=== u3
+fn main() { let mut v = vec![(3, 'a'), (1, 'b')]; v.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap()); v.sort(); store(0xd000, v[0].0); halt(); }
+=== R u4
+fn main() { let x = 3; let y = x.pow(2); halt(); }
+=== R u5
+fn main() { let x = 3; let y = x.cmp(&4u8); let z: u32 = x; halt(); }
+=== R derived debug part
+struct A; #[derive(Debug)] struct B { a: A } fn main() { halt(); }
+=== generic with debug bound
+use std::fmt::Debug; fn f<T: PartialEq + Debug>(a: T, b: T) { assert_eq!(a, b); } fn main() { f(1, 1); store(0xd000, 1); halt(); }
