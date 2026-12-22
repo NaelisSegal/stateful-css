@@ -333,3 +333,133 @@ fn main() { let x = 3; let y = x.cmp(&4u8); let z: u32 = x; halt(); }
 struct A; #[derive(Debug)] struct B { a: A } fn main() { halt(); }
 === generic with debug bound
 use std::fmt::Debug; fn f<T: PartialEq + Debug>(a: T, b: T) { assert_eq!(a, b); } fn main() { f(1, 1); store(0xd000, 1); halt(); }
+=== cut
+fn main() { let s = "hello"; let t = &s[1..3]; store(0xd000, t.len() as u32 + (t == "el") as u32 * 10 + (&s[2..] == "llo") as u32 * 100 + (&s[..2] == "he") as u32 * 1000 + (&s[..=2] == "hel") as u32 * 10000 + (&s[..] == s) as u32 * 100000); let q = String::from("abc"); let r: &str = &q[1..=1]; store(0xd001, (r == "b") as u32 + q[2..].len() as u32 * 2); halt(); }
+=== cut panics
+fn main() { let s = String::from("a\u{e9}"); store(0xd000, 1); let t = &s[0..2]; store(0xd000, t.len() as u32); halt(); }
+=== trim
+fn main() { let s = "  a b \t\n"; store(0xd000, s.trim().len() as u32 * 100 + s.trim_start().len() as u32 * 10 + s.trim_end().len() as u32); store(0xd001, "\u{3000}x\u{a0}".trim().len() as u32 + "\u{e9}".trim().len() as u32 * 10 + "".trim().len() as u32); halt(); }
+=== split
+fn main() { let mut n = 0; for w in "a bb  ccc".split(' ') { n = n * 10 + w.len() as u32; } store(0xd000, n); n = 0; for w in "ab".split("") { n = n * 10 + 1 + w.len() as u32; } store(0xd001, n); n = 0; for w in "\u{e9},b,".split(",") { n = n * 10 + 1 + w.len() as u32; } store(0xd002, n); let v: Vec<&str> = "k=v=w".splitn(2, '=').collect(); store(0xd003, v.len() as u32 * 10 + v[1].len() as u32); let sep = String::from("=v"); store(0xd004, "k=v=w".split(&sep).count() as u32); store(0xd005, "a\u{e9}".split("").count() as u32); halt(); }
+=== find
+fn main() { let s = "hello wo"; store(0xd000, s.find('o').unwrap() as u32 * 10 + s.rfind('o').unwrap() as u32); store(0xd001, s.find("lo").unwrap() as u32 + s.find('z').is_none() as u32 * 10 + s.contains("wo") as u32 * 100 + s.starts_with("he") as u32 * 1000 + s.ends_with('o') as u32 * 10000); store(0xd002, "".find("").unwrap() as u32 + "abc".rfind("").unwrap() as u32); if let Some((a, b)) = "x:yz".split_once(':') { store(0xd003, a.len() as u32 * 10 + b.len() as u32); } store(0xd004, "abc".strip_prefix("a").unwrap().len() as u32 + "abc".strip_suffix('c').unwrap().len() as u32 * 10 + "abc".strip_prefix('b').is_none() as u32 * 100); halt(); }
+=== words lines
+fn main() { let s = "  the quick\n brown\r\nfox\n"; let v: Vec<&str> = s.split_whitespace().collect(); store(0xd000, v.len() as u32 * 10 + v[3].len() as u32); let mut n = 0; for l in s.lines() { n = n * 100 + l.len() as u32; } store(0xd001, n); store(0xd002, "a\n\nb".lines().count() as u32); halt(); }
+=== parse
+fn main() { let n: u32 = "42".parse().unwrap(); store(0xd000, n); store(0xd001, "-17".parse::<i32>().unwrap() as u32); store(0xd002, "+5".parse::<u8>().unwrap() as u32 + "256".parse::<u8>().is_err() as u32 * 10 + "".parse::<u32>().is_err() as u32 * 100 + "-1".parse::<u32>().is_err() as u32 * 1000 + "-128".parse::<i8>().unwrap() as u32 + "4x".parse::<u32>().is_err() as u32 * 10000); store(0xd003, u32::from_str_radix("fF", 16).unwrap()); match "9".parse::<i32>() { Ok(x) => store(0xd004, x as u32), Err(_) => store(0xd004, 77) } store(0xd005, ("300".parse::<u8>() == "x".parse::<u8>()) as u32 + ("300".parse::<u8>() == "400".parse::<u8>()) as u32 * 2 + ("".parse::<u8>() == "+".parse::<u8>()) as u32 * 4); halt(); }
+=== parse sum
+fn main() { let n: u32 = "1,2,30".split(',').map(|x| x.parse::<u32>().unwrap()).sum(); store(0xd000, n); let v: Vec<i32> = "4 -5".split(' ').map(|x| x.parse().unwrap()).collect(); store(0xd001, v[1] as u32); halt(); }
+=== to_string
+fn main() { let s = 1234u32.to_string(); store(0xd000, s.len() as u32 + (s == "1234") as u32 * 10); let t = (-50i32).to_string(); store(0xd001, (t == "-50") as u32 + (0u8.to_string() == "0") as u32 * 2 + ((-128i8).to_string() == "-128") as u32 * 4 + (u32::MAX.to_string() == "4294967295") as u32 * 8 + (i32::MIN.to_string() == "-2147483648") as u32 * 16 + (true.to_string() + &'c'.to_string() == "truec") as u32 * 32); halt(); }
+=== chars
+fn main() { let c = 'a'; store(0xd000, c.is_ascii_alphabetic() as u32 + c.to_ascii_uppercase() as u32 * 10 + '7'.to_digit(10).unwrap() * 10000); store(0xd001, 'f'.to_digit(16).unwrap() + 'g'.to_digit(16).is_none() as u32 * 100 + '\u{e9}'.len_utf8() as u32 * 1000 + ' '.is_whitespace() as u32 * 10000 + '\u{2003}'.is_whitespace() as u32 * 20000); store(0xd002, char::from_digit(11, 16).unwrap() as u32 + char::from_u32(0xD800).is_none() as u32 * 1000); store(0xd003, b'x'.is_ascii_lowercase() as u32 + b'x'.to_ascii_uppercase() as u32 * 10 + '!'.is_ascii_punctuation() as u32 * 10000); let n = "a1b22".chars().filter(|c| c.is_ascii_digit()).count(); store(0xd004, n as u32); halt(); }
+=== text more
+fn main() { store(0xd000, "ab-ab".replace("ab", "xyz").len() as u32 + ("aXb".to_ascii_lowercase() == "axb") as u32 * 100 + "ab".repeat(3).len() as u32 * 1000); store(0xd001, ("ab".replace("", "-") == "-a-b-") as u32 + ("aaa".replacen('a', "b", 2) == "bba") as u32 * 2 + "Ab".eq_ignore_ascii_case("aB") as u32 * 4); let mut n = 0; for (i, c) in "a\u{e9}b".char_indices() { n = n * 1000 + i as u32 * 10 + c.len_utf8() as u32; } store(0xd002, n); let mut s = String::from("h\u{e9}llo"); s.insert(1, 'x'); s.insert_str(0, "ab"); let r = s.remove(4); store(0xd003, r as u32 + s.len() as u32 * 1000); s.truncate(2); store(0xd004, (s == "ab") as u32); s.extend("cd".chars()); store(0xd005, s.into_bytes()[3] as u32); halt(); }
+=== join
+fn main() { let v = vec!["a", "b", "cc"]; let s = v.join("-"); store(0xd000, (s == "a-b-cc") as u32 + v.concat().len() as u32 * 10); let w = vec![String::from("x"), String::from("y")]; store(0xd001, (w.join(", ") == "x, y") as u32); let u: Vec<String> = [3u32, 14].iter().map(|x| x.to_string()).collect(); store(0xd002, (u.join("+") == "3+14") as u32); halt(); }
+=== search dedup
+fn main() { let mut v = vec![1u32, 1, 2, 5, 5, 5, 9]; store(0xd004, v.binary_search(&5).unwrap() as u32); v.dedup(); store(0xd000, v.binary_search(&2).unwrap() as u32 + v.binary_search(&6).unwrap_err() as u32 * 10 + v.len() as u32 * 100); store(0xd001, v.binary_search_by(|x| x.cmp(&9)).unwrap() as u32 + v.binary_search_by_key(&10, |x| *x * 2).unwrap() as u32 * 10); let e: Vec<u32> = Vec::new(); store(0xd002, e.binary_search(&1).unwrap_err() as u32); halt(); }
+=== vec more
+fn main() { let mut v = vec![1u32, 2, 3, 4, 5]; let d: Vec<u32> = v.drain(1..3).collect(); store(0xd000, d[0] * 10 + d[1] + v.len() as u32 * 100 + v[1] * 1000); store(0xd001, v.swap_remove(0) + v[0] * 10); let mut w = v.split_off(1); store(0xd002, w[0] + v[0] * 10); v.append(&mut w); store(0xd003, v.len() as u32 + w.len() as u32 * 10); v.resize(4, 7); store(0xd004, v[3] + v.len() as u32 * 10); v.rotate_left(1); store(0xd005, v[0] * 10 + v[3]); store(0xd006, v.is_sorted() as u32 + v.ends_with(&[7, 5]) as u32 * 2 + v.split_first().unwrap().1.len() as u32 * 10); *v.last_mut().unwrap() = 8; store(0xd007, v[3]); halt(); }
+=== iter more
+fn main() { let v = [1u32, 2, 3, 4]; let s: Vec<u32> = v.iter().scan(0, |a, x| { *a += *x; Some(*a) }).collect(); store(0xd000, s[3]); let n: u32 = v.iter().map_while(|x| if *x < 3 { Some(*x * 2) } else { None }).sum(); store(0xd001, n); store(0xd002, *v.iter().max_by(|a, b| (*a % 3).cmp(&(*b % 3))).unwrap() + *v.iter().min_by(|a, b| b.cmp(a)).unwrap() * 10); halt(); }
+=== option more
+fn main() { let mut a: Option<u32> = None; store(0xd000, a.unwrap_or_default() + Some(3).xor(None::<u32>).unwrap() * 10 + a.is_none_or(|x| x == 9) as u32 * 100); *a.get_or_insert(4) += 1; store(0xd001, a.unwrap()); let z = Some(1u32).zip(Some('c')); store(0xd002, z.unwrap().0); let r: Result<u32, String> = Err(String::from("ab")); store(0xd003, r.is_err_and(|e| e.len() == 2) as u32); store(0xd004, a.map_or_else(|| 1, |x| x * 2)); store(0xd005, true.then(|| 5u32).unwrap() + false.then_some(3u32).unwrap_or(1)); halt(); }
+=== ints more
+fn main() { store(0xd000, 250u8.overflowing_add(10).0 as u32 + 250u8.overflowing_add(10).1 as u32 * 1000); store(0xd001, 13u32.next_multiple_of(5)); halt(); }
+=== R u32 is ascii
+fn main() { store(0xd000, 5u32.is_ascii_digit() as u32); halt(); }
+=== R split by String
+fn main() { let s = String::from(","); store(0xd000, "a,b".split(s).count() as u32); halt(); }
+=== R split by number
+fn main() { store(0xd000, "a,b".split(5).count() as u32); halt(); }
+=== R split by &char
+fn main() { store(0xd000, "a,b".split(&',').count() as u32); halt(); }
+=== R text index
+fn main() { store(0xd000, "abc"[1] as u32); halt(); }
+=== R text cut no ref
+fn main() { let s = "abc"[0..1]; halt(); }
+=== R text cut u32
+fn main() { let a = 1u32; let s = &"abc"[a..2]; store(0xd000, s.len() as u32); halt(); }
+=== R text cut assign
+fn main() { let mut s = String::from("abc"); s[0..1] = *"x"; halt(); }
+=== R drain and use
+fn main() { let mut v = vec![1u32, 2, 3]; let mut d = v.drain(0..2); v.push(4); store(0xd000, d.next().unwrap()); halt(); }
+=== R split outlives
+fn main() { let mut n = 0; let t; { let s = String::from("a b"); t = s.split(' '); } for x in t { n += x.len() as u32; } store(0xd000, n); halt(); }
+=== R trim outlives
+fn main() { let t; { let s = String::from("a b"); t = s.trim(); } store(0xd000, t.len() as u32); halt(); }
+=== R cut outlives
+fn main() { let t; { let s = String::from("a b"); t = &s[1..]; } store(0xd000, t.len() as u32); halt(); }
+=== R cut and push
+fn main() { let mut s = String::from("a b"); let t = &s[1..]; s.push('c'); store(0xd000, t.len() as u32); halt(); }
+=== R parse text
+fn main() { let s: Vec<u32> = "a".parse().unwrap(); halt(); }
+=== R join numbers
+fn main() { let s = vec![1u32, 2].join("-"); store(0xd000, s.len() as u32); halt(); }
+=== R private names
+fn main() { let s = "abc".__from_to(0, 1); store(0xd000, s.len() as u32); halt(); }
+=== utf8 strings
+const K: &str = "\u{e9}x"; fn main() { store(0xd000, "\u{e9}".len() as u32 + K.len() as u32 * 10 + "\u{1F40B}\u{20ac}".len() as u32 * 100); let s = "\u{1F40B}\u{20ac}a"; let mut n = 0; for c in s.chars() { n = n ^ c as u32; } store(0xd001, n); store(0xd002, s.as_bytes()[0] as u32); store(0xd003, match "\u{e9}" { "\u{e9}" => 1, _ => 2 }); let mut t = String::new(); t.push('\u{20ac}'); store(0xd004, (t == "\u{20ac}") as u32); halt(); }
+=== variant types
+fn main() { let a = None::<u32>; let b = Some::<u8>(3); let c = Ok::<u32, u8>(4); let d = Err::<u32, _>(2u8); store(0xd000, a.is_none() as u32 + b.unwrap() as u32 * 10 + c.unwrap() * 100 + d.unwrap_err() as u32 * 1000); halt(); }
+=== R variant types
+enum E { A, B } fn main() { let a = E::A; let b = A::<u32>; halt(); }
+=== R text let cut
+fn main() { let s = "abc"; let t = s[0..1]; store(0xd000, t.len() as u32); halt(); }
+=== R text arg cut
+fn f(s: &str) -> u32 { s.len() as u32 } fn main() { let s = "abc"; store(0xd000, f(s[0..1])); halt(); }
+=== text cut in place
+fn f(s: &str) -> u32 { s.len() as u32 } fn main() { let s = String::from("abcdef"); let a = 1; let b = a + 3; store(0xd000, f(&s[a..b]) + s[a..].trim().len() as u32 * 10 + f(&s[1..][1..]) * 100); let v = vec![&s[..1], &s[2..3]]; store(0xd001, (v[1] == "c") as u32); if &s[..2] == "ab" { store(0xd002, 5); } let mut n = 0; for i in 0..s.len() { if &s[i..i + 1] == "d" { n = i; } } store(0xd003, n as u32); halt(); }
+=== R cut wrong mut
+fn main() { let mut s = String::from("abc"); let t = &mut s[0..1]; store(0xd000, t.len() as u32); let q = String::from("x"); let u = &mut q[0..1]; halt(); }
+=== R sort without Ord
+use std::cmp::Ordering; #[derive(PartialEq)] struct S(u32); impl PartialOrd for S { fn partial_cmp(&self, o: &S) -> Option<Ordering> { Some(self.0.cmp(&o.0)) } } fn main() { let mut v = vec![S(2), S(1)]; v.sort(); store(0xd000, v[0].0); halt(); }
+=== R max without Ord
+use std::cmp::Ordering; #[derive(PartialEq)] struct S(u32); impl PartialOrd for S { fn partial_cmp(&self, o: &S) -> Option<Ordering> { Some(self.0.cmp(&o.0)) } } fn main() { let v = vec![S(2), S(1)]; store(0xd000, v.iter().max().unwrap().0); halt(); }
+=== R max_by_key without Ord
+use std::cmp::Ordering; #[derive(PartialEq)] struct S(u32); impl PartialOrd for S { fn partial_cmp(&self, o: &S) -> Option<Ordering> { Some(self.0.cmp(&o.0)) } } fn main() { let v = vec![2, 1u32]; store(0xd000, *v.iter().max_by_key(|x| S(**x)).unwrap()); halt(); }
+=== R sort_by_key without Ord
+use std::cmp::Ordering; #[derive(PartialEq)] struct S(u32); impl PartialOrd for S { fn partial_cmp(&self, o: &S) -> Option<Ordering> { Some(self.0.cmp(&o.0)) } } fn main() { let mut v = vec![2, 1u32]; v.sort_by_key(|x| S(*x)); store(0xd000, v[0]); halt(); }
+=== R std max without Ord
+use std::cmp::Ordering; #[derive(PartialEq)] struct S(u32); impl PartialOrd for S { fn partial_cmp(&self, o: &S) -> Option<Ordering> { Some(self.0.cmp(&o.0)) } } fn main() { store(0xd000, std::cmp::max(S(1), S(2)).0); halt(); }
+=== R fill without Clone
+struct S(u32); fn main() { let mut v = [S(2), S(1)]; v.fill(S(3)); store(0xd000, v[0].0); halt(); }
+=== R copy_from_slice without Copy
+#[derive(Clone)] struct S(u32); fn main() { let mut v = [S(2), S(1)]; let w = [S(2), S(1)]; v.copy_from_slice(&w); store(0xd000, v[0].0); halt(); }
+=== R sum of bool
+fn main() { let v = [true]; let n: bool = v.iter().copied().sum(); halt(); }
+=== R copied without Copy
+#[derive(Clone)] struct S(u32); fn main() { let v = [S(2)]; let w: Vec<S> = v.iter().copied().collect(); store(0xd000, w[0].0); halt(); }
+=== R cloned without Clone
+struct S(u32); fn main() { let v = [S(2)]; let w: Vec<S> = v.iter().cloned().collect(); store(0xd000, w[0].0); halt(); }
+=== R collect of wrong
+fn main() { let v = [1u32]; let w: String = v.iter().copied().collect(); halt(); }
+=== R unwrap needs Debug
+struct E; fn f() -> Result<u32, E> { Ok(3) } fn main() { store(0xd000, f().unwrap()); halt(); }
+=== R expect_err Debug
+struct E; fn f() -> Result<E, u32> { Err(3) } fn main() { store(0xd000, f().unwrap_err()); halt(); }
+=== R dup vec macro not Clone
+struct E(u32); fn main() { let v = vec![E(1); 3]; store(0xd000, v[0].0); halt(); }
+=== R to_vec not Clone
+struct E(u32); fn main() { let v = [E(1)]; let w = v.to_vec(); store(0xd000, w[0].0); halt(); }
+=== R extend_from_slice not Clone
+struct E(u32); fn main() { let v = [E(1)]; let mut w = Vec::new(); w.extend_from_slice(&v); store(0xd000, w[0].0); halt(); }
+=== R contains not Eq
+struct E(u32); fn main() { let v = [E(1)]; store(0xd000, v.contains(&E(1)) as u32); halt(); }
+=== R get T in template
+fn f<T: PartialOrd>(v: &mut Vec<T>) { v.sort(); } fn main() { let mut v = vec![2, 1]; f(&mut v); store(0xd000, v[0]); halt(); }
+=== fill cloned vecs
+fn main() { let mut v = [vec![1u32], vec![2]]; v.fill(vec![7]); v[0].push(3); store(0xd000, v[1].len() as u32); store(0xd001, v[0].len() as u32); halt(); }
+=== vec of vec times
+fn main() { let mut v = vec![vec![1u32]; 3]; v[0].push(3); store(0xd000, v[1].len() as u32); store(0xd001, v[0].len() as u32); halt(); }
+=== R cmp of Some without Ord
+use std::cmp::Ordering; #[derive(PartialEq)] struct S(u32); impl PartialOrd for S { fn partial_cmp(&self, o: &S) -> Option<Ordering> { Some(self.0.cmp(&o.0)) } } fn main() { store(0xd000, Some(S(1)).cmp(&None) as u32); halt(); }
+=== R cmp of Vec without Ord
+use std::cmp::Ordering; #[derive(PartialEq)] struct S(u32); impl PartialOrd for S { fn partial_cmp(&self, o: &S) -> Option<Ordering> { Some(self.0.cmp(&o.0)) } } fn main() { store(0xd000, vec![S(1)].cmp(&vec![S(2)]) as u32); halt(); }
+=== R cmp of tuple without Ord
+use std::cmp::Ordering; #[derive(PartialEq)] struct S(u32); impl PartialOrd for S { fn partial_cmp(&self, o: &S) -> Option<Ordering> { Some(self.0.cmp(&o.0)) } } fn main() { store(0xd000, (S(1), 2).cmp(&(S(2), 1)) as u32); halt(); }
+=== R cmp of Box without Ord
+use std::cmp::Ordering; #[derive(PartialEq)] struct S(u32); impl PartialOrd for S { fn partial_cmp(&self, o: &S) -> Option<Ordering> { Some(self.0.cmp(&o.0)) } } fn main() { store(0xd000, Box::new(S(1)).cmp(&Box::new(S(2))) as u32); halt(); }
+=== unwrap Debug ok
+#[derive(Debug)] struct E; #[derive(Debug)] enum K { A(Vec<u32>), B(E) } fn f() -> Result<u32, K> { if load(1) == 1234567 { Err(K::B(E)) } else { Ok(3) } } fn main() { store(0xd000, f().unwrap() + f().expect("x")); let r: Result<u32, &str> = Ok(3); store(0xd001, r.unwrap()); let q: Result<u32, ()> = Ok(3); store(0xd002, q.unwrap()); halt(); }

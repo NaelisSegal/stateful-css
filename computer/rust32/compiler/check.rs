@@ -604,6 +604,9 @@ impl Compiler {
 
     // Does this name mean the one of std here?
     fn is_brought(&self, name: u32) -> bool {
+        if self.file == PRELUDE {
+            return true;
+        }
         if name < N_DEBUG || name >= N_0 {
             return false;
         }
@@ -1508,6 +1511,31 @@ impl Compiler {
             }
             // these are looked at where they say what another type parameter is
             N_ITERATOR | N_INTO_ITERATOR | N_FROM_ITERATOR | N_FN | N_FN_MUT | N_FN_ONCE | N_SEND | N_SYNC | N_SIZED => return true,
+            // a char, a &str or a &String
+            N_PATTERN => {
+                if ty == CHAR || ty == STR {
+                    return true;
+                }
+                if shape != Shape::Ref {
+                    return false;
+                }
+                let inner = self.real(self.inner[i]);
+                return inner == STR || self.is_made_string(inner);
+            }
+            // a..b, a..=b or a.., of usize
+            N_ENDS => {
+                if !self.is_from(ty, N_RANGE) && !self.is_from(ty, N_RANGE_SAME) && !self.is_from(ty, N_RANGE_FROM) {
+                    return false;
+                }
+                let of = self.arg_of(ty, 0);
+                return self.fits(of, USIZE);
+            }
+            N_PARSED => {
+                if shape == Shape::Open || self.is_number(ty) {
+                    return true;
+                }
+                self.fail(Why::NotYet);
+            }
             _ => self.fail(Why::NotYet),
         }
         if self.is_opaque(ty) {

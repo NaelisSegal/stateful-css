@@ -8,6 +8,13 @@ use items::*;
 
 impl Compiler {
     // `e.name(`, with the arguments still to come.
+    // A method that is called here without being written there.
+    pub fn by_name(&mut self, e: Expr, name: u32, base: u32) -> Expr {
+        self.bare = true;
+        self.want = NONE;
+        self.method(e, name, base)
+    }
+
     pub fn method(&mut self, e: Expr, name: u32, base: u32) -> Expr {
         let mut e = e;
         let want = self.want;
@@ -107,7 +114,7 @@ impl Compiler {
             self.want = want;
             return self.method(e, name, base);
         }
-        if (self.shape[ty as usize] == Shape::Slice || ty == STR) && !self.prelude {
+        if (self.shape[ty as usize] == Shape::Slice || ty == STR || ty == CHAR || ty == BOOL) && !self.prelude {
             self.load_prelude();
         }
         let f = self.find_method(ty, name);
@@ -943,7 +950,7 @@ impl Compiler {
             g += 1;
         }
         if g == self.fns {
-            if self.fn_name[f] >> 12 != PRELUDE && !self.holds(f, base) {
+            if !self.holds(f, base) {
                 self.fail(Why::Mismatch);
             }
             let mut rhs = this;

@@ -1,4 +1,4 @@
-// as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while self Self static super crate _ u8 u32 usize bool char str u16 i8 i16 i32 isize machine main derive Clone Copy PartialEq len as_bytes text text_len text_file load store copy halt call key __int __signed __unsigned move where Fn FnMut FnOnce type Iterator __iterator IntoIterator FromIterator os allow path clone Option Result Vec Box String Item next into_iter IntoIter iter iter_mut __Range __RangeInclusive __IntoIter __Iter __IterMut __OptionIter as_str vec __RangeFrom Target __own __times __empty __by_ref __Any Eq PartialOrd Ord DoubleEndedIterator ExactSizeIterator Default Send Sync heap size_of cast __take panic assert wrapping_add wrapping_sub wrapping_mul wrapping_neg wrapping_div wrapping_rem wrapping_shl wrapping_shr MIN MAX BITS __slice Debug assert_eq assert_ne unreachable todo unimplemented matches inline must_use Sized __Derived __rank __each __part __build __tag __default eq partial_cmp default clamp __add __add_assign __Ordering __min __max __swap __replace __taken std ops cmp mem fmt Ordering min max swap replace take Add add AddAssign add_assign Sub sub SubAssign sub_assign Mul mul MulAssign mul_assign Div div DivAssign div_assign Rem rem RemAssign rem_assign BitAnd bitand BitAndAssign bitand_assign BitOr bitor BitOrAssign bitor_assign BitXor bitxor BitXorAssign bitxor_assign Shl shl ShlAssign shl_assign Shr shr ShrAssign shr_assign Neg neg Not not Index index IndexMut index_mut Output 0 1 2 3 4 5 6 7 8 9 10 11
+// as break const continue else enum false fn for if impl in let loop match mod mut pub return struct trait true use while self Self static super crate _ u8 u32 usize bool char str u16 i8 i16 i32 isize machine main derive Clone Copy PartialEq len as_bytes text text_len text_file load store copy halt call key __int __signed __unsigned move where Fn FnMut FnOnce type Iterator __iterator IntoIterator FromIterator os allow path clone Option Result Vec Box String Item next into_iter IntoIter iter iter_mut __Range __RangeInclusive __IntoIter __Iter __IterMut __OptionIter as_str vec __RangeFrom Target __own __times __empty __by_ref __Any Eq PartialOrd Ord DoubleEndedIterator ExactSizeIterator Default Send Sync heap size_of cast __take panic assert wrapping_add wrapping_sub wrapping_mul wrapping_neg wrapping_div wrapping_rem wrapping_shl wrapping_shr MIN MAX BITS __slice Debug assert_eq assert_ne unreachable todo unimplemented matches inline must_use Sized __Derived __rank __each __part __build __tag __default eq partial_cmp default clamp __add __add_assign __cut __cut_to __cut_to_same __Pattern __Parsed __Ends __Ordering __min __max __swap __replace __taken std ops cmp mem fmt Ordering min max swap replace take Add add AddAssign add_assign Sub sub SubAssign sub_assign Mul mul MulAssign mul_assign Div div DivAssign div_assign Rem rem RemAssign rem_assign BitAnd bitand BitAndAssign bitand_assign BitOr bitor BitOrAssign bitor_assign BitXor bitxor BitXorAssign bitxor_assign Shl shl ShlAssign shl_assign Shr shr ShrAssign shr_assign Neg neg Not not Index index IndexMut index_mut Output 0 1 2 3 4 5 6 7 8 9 10 11
 // The line above is the compiler's: the words it knows, in the order of their numbers in main.rs.
 //
 // What a program can use without saying where it is from: Option, Result, Box, Vec and String. The compiler
@@ -174,6 +174,61 @@ impl<T> Option<T> {
         *self = Some(value);
         was
     }
+
+    pub fn unwrap_or_default(self) -> T where T: Default {
+        match self {
+            Some(x) => x,
+            None => T::default(),
+        }
+    }
+
+    pub fn is_none_or<F: FnOnce(T) -> bool>(self, f: F) -> bool {
+        match self {
+            Some(x) => f(x),
+            None => true,
+        }
+    }
+
+    pub fn map_or_else<U, D: FnOnce() -> U, F: FnOnce(T) -> U>(self, no: D, f: F) -> U {
+        match self {
+            Some(x) => f(x),
+            None => no(),
+        }
+    }
+
+    pub fn xor(self, other: Option<T>) -> Option<T> {
+        match (self, other) {
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            _ => None,
+        }
+    }
+
+    pub fn zip<U>(self, other: Option<U>) -> Option<(T, U)> {
+        match (self, other) {
+            (Some(a), Some(b)) => Some((a, b)),
+            _ => None,
+        }
+    }
+
+    pub fn insert(&mut self, value: T) -> &mut T {
+        *self = Some(value);
+        self.as_mut().unwrap()
+    }
+
+    pub fn get_or_insert(&mut self, value: T) -> &mut T {
+        if self.is_none() {
+            *self = Some(value);
+        }
+        self.as_mut().unwrap()
+    }
+
+    pub fn get_or_insert_with<F: FnOnce() -> T>(&mut self, f: F) -> &mut T {
+        if self.is_none() {
+            *self = Some(f());
+        }
+        self.as_mut().unwrap()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -201,18 +256,18 @@ impl<T, E> Result<T, E> {
         !self.is_ok()
     }
 
-    pub fn unwrap(self) -> T {
+    pub fn unwrap(self) -> T where E: Debug {
         match self {
             Ok(x) => x,
             Err(_) => panic!(),
         }
     }
 
-    pub fn expect(self, why: &str) -> T {
+    pub fn expect(self, why: &str) -> T where E: Debug {
         self.unwrap()
     }
 
-    pub fn unwrap_err(self) -> E {
+    pub fn unwrap_err(self) -> E where T: Debug {
         match self {
             Ok(_) => panic!(),
             Err(e) => e,
@@ -267,6 +322,52 @@ impl<T, E> Result<T, E> {
             Err(e) => Some(e),
         }
     }
+
+    pub fn unwrap_or_default(self) -> T where T: Default {
+        match self {
+            Ok(x) => x,
+            Err(_) => T::default(),
+        }
+    }
+
+    pub fn expect_err(self, why: &str) -> E where T: Debug {
+        self.unwrap_err()
+    }
+
+    pub fn is_ok_and<F: FnOnce(T) -> bool>(self, f: F) -> bool {
+        match self {
+            Ok(x) => f(x),
+            Err(_) => false,
+        }
+    }
+
+    pub fn is_err_and<F: FnOnce(E) -> bool>(self, f: F) -> bool {
+        match self {
+            Ok(_) => false,
+            Err(e) => f(e),
+        }
+    }
+
+    pub fn map_or<U, F: FnOnce(T) -> U>(self, no: U, f: F) -> U {
+        match self {
+            Ok(x) => f(x),
+            Err(_) => no,
+        }
+    }
+
+    pub fn map_or_else<U, D: FnOnce(E) -> U, F: FnOnce(T) -> U>(self, no: D, f: F) -> U {
+        match self {
+            Ok(x) => f(x),
+            Err(e) => no(e),
+        }
+    }
+
+    pub fn or_else<O, F: FnOnce(E) -> Result<T, O>>(self, f: F) -> Result<T, O> {
+        match self {
+            Ok(x) => Ok(x),
+            Err(e) => f(e),
+        }
+    }
 }
 
 // ---- memory that is asked for while the program runs ----
@@ -309,6 +410,9 @@ pub fn __replace<T>(place: &mut T, value: T) -> T {
     *place = value;
     was
 }
+
+// Only for what it asks of T.
+fn __ordered<T: Ord>() {}
 
 pub fn __min<T: Ord>(a: T, b: T) -> T {
     if b < a { b } else { a }
@@ -624,9 +728,99 @@ impl<T> Vec<T> {
         }
         self[i] = value;
     }
+
+    pub fn swap_remove(&mut self, i: usize) -> T {
+        let last = self.len() - 1;
+        self.swap(i, last);
+        self.pop().unwrap()
+    }
+
+    pub fn split_off(&mut self, at: usize) -> Vec<T> {
+        let len = self.len();
+        if at > len {
+            panic!();
+        }
+        self.__take_out(at, len)
+    }
+
+    // The ones from `from` up to `to`, in a Vec of their own.
+    fn __take_out(&mut self, from: usize, to: usize) -> Vec<T> {
+        let len = self.len();
+        if from > to || to > len {
+            panic!();
+        }
+        let size = size_of::<T>();
+        let mut all: Vec<T> = Vec::with_capacity(to - from);
+        copy(self.at + 1 + from as u32 * size, all.at + 1, (to - from) as u32 * size);
+        store(all.at, (to - from) as u32);
+        copy(self.at + 1 + to as u32 * size, self.at + 1 + from as u32 * size, (len - to) as u32 * size);
+        store(self.at, (len - (to - from)) as u32);
+        all
+    }
+
+    pub fn drain<'a, R: __Ends>(&'a mut self, r: R) -> __Drain<'a, T> {
+        let (from, to) = r.__ends(self.len());
+        let all = self.__take_out(from, to);
+        __Drain { of: self, all: all.into_iter() }
+    }
+
+    pub fn append(&mut self, other: &mut Vec<T>) {
+        let len = other.len();
+        for x in other.__take_out(0, len) {
+            self.push(x);
+        }
+    }
+
+    pub fn resize(&mut self, len: usize, value: T) where T: Clone {
+        while self.len() < len {
+            self.push(value.clone());
+        }
+        self.truncate(len);
+    }
+
+    pub fn reserve(&mut self, _: usize) {}
+
+    pub fn dedup(&mut self) where T: PartialEq {
+        let mut i = 1;
+        while i < self.len() {
+            if self[i] == self[i - 1] {
+                self.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    pub fn dedup_by_key<K: PartialEq, F: FnMut(&mut T) -> K>(&mut self, mut f: F) {
+        let mut i = 1;
+        while i < self.len() {
+            let a = f(&mut self[i]);
+            if a == f(&mut self[i - 1]) {
+                self.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
 }
 
 // Text that can grow. Where `at` is, it is as a str is: its length, then its characters.
+// What came out of parse() when there is no number. rustc has another name for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct __ParseIntError {
+    kind: u32,
+}
+
+// Is b in a, from i on? There is room for it.
+fn __here(a: &[u8], b: &[u8], i: usize) -> bool {
+    for k in 0..b.len() {
+        if a[i + k] != b[k] {
+            return false;
+        }
+    }
+    true
+}
+
 pub struct String {
     at: u32,
     room: u32,
@@ -756,12 +950,245 @@ impl String {
     pub fn __add_assign(&mut self, text: &str) {
         self.push_str(text);
     }
+
+    pub fn with_capacity(_: usize) -> String {
+        String::new()
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        if len < self.len() {
+            if !self.is_char_boundary(len) {
+                panic!();
+            }
+            store(self.at, len as u32);
+        }
+    }
+
+    pub fn insert_str(&mut self, i: usize, text: &str) {
+        let (a, b) = self.split_at(i);
+        let mut all = String::from(a);
+        all.push_str(text);
+        all.push_str(b);
+        *self = all;
+    }
+
+    pub fn insert(&mut self, i: usize, c: char) {
+        self.insert_str(i, c.__text());
+    }
+
+    pub fn remove(&mut self, i: usize) -> char {
+        let (a, b) = self.split_at(i);
+        let c = b.chars().next().unwrap();
+        let mut all = String::from(a);
+        all.push_str(b.__from_to(c.len_utf8(), b.len()));
+        *self = all;
+        c
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.as_bytes().to_vec()
+    }
+
+    pub fn extend<I: IntoIterator<Item = char>>(&mut self, it: I) {
+        for c in it.into_iter() {
+            self.push(c);
+        }
+    }
 }
 
 // ---- numbers ----
 
 // The methods that every number type has. `Self` is the type. wrapping_add and the like are in
 // the compiler.
+impl u8 {
+    pub fn is_ascii_digit(&self) -> bool {
+        let c = *self as u32;
+        c >= 48 && c <= 57
+    }
+
+    pub fn is_ascii_uppercase(&self) -> bool {
+        let c = *self as u32;
+        c >= 65 && c <= 90
+    }
+
+    pub fn is_ascii_lowercase(&self) -> bool {
+        let c = *self as u32;
+        c >= 97 && c <= 122
+    }
+
+    pub fn is_ascii_alphabetic(&self) -> bool {
+        let c = *self as u32;
+        c >= 65 && c <= 90 || c >= 97 && c <= 122
+    }
+
+    pub fn is_ascii_alphanumeric(&self) -> bool {
+        self.is_ascii_alphabetic() || self.is_ascii_digit()
+    }
+
+    pub fn is_ascii_hexdigit(&self) -> bool {
+        let c = *self as u32;
+        c >= 48 && c <= 57 || c >= 65 && c <= 70 || c >= 97 && c <= 102
+    }
+
+    pub fn is_ascii_whitespace(&self) -> bool {
+        let c = *self as u32;
+        c == 32 || c == 9 || c == 10 || c == 12 || c == 13
+    }
+
+    pub fn is_ascii_punctuation(&self) -> bool {
+        self.is_ascii_graphic() && !self.is_ascii_alphanumeric()
+    }
+
+    pub fn is_ascii_graphic(&self) -> bool {
+        let c = *self as u32;
+        c >= 33 && c <= 126
+    }
+
+    pub fn is_ascii_control(&self) -> bool {
+        let c = *self as u32;
+        c < 32 || c == 127
+    }
+
+    pub fn is_ascii(&self) -> bool {
+        let c = *self as u32;
+        c < 128
+    }
+
+    pub fn to_ascii_uppercase(&self) -> u8 {
+        if self.is_ascii_lowercase() { (*self as u32 - 32) as u8 } else { *self }
+    }
+
+    pub fn to_ascii_lowercase(&self) -> u8 {
+        if self.is_ascii_uppercase() { (*self as u32 + 32) as u8 } else { *self }
+    }
+
+    pub fn eq_ignore_ascii_case(&self, other: &u8) -> bool {
+        self.to_ascii_lowercase() == other.to_ascii_lowercase()
+    }
+}
+impl bool {
+    pub fn to_string(&self) -> String {
+        String::from(if *self { "true" } else { "false" })
+    }
+
+    pub fn then<T, F: FnOnce() -> T>(self, f: F) -> Option<T> {
+        if self { Some(f()) } else { None }
+    }
+
+    pub fn then_some<T>(self, x: T) -> Option<T> {
+        if self { Some(x) } else { None }
+    }
+}
+impl char {
+    pub fn is_ascii_digit(&self) -> bool {
+        let c = *self as u32;
+        c >= 48 && c <= 57
+    }
+
+    pub fn is_ascii_uppercase(&self) -> bool {
+        let c = *self as u32;
+        c >= 65 && c <= 90
+    }
+
+    pub fn is_ascii_lowercase(&self) -> bool {
+        let c = *self as u32;
+        c >= 97 && c <= 122
+    }
+
+    pub fn is_ascii_alphabetic(&self) -> bool {
+        let c = *self as u32;
+        c >= 65 && c <= 90 || c >= 97 && c <= 122
+    }
+
+    pub fn is_ascii_alphanumeric(&self) -> bool {
+        self.is_ascii_alphabetic() || self.is_ascii_digit()
+    }
+
+    pub fn is_ascii_hexdigit(&self) -> bool {
+        let c = *self as u32;
+        c >= 48 && c <= 57 || c >= 65 && c <= 70 || c >= 97 && c <= 102
+    }
+
+    pub fn is_ascii_whitespace(&self) -> bool {
+        let c = *self as u32;
+        c == 32 || c == 9 || c == 10 || c == 12 || c == 13
+    }
+
+    pub fn is_ascii_punctuation(&self) -> bool {
+        self.is_ascii_graphic() && !self.is_ascii_alphanumeric()
+    }
+
+    pub fn is_ascii_graphic(&self) -> bool {
+        let c = *self as u32;
+        c >= 33 && c <= 126
+    }
+
+    pub fn is_ascii_control(&self) -> bool {
+        let c = *self as u32;
+        c < 32 || c == 127
+    }
+
+    pub fn is_ascii(&self) -> bool {
+        let c = *self as u32;
+        c < 128
+    }
+
+    pub fn to_ascii_uppercase(&self) -> char {
+        if self.is_ascii_lowercase() { cast::<char>(*self as u32 - 32) } else { *self }
+    }
+
+    pub fn to_ascii_lowercase(&self) -> char {
+        if self.is_ascii_uppercase() { cast::<char>(*self as u32 + 32) } else { *self }
+    }
+
+    pub fn eq_ignore_ascii_case(&self, other: &char) -> bool {
+        self.to_ascii_lowercase() == other.to_ascii_lowercase()
+    }
+
+    pub fn __text(&self) -> &str {
+        let mut s = String::new();
+        s.push(*self);
+        cast::<&str>(s.at)
+    }
+
+    pub fn to_string(&self) -> String {
+        String::from(self.__text())
+    }
+
+    pub fn len_utf8(self) -> usize {
+        let c = self as u32;
+        if c < 128 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    }
+
+    pub fn is_whitespace(self) -> bool {
+        self.__text().__white(0) != 0
+    }
+
+    pub fn is_control(self) -> bool {
+        let c = self as u32;
+        c < 32 || c >= 127 && c < 160
+    }
+
+    pub fn to_digit(self, radix: u32) -> Option<u32> {
+        assert!(radix >= 2 && radix <= 36);
+        let c = self as u32;
+        let n = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 122 { c - 87 } else if c >= 65 && c <= 90 { c - 55 } else { 36 };
+        if n < radix { Some(n) } else { None }
+    }
+
+    pub fn is_digit(self, radix: u32) -> bool {
+        self.to_digit(radix).is_some()
+    }
+
+    pub fn from_digit(n: u32, radix: u32) -> Option<char> {
+        assert!(radix <= 36);
+        if n >= radix { None } else { Some(cast::<char>(if n < 10 { 48 + n } else { 87 + n })) }
+    }
+
+    pub fn from_u32(n: u32) -> Option<char> {
+        if n >= 0x110000 || n >= 0xD800 && n < 0xE000 { None } else { Some(cast::<char>(n)) }
+    }
+}
 impl str {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -793,6 +1220,229 @@ impl str {
 
     pub fn to_owned(&self) -> String {
         String::from(self)
+    }
+
+    pub fn is_char_boundary(&self, i: usize) -> bool {
+        i == 0 || i == self.len() || i < self.len() && self.as_bytes()[i] & 0xC0 != 0x80
+    }
+
+    // A part of it is a copy: nobody can tell.
+    fn __from_to(&self, from: usize, to: usize) -> &str {
+        if from > to || !self.is_char_boundary(from) || !self.is_char_boundary(to) {
+            panic!();
+        }
+        if from == 0 && to == self.len() {
+            return self;
+        }
+        let size = (to - from) as u32;
+        let at = alloc(size + 1);
+        store(at, size);
+        copy(cast::<u32>(self) + 1 + from as u32, at + 1, size);
+        cast::<&str>(at)
+    }
+
+    // `s[a..b]`, `s[a..]`, `s[..b]` and `s[..=b]`
+    pub fn __cut<R: __Ends>(&self, r: R) -> &str {
+        let (from, to) = r.__ends(self.len());
+        self.__from_to(from, to)
+    }
+
+    pub fn __cut_to(&self, to: usize) -> &str {
+        self.__from_to(0, to)
+    }
+
+    pub fn __cut_to_same(&self, to: usize) -> &str {
+        self.__from_to(0, to + 1)
+    }
+
+    pub fn __text(&self) -> &str {
+        self
+    }
+
+    // Where `by` is next, from i on. More than the length if it isn't there.
+    fn __next(&self, by: &str, from: usize) -> usize {
+        let a = self.as_bytes();
+        let b = by.as_bytes();
+        let mut i = from;
+        while i + b.len() <= a.len() {
+            if __here(a, b, i) && self.is_char_boundary(i) {
+                return i;
+            }
+            i += 1;
+        }
+        a.len() + 1
+    }
+
+    pub fn find<P: __Pattern>(&self, p: P) -> Option<usize> {
+        let i = self.__next(p.__text(), 0);
+        if i > self.len() { None } else { Some(i) }
+    }
+
+    pub fn rfind<P: __Pattern>(&self, p: P) -> Option<usize> {
+        let a = self.as_bytes();
+        let b = p.__text().as_bytes();
+        if b.len() > a.len() {
+            return None;
+        }
+        let mut i = a.len() - b.len();
+        while !__here(a, b, i) {
+            if i == 0 {
+                return None;
+            }
+            i -= 1;
+        }
+        Some(i)
+    }
+
+    pub fn contains<P: __Pattern>(&self, p: P) -> bool {
+        self.__next(p.__text(), 0) <= self.len()
+    }
+
+    pub fn starts_with<P: __Pattern>(&self, p: P) -> bool {
+        let b = p.__text().as_bytes();
+        b.len() <= self.len() && __here(self.as_bytes(), b, 0)
+    }
+
+    pub fn ends_with<P: __Pattern>(&self, p: P) -> bool {
+        let b = p.__text().as_bytes();
+        b.len() <= self.len() && __here(self.as_bytes(), b, self.len() - b.len())
+    }
+
+    pub fn strip_prefix<P: __Pattern>(&self, p: P) -> Option<&str> {
+        let by = p.__text();
+        if self.starts_with(by) { Some(self.__from_to(by.len(), self.len())) } else { None }
+    }
+
+    pub fn strip_suffix<P: __Pattern>(&self, p: P) -> Option<&str> {
+        let by = p.__text();
+        if self.ends_with(by) { Some(self.__from_to(0, self.len() - by.len())) } else { None }
+    }
+
+    pub fn split<'a, P: __Pattern>(&'a self, p: P) -> __Split<'a, u8> {
+        __Split { text: self, by: cast::<&str>(p.__text()), from: 0, at: 0, left: usize::MAX }
+    }
+
+    pub fn splitn<'a, P: __Pattern>(&'a self, n: usize, p: P) -> __Split<'a, u8> {
+        __Split { text: self, by: cast::<&str>(p.__text()), from: 0, at: 0, left: n }
+    }
+
+    pub fn split_once<P: __Pattern>(&self, p: P) -> Option<(&str, &str)> {
+        let by = p.__text();
+        let i = self.__next(by, 0);
+        if i > self.len() { None } else { Some((self.__from_to(0, i), self.__from_to(i + by.len(), self.len()))) }
+    }
+
+    pub fn split_at(&self, i: usize) -> (&str, &str) {
+        (self.__from_to(0, i), self.__from_to(i, self.len()))
+    }
+
+    pub fn lines<'a>(&'a self) -> __Lines<'a, u8> {
+        __Lines { text: self, from: 0 }
+    }
+
+    pub fn split_whitespace<'a>(&'a self) -> __Words<'a, u8> {
+        __Words { text: self, from: 0 }
+    }
+
+    pub fn char_indices<'a>(&'a self) -> __CharIndices<'a, u8> {
+        __CharIndices { chars: self.chars() }
+    }
+
+    // How many bytes the white space at i has. 0 if there is none.
+    fn __white(&self, i: usize) -> usize {
+        let a = self.as_bytes();
+        let left = a.len() - i;
+        if left == 0 {
+            return 0;
+        }
+        let c = a[i];
+        if c < 128 {
+            return if c == 32 || c >= 9 && c <= 13 { 1 } else { 0 };
+        }
+        if c == 0xC2 {
+            return if a[i + 1] == 0x85 || a[i + 1] == 0xA0 { 2 } else { 0 };
+        }
+        if left < 3 {
+            return 0;
+        }
+        let (b, d) = (a[i + 1], a[i + 2]);
+        let is = c == 0xE1 && b == 0x9A && d == 0x80 || c == 0xE3 && b == 0x80 && d == 0x80
+            || c == 0xE2 && (b == 0x80 && (d <= 0x8A || d == 0xA8 || d == 0xA9 || d == 0xAF) || b == 0x81 && d == 0x9F);
+        if is { 3 } else { 0 }
+    }
+
+    pub fn trim_start(&self) -> &str {
+        let mut from = 0;
+        loop {
+            let n = self.__white(from);
+            if n == 0 {
+                return self.__from_to(from, self.len());
+            }
+            from += n;
+        }
+    }
+
+    pub fn trim_end(&self) -> &str {
+        let mut to = self.len();
+        loop {
+            let mut n = 1;
+            while n <= 3 && (n > to || self.__white(to - n) != n) {
+                n += 1;
+            }
+            if n > 3 {
+                return self.__from_to(0, to);
+            }
+            to -= n;
+        }
+    }
+
+    pub fn trim(&self) -> &str {
+        self.trim_start().trim_end()
+    }
+
+    pub fn replace<P: __Pattern>(&self, p: P, to: &str) -> String {
+        self.replacen(p, to, usize::MAX)
+    }
+
+    pub fn replacen<P: __Pattern>(&self, p: P, to: &str, n: usize) -> String {
+        let mut all = String::new();
+        let mut first = true;
+        for part in self.splitn(if n == usize::MAX { n } else { n + 1 }, p.__text()) {
+            if !first {
+                all.push_str(to);
+            }
+            first = false;
+            all.push_str(part);
+        }
+        all
+    }
+
+    pub fn repeat(&self, n: usize) -> String {
+        let mut all = String::new();
+        for _ in 0..n {
+            all.push_str(self);
+        }
+        all
+    }
+
+    pub fn is_ascii(&self) -> bool {
+        self.bytes().all(|b| b < 128)
+    }
+
+    pub fn to_ascii_uppercase(&self) -> String {
+        self.chars().map(|c| c.to_ascii_uppercase()).collect::<String>()
+    }
+
+    pub fn to_ascii_lowercase(&self) -> String {
+        self.chars().map(|c| c.to_ascii_lowercase()).collect::<String>()
+    }
+
+    pub fn eq_ignore_ascii_case(&self, other: &str) -> bool {
+        self.to_ascii_lowercase() == other.to_ascii_lowercase()
+    }
+
+    pub fn parse<F: __Parsed>(&self) -> Result<F, __ParseIntError> {
+        F::from_str_radix(self, 10)
     }
 }
 
@@ -979,6 +1629,53 @@ impl __int {
         }
         low
     }
+
+    pub fn overflowing_add(self, other: Self) -> (Self, bool) {
+        (self.wrapping_add(other), self.checked_add(other).is_none())
+    }
+
+    pub fn overflowing_sub(self, other: Self) -> (Self, bool) {
+        (self.wrapping_sub(other), self.checked_sub(other).is_none())
+    }
+
+    pub fn overflowing_mul(self, other: Self) -> (Self, bool) {
+        (self.wrapping_mul(other), self.checked_mul(other).is_none())
+    }
+
+    pub fn from_str_radix(text: &str, radix: u32) -> Result<Self, __ParseIntError> {
+        assert!(radix >= 2 && radix <= 36);
+        let all = text.as_bytes();
+        if all.len() == 0 {
+            return Err(__ParseIntError { kind: 0 });
+        }
+        let less = all[0] == b'-' && Self::MIN != 0;
+        let from = if less || all[0] == b'+' { 1 } else { 0 };
+        if from == all.len() {
+            return Err(__ParseIntError { kind: 1 });
+        }
+        let mut n: Self = 0;
+        for i in from..all.len() {
+            let digit = match (all[i] as char).to_digit(radix) {
+                Some(d) => d,
+                None => return Err(__ParseIntError { kind: 1 }),
+            };
+            let more = match n.checked_mul(radix as Self) {
+                Some(m) => if less { m.checked_sub(digit as Self) } else { m.checked_add(digit as Self) },
+                None => None,
+            };
+            match more {
+                Some(m) => n = m,
+                None => return Err(__ParseIntError { kind: if less { 3 } else { 2 } }),
+            }
+        }
+        Ok(n)
+    }
+
+    pub fn to_string(&self) -> String {
+        let mut s = String::new();
+        self.__show(&mut s);
+        s
+    }
 }
 
 // The ones for types with a sign
@@ -1001,6 +1698,15 @@ impl __signed {
 
     pub fn is_positive(self) -> bool {
         self > 0
+    }
+
+    pub fn __show(&self, s: &mut String) {
+        if *self < 0 {
+            s.push('-');
+            0u32.wrapping_sub(*self as u32).__show(s);
+        } else {
+            (*self as u32).__show(s);
+        }
     }
 }
 
@@ -1040,6 +1746,23 @@ impl __unsigned {
 
     pub fn rotate_right(self, by: u32) -> Self {
         self.wrapping_shr(by) | self.wrapping_shl(Self::BITS - by % Self::BITS)
+    }
+
+    pub fn __show(&self, s: &mut String) {
+        let mut by = 1u32;
+        let n = *self as u32;
+        while n / by >= 10 {
+            by *= 10;
+        }
+        while by != 0 {
+            s.byte(48 + n / by % 10);
+            by /= 10;
+        }
+    }
+
+    pub fn next_multiple_of(self, by: Self) -> Self {
+        let more = self % by;
+        if more == 0 { self } else { self + (by - more) }
     }
 }
 
@@ -1089,8 +1812,12 @@ impl<T> [T] {
     }
 
     pub fn fill(&mut self, value: T) {
-        for i in 0..self.len() {
-            self[i] = value;
+        let len = self.len();
+        if len != 0 {
+            for i in 0..len - 1 {
+                self[i] = value.clone();
+            }
+            self[len - 1] = value;
         }
     }
 
@@ -1158,7 +1885,7 @@ impl<T> [T] {
         Some(self.len().cmp(&other.len()))
     }
 
-    pub fn cmp(&self, other: &[T]) -> __Ordering {
+    pub fn cmp(&self, other: &[T]) -> __Ordering where T: Ord {
         let mut i = 0;
         while i < self.len() && i < other.len() {
             let is = (&self[i]).cmp(&other[i]);
@@ -1192,7 +1919,7 @@ impl<T> [T] {
     }
 
     // Equal ones stay in their order.
-    pub fn sort(&mut self) {
+    pub fn sort(&mut self) where T: Ord {
         for i in 1..self.len() {
             let mut j = i;
             while j > 0 && self[j] < self[j - 1] {
@@ -1202,7 +1929,7 @@ impl<T> [T] {
         }
     }
 
-    pub fn sort_by_key<K, F: FnMut(&T) -> K>(&mut self, mut f: F) {
+    pub fn sort_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut f: F) {
         for i in 1..self.len() {
             let mut j = i;
             while j > 0 && f(&self[j]) < f(&self[j - 1]) {
@@ -1242,8 +1969,113 @@ impl<T> [T] {
         __IterMut { all: self, from: 0, to }
     }
 
-    pub fn sort_unstable(&mut self) {
+    pub fn sort_unstable(&mut self) where T: Ord {
         self.sort();
+    }
+
+    pub fn ends_with(&self, other: &[T]) -> bool {
+        let (a, b) = (self.len(), other.len());
+        b <= a && self[a - b..] == *other
+    }
+
+    pub fn first_mut(&mut self) -> Option<&mut T> {
+        self.get_mut(0)
+    }
+
+    pub fn last_mut(&mut self) -> Option<&mut T> {
+        let len = self.len();
+        if len == 0 { None } else { self.get_mut(len - 1) }
+    }
+
+    pub fn split_first(&self) -> Option<(&T, &[T])> {
+        if self.len() == 0 { None } else { Some((&self[0], &self[1..])) }
+    }
+
+    pub fn split_last(&self) -> Option<(&T, &[T])> {
+        let len = self.len();
+        if len == 0 { None } else { Some((&self[len - 1], &self[..len - 1])) }
+    }
+
+    fn __turn(&mut self, from: usize, to: usize) {
+        let mut a = from;
+        let mut b = to;
+        while a + 1 < b {
+            b -= 1;
+            self.swap(a, b);
+            a += 1;
+        }
+    }
+
+    pub fn rotate_left(&mut self, n: usize) {
+        let len = self.len();
+        assert!(n <= len);
+        self.__turn(0, n);
+        self.__turn(n, len);
+        self.__turn(0, len);
+    }
+
+    pub fn rotate_right(&mut self, n: usize) {
+        let len = self.len();
+        assert!(n <= len);
+        self.rotate_left(len - n);
+    }
+
+    pub fn is_sorted(&self) -> bool where T: PartialOrd {
+        for i in 1..self.len() {
+            if !(self[i - 1] <= self[i]) {
+                return false;
+            }
+        }
+        true
+    }
+
+    // Which of the same ones is found is up to std. This goes the way it does.
+    pub fn binary_search_by<F: FnMut(&T) -> __Ordering>(&self, mut f: F) -> Result<usize, usize> {
+        let mut size = self.len();
+        if size == 0 {
+            return Err(0);
+        }
+        let mut base = 0;
+        while size > 1 {
+            let half = size / 2;
+            if f(&self[base + half]) != __Ordering::Greater {
+                base += half;
+            }
+            size -= half;
+        }
+        match f(&self[base]) {
+            __Ordering::Equal => Ok(base),
+            __Ordering::Less => Err(base + 1),
+            __Ordering::Greater => Err(base),
+        }
+    }
+
+    pub fn binary_search(&self, x: &T) -> Result<usize, usize> where T: Ord {
+        self.binary_search_by(|y| y.cmp(x))
+    }
+
+    pub fn binary_search_by_key<K: Ord, F: FnMut(&T) -> K>(&self, key: &K, mut f: F) -> Result<usize, usize> {
+        self.binary_search_by(|y| (&f(y)).cmp(key))
+    }
+
+    pub fn sort_unstable_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, f: F) {
+        self.sort_by_key(f);
+    }
+
+    // Only of text
+    pub fn join(&self, by: &str) -> String {
+        let mut all = String::new();
+        for i in 0..self.len() {
+            if i != 0 {
+                all.push_str(by);
+            }
+            all.push_str(&self[i]);
+        }
+        all
+    }
+
+    pub fn concat(&self) -> String {
+        self.join("")
     }
 }
 
@@ -1334,7 +2166,7 @@ impl<__iterator> __iterator {
         __Inspect { iter: self, f }
     }
 
-    pub fn partition<B: FromIterator<Self::Item> + Extend, F: FnMut(&Self::Item) -> bool>(self, mut f: F) -> (B, B) {
+    pub fn partition<B: FromIterator<Self::Item>, F: FnMut(&Self::Item) -> bool>(self, mut f: F) -> (B, B) {
         let mut yes: B = Vec::new();
         let mut no: B = Vec::new();
         for x in self {
@@ -1481,6 +2313,7 @@ impl<__iterator> __iterator {
 
     // Of some that are the same: the first, and for max the last.
     pub fn min(self) -> Option<Self::Item> {
+        __ordered::<Self::Item>();
         let mut it = self;
         let mut best = it.next()?;
         for x in it {
@@ -1492,6 +2325,7 @@ impl<__iterator> __iterator {
     }
 
     pub fn max(self) -> Option<Self::Item> {
+        __ordered::<Self::Item>();
         let mut it = self;
         let mut best = it.next()?;
         for x in it {
@@ -1502,7 +2336,7 @@ impl<__iterator> __iterator {
         Some(best)
     }
 
-    pub fn min_by_key<K, F: FnMut(&Self::Item) -> K>(self, mut f: F) -> Option<Self::Item> {
+    pub fn min_by_key<K: Ord, F: FnMut(&Self::Item) -> K>(self, mut f: F) -> Option<Self::Item> {
         let mut it = self;
         let mut best = it.next()?;
         let mut key = f(&best);
@@ -1516,7 +2350,7 @@ impl<__iterator> __iterator {
         Some(best)
     }
 
-    pub fn max_by_key<K, F: FnMut(&Self::Item) -> K>(self, mut f: F) -> Option<Self::Item> {
+    pub fn max_by_key<K: Ord, F: FnMut(&Self::Item) -> K>(self, mut f: F) -> Option<Self::Item> {
         let mut it = self;
         let mut best = it.next()?;
         let mut key = f(&best);
@@ -1525,6 +2359,36 @@ impl<__iterator> __iterator {
             if !(k < key) {
                 best = x;
                 key = k;
+            }
+        }
+        Some(best)
+    }
+
+    pub fn map_while<B, F: FnMut(Self::Item) -> Option<B>>(self, f: F) -> __MapWhile<Self, F> {
+        __MapWhile { iter: self, f }
+    }
+
+    pub fn scan<S, B, F: FnMut(&mut S, Self::Item) -> Option<B>>(self, state: S, f: F) -> __Scan<Self, S, F> {
+        __Scan { iter: self, state, f }
+    }
+
+    pub fn max_by<F: FnMut(&Self::Item, &Self::Item) -> __Ordering>(self, mut f: F) -> Option<Self::Item> {
+        let mut it = self;
+        let mut best = it.next()?;
+        for x in it {
+            if f(&best, &x) != __Ordering::Greater {
+                best = x;
+            }
+        }
+        Some(best)
+    }
+
+    pub fn min_by<F: FnMut(&Self::Item, &Self::Item) -> __Ordering>(self, mut f: F) -> Option<Self::Item> {
+        let mut it = self;
+        let mut best = it.next()?;
+        for x in it {
+            if f(&best, &x) == __Ordering::Greater {
+                best = x;
             }
         }
         Some(best)
@@ -1595,6 +2459,10 @@ impl<T> Iterator for __RangeInclusive<T> {
 }
 
 impl<T> __RangeInclusive<T> {
+    pub fn __ends(self, len: usize) -> (T, T) {
+        (self.low, self.high + 1)
+    }
+
     pub fn next_back(&mut self) -> Option<T> {
         if self.is_empty() {
             return None;
@@ -2005,6 +2873,33 @@ impl<'a, T, I: Iterator<Item = &'a T>> __Copied<I> {
     }
 }
 
+pub struct __MapWhile<I, F> {
+    iter: I,
+    f: F,
+}
+impl<B, I: Iterator, F: FnMut(I::Item) -> Option<B>> Iterator for __MapWhile<I, F> {
+    type Item = B;
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.iter.next() {
+            Some(x) => (self.f)(x),
+            None => None,
+        }
+    }
+}
+pub struct __Scan<I, S, F> {
+    iter: I,
+    state: S,
+    f: F,
+}
+impl<B, I: Iterator, S, F: FnMut(&mut S, I::Item) -> Option<B>> Iterator for __Scan<I, S, F> {
+    type Item = B;
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.iter.next() {
+            Some(x) => (self.f)(&mut self.state, x),
+            None => None,
+        }
+    }
+}
 pub struct __Peekable<I> {
     iter: I,
     next: Option<Option<I::Item>>,
@@ -2250,6 +3145,132 @@ impl<A: Iterator, B: Iterator<Item = A::Item>> __Chain<A, B> {
 #[derive(Clone)]
 pub struct __RangeFrom<T> {
     pub start: T,
+}
+impl<T> __Range<T> {
+    pub fn __ends(self, len: usize) -> (T, T) {
+        (self.start, self.end)
+    }
+}
+impl<T> __RangeFrom<T> {
+    pub fn __ends(self, len: usize) -> (T, usize) {
+        (self.start, len)
+    }
+}
+
+pub struct __Drain<'a, T> {
+    of: &'a mut Vec<T>,
+    all: __IntoIter<T>,
+}
+impl<'a, T> Iterator for __Drain<'a, T> {
+    type Item = T;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.all.next()
+    }
+}
+impl<'a, T> __Drain<'a, T> {
+    pub fn next_back(&mut self) -> Option<T> {
+        self.all.next_back()
+    }
+
+    pub fn len(&self) -> usize {
+        self.all.len()
+    }
+}
+
+pub struct __Split<'a, T> {
+    text: &'a str,
+    by: &'a str,
+    from: usize, // where the next part starts
+    at: usize, // and where to look for its end
+    left: usize, // how many parts there can be yet
+}
+impl<'a, T> Iterator for __Split<'a, T> {
+    type Item = &'a str;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        let text = self.text;
+        let from = self.from;
+        let len = text.len();
+        let to = if self.left == 0 { len + 1 } else { text.__next(self.by, self.at) };
+        if to > len {
+            self.left = 0;
+            return Some(text.__from_to(from, len));
+        }
+        self.from = to + self.by.len();
+        self.at = if self.by.len() == 0 { to + 1 } else { self.from };
+        Some(text.__from_to(from, to))
+    }
+}
+
+pub struct __Lines<'a, T> {
+    text: &'a str,
+    from: usize,
+}
+impl<'a, T> Iterator for __Lines<'a, T> {
+    type Item = &'a str;
+    fn next(&mut self) -> Option<Self::Item> {
+        let text = self.text;
+        let from = self.from;
+        if from == text.len() {
+            return None;
+        }
+        let mut to = text.__next("\n", from);
+        if to > text.len() {
+            self.from = text.len();
+            return Some(text.__from_to(from, text.len()));
+        }
+        self.from = to + 1;
+        if to > from && text.as_bytes()[to - 1] == 13 {
+            to -= 1;
+        }
+        Some(text.__from_to(from, to))
+    }
+}
+
+pub struct __Words<'a, T> {
+    text: &'a str,
+    from: usize,
+}
+impl<'a, T> Iterator for __Words<'a, T> {
+    type Item = &'a str;
+    fn next(&mut self) -> Option<Self::Item> {
+        let text = self.text;
+        let mut from = self.from;
+        while text.__white(from) != 0 {
+            from += text.__white(from);
+        }
+        let mut to = from;
+        while to < text.len() && text.__white(to) == 0 {
+            to += 1;
+        }
+        self.from = to;
+        if from == to { None } else { Some(text.__from_to(from, to)) }
+    }
+}
+
+pub struct __CharIndices<'a, T> {
+    chars: __Chars<'a, T>,
+}
+impl<'a, T> Iterator for __CharIndices<'a, T> {
+    type Item = (usize, char);
+    fn next(&mut self) -> Option<Self::Item> {
+        let at = self.chars.from;
+        match self.chars.next() {
+            Some(c) => Some((at, c)),
+            None => None,
+        }
+    }
+}
+impl<'a, T> __CharIndices<'a, T> {
+    pub fn next_back(&mut self) -> Option<(usize, char)> {
+        match self.chars.next_back() {
+            Some(c) => Some((self.chars.to, c)),
+            None => None,
+        }
+    }
 }
 
 impl<T> Iterator for __RangeFrom<T> {

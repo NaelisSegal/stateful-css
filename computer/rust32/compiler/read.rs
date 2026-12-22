@@ -507,6 +507,26 @@ impl Compiler {
         }
     }
 
+    // A character of a string goes in the program as the bytes of UTF-8.
+    pub fn emit_utf8(&mut self, c: u32) {
+        if c < 128 {
+            self.emit(c);
+            return;
+        }
+        if c < 0x800 {
+            self.emit(0xC0 | c >> 6);
+        } else {
+            if c < 0x10000 {
+                self.emit(0xE0 | c >> 12);
+            } else {
+                self.emit(0xF0 | c >> 18);
+                self.emit(0x80 | c >> 12 & 63);
+            }
+            self.emit(0x80 | c >> 6 & 63);
+        }
+        self.emit(0x80 | c & 63);
+    }
+
     // Take one more character if it is this one.
     fn also(&mut self, c: u32) -> bool {
         if text(self.next) == c {

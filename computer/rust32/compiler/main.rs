@@ -280,26 +280,30 @@ const N_DEFAULT_FN: u32 = 147;
 const N_CLAMP: u32 = 148;
 const N_ADD_STR: u32 = 149;
 const N_ADD_ASSIGN_STR: u32 = 150;
-const N_ORDER: u32 = 151;
-const N_STD: u32 = 157;
-const N_OPS: u32 = 158;
-const N_CMP: u32 = 159;
-const N_MEM: u32 = 160;
-const N_FMT: u32 = 161;
-const N_ORDERING: u32 = 162;
-const N_MIN_FN: u32 = 163;
-const N_MAX_FN: u32 = 164;
-const N_SWAP: u32 = 165;
-const N_REPLACE: u32 = 166;
-const N_TAKE_FN: u32 = 167;
-const N_ADD: u32 = 168;
-const N_NEG: u32 = 208;
-const N_NOT: u32 = 210;
-const N_INDEX: u32 = 212;
-const N_INDEX_MUT: u32 = 214;
-const N_OUTPUT: u32 = 216;
-const N_0: u32 = 217; // from here on the names of the fields of `struct A(u32, u32)`
-const N_WORDS: u32 = 228; // how many there are
+const N_CUT: u32 = 151; // `s[a..b]` of text, and the two after it `s[..b]` and `s[..=b]`
+const N_PATTERN: u32 = 154; // what can be looked for in text
+const N_PARSED: u32 = 155; // and what parse() can give
+const N_ENDS: u32 = 156; // a range of places
+const N_ORDER: u32 = 157;
+const N_STD: u32 = 163;
+const N_OPS: u32 = 164;
+const N_CMP: u32 = 165;
+const N_MEM: u32 = 166;
+const N_FMT: u32 = 167;
+const N_ORDERING: u32 = 168;
+const N_MIN_FN: u32 = 169;
+const N_MAX_FN: u32 = 170;
+const N_SWAP: u32 = 171;
+const N_REPLACE: u32 = 172;
+const N_TAKE_FN: u32 = 173;
+const N_ADD: u32 = 174;
+const N_NEG: u32 = 214;
+const N_NOT: u32 = 216;
+const N_INDEX: u32 = 218;
+const N_INDEX_MUT: u32 = 220;
+const N_OUTPUT: u32 = 222;
+const N_0: u32 = 223; // from here on the names of the fields of `struct A(u32, u32)`
+const N_WORDS: u32 = 234; // how many there are
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tok {
@@ -557,6 +561,8 @@ struct Compiler {
     made_at: u32, // and where that instruction is
     change_at: u32, // what comes after a `&mut`
     minus_at: u32, // where what comes after a - starts
+    refer_at: u32, // and after a &
+    cut_at: u32, // and after a part of some text
     halved: bool, // that was a number like 128i8, which is only right after a -. It has its sign
     // The types that numbers turned out to have after code was written for them as i32s: where
     // each is from, and its type. The fn is written again then.
@@ -870,7 +876,7 @@ fn main() {
     loop {
         let mut c = Compiler {
             tok: Tok::End, num: 0, at: 0, next: 0, end: 0,
-            pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, stored: 0, oldest: 0, checked: 0, renamed: 0, made_at: 0, minus_at: NONE, change_at: NONE, halved: false,
+            pc: 0, top: FIRST - 1, last: LAST, top_most: 0, vars: VARS + 1, landed: 0, stored: 0, oldest: 0, checked: 0, renamed: 0, made_at: 0, minus_at: NONE, refer_at: NONE, cut_at: NONE, change_at: NONE, halved: false,
             known_at: [0; KNOWN], known_ty: [0; KNOWN], knowns: 0, redo: false,
             frame: 0, frame_most: 0, vars_most: VARS + 1, writes: 0, var_writes: 0, locals: 0, returns: 0,
             result: UNIT, result_from: 0, result_at: Val::Unit, in_main: false, calls: false, this_used: false, this_place: false, f: 0, data: 0, data_most: 0,

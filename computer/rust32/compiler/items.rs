@@ -1849,7 +1849,7 @@ impl Compiler {
                 self.next = self.string_at[k];
                 let mut c = self.string_char();
                 while c != 4294967295 {
-                    self.emit(c);
+                    self.emit_utf8(c);
                     c = self.string_char();
                 }
                 store(OUT + start, self.pc - start - 1);

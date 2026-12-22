@@ -789,8 +789,16 @@ impl Compiler {
                 self.wants(of);
                 self.extend(longer);
                 self.extend_ref = longer;
+                self.refer_at = self.at;
                 let e = self.unary();
                 self.extends = longer;
+                if self.cut_at == self.at {
+                    // `&s[a..b]` of text
+                    if change {
+                        self.fail(Why::NotYet);
+                    }
+                    return e;
+                }
                 self.reference(e, change)
             }
             Tok::AndAnd => {
@@ -1073,6 +1081,7 @@ impl Compiler {
         let homes = self.homes;
         let want = if self.at == self.want_at { self.want } else { NONE };
         let changes = self.at == self.change_at;
+        let referred = self.at == self.refer_at;
         let mut e = self.primary();
         loop {
             if self.tok == Tok::LBracket || self.tok == Tok::Dot || self.tok == Tok::Question || self.tok == Tok::LParen {
@@ -1081,6 +1090,10 @@ impl Compiler {
             if self.tok == Tok::LBracket {
                 self.advance();
                 e = self.element(e, base, changes);
+                if self.cut_at == self.at && !referred && self.tok != Tok::Dot && self.tok != Tok::LBracket {
+                    // rustc doesn't know how big a str is
+                    self.fail(Why::Mismatch);
+                }
             } else if self.tok == Tok::Question {
                 self.advance();
                 e = self.try_value(e);
@@ -1210,6 +1223,9 @@ impl Compiler {
             let to = self.by_method(e, if change { N_INDEX_MUT + 1 } else { N_INDEX + 1 }, base, 1);
             self.expect(Tok::RBracket);
             return self.follow(to);
+        }
+        if e.ty == STR || self.is_made_string(e.ty) {
+            return self.cut(e, base);
         }
         let vec = self.is_from(e.ty, N_VEC);
         let slice = self.shape[e.ty as usize] == Shape::Slice;
@@ -1415,6 +1431,32 @@ impl Compiler {
     }
 
     // The place n words after the sum of two registers, with the address in `to`.
+    // `[a..b]` after text.
+    fn cut(&mut self, e: Expr, base: u32) -> Expr {
+        let mut e = e;
+        if e.ty != STR {
+            e = self.by_name(e, N_AS_STR, base);
+        }
+        if !self.prelude {
+            self.load_prelude();
+        }
+        let mut name = N_CUT;
+        if self.tok == Tok::DotDotSame {
+            self.advance();
+            name = N_CUT + 2;
+        } else if self.take(Tok::DotDot) {
+            if self.take(Tok::RBracket) {
+                self.cut_at = self.at;
+                return e;
+            }
+            name = N_CUT + 1;
+        }
+        let part = self.by_method(e, name, base, 1);
+        self.expect(Tok::RBracket);
+        self.cut_at = self.at;
+        part
+    }
+
     fn indexed(&mut self, to: u32, base: u32, i: u32, n: u32) -> Val {
         if n < 16 {
             self.emit_abc(AD, to, base, i);
@@ -1704,9 +1746,21 @@ impl Compiler {
             }
             IS_FN => if self.tok == Tok::LParen || self.tok == Tok::PathSep { self.call(val, plain(Val::Unit, UNIT), self.top) } else { self.fn_value(val) },
             IS_TYPE => self.in_type(val, 0),
-            IS_VARIANT => self.in_type(val, name),
+            IS_VARIANT => {
+                let mut ty = val;
+                if self.take(Tok::PathSep) {
+                    // `None::<u32>`
+                    if self.shape[ty as usize] != Shape::Template {
+                        self.fail(Why::Expected);
+                    }
+                    self.expect(Tok::Less);
+                    let n = self.type_list(NONE);
+                    ty = self.made_from(ty, n);
+                }
+                self.in_type(ty, name)
+            }
             _ => {
-                let ty = number_name(name);
+                let ty = if name == N_CHAR { CHAR } else { number_name(name) };
                 if ty != UNIT {
                     return self.in_type(ty, 0);
                 }
@@ -1875,9 +1929,9 @@ impl Compiler {
                     };
                     return plain(Val::Const(n), if name == N_BITS { U32 } else { ty });
                 }
-                if !self.prelude {
-                    self.load_prelude();
-                }
+            }
+            if !self.prelude && (self.is_number(ty) || ty == CHAR || ty == BOOL) {
+                self.load_prelude();
             }
         }
         let m = self.find_member(ty, name, Member::Const);
