@@ -4,7 +4,7 @@
 // down here too, and what this compiler can't do it has to say.
 //
 //   node computer/tests/rust32.mjs                            everything, with 80 random programs
-//   node computer/tests/rust32.mjs programs wrong strict borrows closures iterators generics random patterns large        some of it
+//   node computer/tests/rust32.mjs programs features wrong strict borrows closures iterators generics random patterns large        some of it
 //   FUZZ=1000 SEED=5000 node computer/tests/rust32.mjs random
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -40,6 +40,16 @@ function write(files) {
 }
 const tidy = file => fs.rmSync(path.dirname(file), { recursive: true, force: true });
 const native = (file, strict = false, wasm = false) => run('rustc', wasm ? wasm32(rustcArgs(file, file + '.exe', true)) : strict ? ['--edition', '2021', '-A', 'warnings', '-o', file + '.exe', file] : rustcArgs(file, file + '.exe', true));
+// Is this line of a program never reached? Then rustc doesn't mind that what is there can only panic.
+async function never(file, line, wasm) {
+  if (wasm) return false;
+  const lines = fs.readFileSync(file, 'latin1').split('\n'), other = file.replace('main.rs', 'never.rs');
+  lines[line - 1] = '{ std::process::exit(77); } ' + lines[line - 1];
+  fs.writeFileSync(other, lines.join('\n'), 'latin1');
+  if ((await native(other)).status) return false;
+  const { status } = await run(other + '.exe', [], { MACHINE_OUT: file + '.mem' });
+  return status === 0;
+}
 // What rustc made, when it is for wasm32. A panic is a trap there.
 if (process.argv[2] === 'wasm') {
   const { WASI } = await import('node:wasi'), [file, out] = process.argv.slice(3), dir = path.dirname(out);
@@ -115,6 +125,18 @@ const byHand = async (name, programs, later, first = start) => {
   await each(later, async t => { const file = write({ main: head + first + t }), [r, c] = await Promise.all([native(file), here(file)]); tidy(file); if (r.status || !c.error) odd.push(`${t}: ${r.status ? 'rustc turns it down' : 'this can be done now'}`); });
   console.log(`${name}: ${count(got)}, ${later.length} for later`);
 };
+if (part('features')) {
+  // A text file of small programs: `=== name` and then the program. The ones whose name starts
+  // with R are wrong, and both have to say so. The others leave the same in memory.
+  const list = fs.readFileSync(new URL('./rust32-features.txt', import.meta.url), 'utf8').split(/^=== /m).slice(1).map(t => [t.slice(0, t.indexOf('\n')), t.slice(t.indexOf('\n') + 1)]);
+  const got = await each(list, async ([name, text]) => {
+    const file = write({ main: head + text }), [r, c] = await Promise.all([native(file, name.startsWith('R ')), here(file)]);
+    const is = name.startsWith('R ') ? (!r.status ? 'rustc takes it' : !c.error ? 'this takes it' : c.error.startsWith('the compiler broke') ? c.error : 0) : r.status ? 'rustc: ' + r.stderr : c.error ? `${c.error} on line ${c.line - 3}` : (await same(file, c)).odd;
+    if (is) odd.push(`${name}: ${is}`); tidy(file);
+    return name.startsWith('R ') ? 'wrong' : 'right';
+  });
+  console.log('features:', count(got));
+}
 if (part('closures')) await byHand('closures', closing.programs, closing.later);
 const alike = async (name, runs, first) => {
   await each(runs, async t => {
@@ -168,7 +190,7 @@ for (const kind of ['random', 'closures', 'iterators']) if (part(kind)) {
     const text = kind === 'iterators' ? going.chains(seed) : program(seed, undefined, kind === 'closures'), wasm = /\b[ui]size\b/.test(text.slice(text.indexOf('struct P'), text.search(/struct (Q|Down)/))), file = write({ main: text }), keep = what => { odd.push(`${kind} ${seed}: ${what}`); if (process.env.KEEP) fs.copyFileSync(file, path.join(process.env.KEEP, kind[0] + seed + '.rs')); };
     const [built, c] = await Promise.all([native(file, false, wasm), here(file)]);
     if (built.status) { if (/error\[E0(499|50\d|38\d|525|59\d|7\d\d)\]/.test(built.stderr)) { if (c.error) note('borrowed'); else keep('a borrow that is wrong: ' + built.stderr.slice(0, 500)); } else if (/error\[E0(689|28\d)\]/.test(built.stderr)) { if (c.error) note('type left out'); else keep('rustc wants a type'); } else if (/literal out of range/.test(built.stderr) && c.error === 'Number') note('too big'); else keep('rustc: ' + built.stderr.slice(0, 500)); }
-    else if (c.error) { if (cant.test(c.error)) { note(c.error); if (process.env.FIND === c.error) keep(`${c.error} on line ${c.line}`); } else if (/^(Zero|Number|Index)$/.test(c.error) && (!wasm && (await run(file + '.exe', [], { MACHINE_OUT: file + '.mem' })).status === 101 || (await native(file, true)).status)) note('known to panic'); else keep(`${c.error} on line ${c.line}`); }
+    else if (c.error) { if (cant.test(c.error)) { note(c.error); if (process.env.FIND === c.error) keep(`${c.error} on line ${c.line}`); } else if (/^(Zero|Number|Index)$/.test(c.error) && (!wasm && (await run(file + '.exe', [], { MACHINE_OUT: file + '.mem' })).status === 101 || (await native(file, true)).status)) note('known to panic'); else if (/^(Zero|Number|Index)$/.test(c.error) && await never(file, c.line, wasm)) note('would panic, and is never reached'); else keep(`${c.error} on line ${c.line}`); }
     else { const r = await same(file, c, 2e6, wasm); if (r.odd) keep(r.odd); else if (r.long) note('too long'); else { note('same'); panics += r.panics; steps += r.steps; } }
     tidy(file);
   });

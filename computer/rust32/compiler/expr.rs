@@ -87,52 +87,55 @@ impl Compiler {
                 left = self.logic(right, yes, 0);
                 self.top = base;
             } else {
-                let of = left.ty;
-                let mut deep = 0;
-                while strength == 3 && self.is_ref(left.ty) {
-                    left = self.follow(left);
-                    deep += 1;
-                }
-                left = self.through(left);
-                left = self.park(left);
-                let mark = self.mark();
-                let writes = self.var_writes;
-                // what is on the right of an == is of the same type, if it doesn't say
-                self.wants(if deep == 0 { left.ty } else { of });
-                let mut right = self.binary(strength + 1);
-                if self.var_writes != writes && left.can_set {
-                    // the right side may have changed the variable on the left
-                    if !self.one[left.ty as usize] {
-                        self.fail(Why::NotYet);
-                    }
-                    self.go_back(&mark);
-                    left = plain(Val::Reg(self.to_reg(left)), left.ty);
-                    self.wants(if deep == 0 { left.ty } else { of });
-                    right = self.binary(strength + 1);
-                }
-                // a sum can have a reference on one side, but a comparison can't
-                while strength == 3 && self.is_ref(right.ty) && deep != 0 {
-                    right = self.follow(right);
-                    deep -= 1;
-                }
-                if strength == 3 && (deep != 0 || self.is_ref(right.ty)) {
-                    self.fail(Why::Mismatch);
-                }
-                right = self.through(right);
-                // its jumps have to meet before anything else is written
-                if let Val::Test(_) = right.val {
-                    right = self.hold(right);
-                }
-                if strength == 3 {
-                    left = self.compare(op, left, right, base);
-                    if self.strength() == 3 {
-                        self.fail(Why::Expression);
-                    }
-                } else {
-                    left = self.arithmetic(op, left, right, base, true);
+                left = self.operate(op, strength, left, base, strength + 1);
+                if strength == 3 && self.strength() == 3 {
+                    self.fail(Why::Expression);
                 }
             }
         }
+    }
+
+    // After an operator: what is right of it, up to one that binds less than `least`, and both
+    // together.
+    fn operate(&mut self, op: Tok, strength: u32, left: Expr, base: u32, least: u32) -> Expr {
+        let mut left = left;
+        let of = left.ty;
+        let mut deep = 0;
+        while strength == 3 && self.is_ref(left.ty) {
+            left = self.follow(left);
+            deep += 1;
+        }
+        left = self.through(left);
+        left = self.park(left);
+        let mark = self.mark();
+        let writes = self.var_writes;
+        // what is on the right of an == is of the same type, if it doesn't say
+        self.wants(if deep == 0 { left.ty } else { of });
+        let mut right = self.binary(least);
+        if self.var_writes != writes && left.can_set {
+            // the right side may have changed the variable on the left
+            if !self.one[left.ty as usize] {
+                self.fail(Why::NotYet);
+            }
+            self.go_back(&mark);
+            left = plain(Val::Reg(self.to_reg(left)), left.ty);
+            self.wants(if deep == 0 { left.ty } else { of });
+            right = self.binary(least);
+        }
+        // a sum can have a reference on one side, but a comparison can't
+        while strength == 3 && self.is_ref(right.ty) && deep != 0 {
+            right = self.follow(right);
+            deep -= 1;
+        }
+        if strength == 3 && (deep != 0 || self.is_ref(right.ty)) {
+            self.fail(Why::Mismatch);
+        }
+        right = self.through(right);
+        // its jumps have to meet before anything else is written
+        if let Val::Test(_) = right.val {
+            right = self.hold(right);
+        }
+        if strength == 3 { self.compare(op, left, right, base) } else { self.arithmetic(op, left, right, base, true) }
     }
 
     // Operators work on a & of a number as they do on the number.
@@ -662,6 +665,9 @@ impl Compiler {
             if let Val::Test(_) = e.val {
                 e = self.hold(e);
             }
+            if self.shape[from as usize] == Shape::Enum && self.bound[from as usize] != 0 {
+                e = self.number_of(e, from);
+            }
             let kind = self.kind(to);
             if kind < 5 && from != to && from != BOOL && !(from == U8 && kind > 2) {
                 if let Val::Const(n) = e.val {
@@ -677,6 +683,37 @@ impl Compiler {
             e.can_set = e.can_set && e.in_var();
         }
         e
+    }
+
+    // The numbers that `A = 5` gave the variants of an enum, instead of the ones they have here.
+    fn number_of(&mut self, e: Expr, ty: u32) -> Expr {
+        let mut r = 0;
+        let mut done = 0;
+        let mut known = NONE;
+        if let Val::Const(n) = e.val {
+            known = n;
+        } else {
+            r = self.to_reg(e);
+        }
+        for m in 1..self.members as usize + 1 {
+            let n = self.member_at[m];
+            if self.member_of[m] != ty | (Member::Variant as u32) << 12 {
+                continue;
+            }
+            if n == known {
+                return plain(Val::Const(self.member_ty[m]), ty);
+            }
+            if known == NONE && self.member_ty[m] != n {
+                let no = self.jump_if(r, n, false, 0);
+                self.number(r, self.member_ty[m]);
+                done = self.jump_on(done);
+                self.land(no);
+            }
+        }
+        self.land(done);
+        let mut to = plain(Val::Reg(r), ty);
+        to.from = e.from;
+        to
     }
 
     fn unary(&mut self) -> Expr {
@@ -1588,6 +1625,9 @@ impl Compiler {
         let val = self.global_val[name as usize];
         if kind != NOTHING {
             self.check_seen(self.global_ty[name as usize]);
+            if self.global_ty[name as usize] & ALIAS != 0 && self.tok != Tok::PathSep && self.tok != Tok::LBrace {
+                self.fail(Why::Expression);
+            }
         }
         match kind {
             IS_CONST => {
@@ -1623,11 +1663,36 @@ impl Compiler {
         self.advance();
         self.expect(Tok::LParen);
         let mut yes = 0;
-        if name == N_ASSERT {
-            let e = self.inside();
-            yes = self.when(e);
-        } else if name != N_PANIC {
-            self.fail(Why::Unknown);
+        let no_struct = self.no_struct;
+        self.no_struct = false;
+        match name {
+            N_ASSERT => {
+                let e = self.expr();
+                yes = self.when(e);
+            }
+            N_ASSERT_EQ | N_ASSERT_NE => {
+                let base = self.top;
+                let left = self.expr();
+                let ty = self.behind(left.ty);
+                self.expect(Tok::Comma);
+                let e = self.operate(if name == N_ASSERT_EQ { Tok::Same } else { Tok::NotSame }, 3, left, base, 1);
+                // it would be shown if they aren't
+                if !self.has_trait(ty, N_DEBUG) {
+                    self.fail(Why::Mismatch);
+                }
+                yes = self.when(e);
+            }
+            N_MATCHES => {
+                let e = self.matches();
+                self.no_struct = no_struct;
+                return e;
+            }
+            N_PANIC | N_UNREACHABLE | N_TODO | N_UNIMPLEMENTED => {}
+            _ => self.fail(Why::Unknown),
+        }
+        self.no_struct = no_struct;
+        if yes != 0 && self.tok != Tok::Comma && self.tok != Tok::RParen {
+            self.fail(Why::Expected);
         }
         let mut depth = 0u32;
         while depth != 0 || self.tok != Tok::RParen {
@@ -1644,7 +1709,44 @@ impl Compiler {
         self.emit(ORIGIN + self.panic_at());
         self.note(STOP, 0, 0, 0);
         self.land(yes);
-        plain(Val::Unit, if name == N_PANIC { NEVER } else { UNIT })
+        plain(Val::Unit, if name == N_ASSERT || name == N_ASSERT_EQ || name == N_ASSERT_NE { UNIT } else { NEVER })
+    }
+
+    // `matches!(e, pattern if guard)`, from the e on.
+    fn matches(&mut self) -> Expr {
+        let top = self.top;
+        let locals = self.locals;
+        let vars = self.vars;
+        let homes = self.homes;
+        self.deep += 1;
+        let e = self.expr();
+        let mut s = self.matched(e);
+        self.expect(Tok::Comma);
+        if self.tok != Tok::And && self.tok != Tok::AndAnd {
+            self.look_through(&mut s);
+        }
+        let pats = self.pats_now();
+        let mut no = self.pattern(&s);
+        self.pats_back(pats);
+        if self.take(Tok::If) {
+            let first = self.notes;
+            let e = self.expr();
+            self.check_guard(s.whole, first);
+            let more = self.unless(e);
+            no = self.join(more, no);
+        }
+        self.take(Tok::Comma);
+        self.expect(Tok::RParen);
+        // which it is goes in a register, so that its variables can go
+        self.top = top;
+        let r = self.new_reg();
+        self.number(r, 1);
+        let on = self.jump_on(0);
+        self.land(no);
+        self.number(r, 0);
+        self.land(on);
+        self.leave(locals, vars, homes);
+        plain(Val::Reg(r), BOOL)
     }
 
     // After the name of a type: a struct's value, a variant, or a function that belongs to it.
@@ -1720,6 +1822,14 @@ impl Compiler {
                     self.load_prelude();
                 }
             }
+        }
+        let m = self.find_member(ty, name, Member::Const);
+        if m != 0 {
+            self.check_member(m);
+            self.gives_up = gives_up;
+            let of = self.member_ty[m as usize];
+            // the one of a type parameter isn't known while its fn is only checked
+            return plain(if self.member_stays[m as usize] { Val::Reg(self.new_reg()) } else { Val::Const(self.member_at[m as usize]) }, of);
         }
         let m = self.find_member(ty, name, Member::Variant);
         if m != 0 {

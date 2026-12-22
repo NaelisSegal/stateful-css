@@ -579,6 +579,10 @@ impl Compiler {
 
     // Main runs only once, so its big things have a fixed place. The rest is on the stack.
     pub fn new_place(&mut self, ty: u32) -> Val {
+        if self.size[ty as usize] == 0 && self.shape[ty as usize] == Shape::Struct {
+            // Self in a trait: how big it is isn't known
+            self.fail(Why::NotYet);
+        }
         let size = self.size[ty as usize];
         if self.in_main && size > 8 {
             if size > 0x1FFFF - self.data {

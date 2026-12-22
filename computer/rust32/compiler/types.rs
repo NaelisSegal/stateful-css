@@ -396,9 +396,10 @@ impl Compiler {
             self.fail(Why::NotYet);
         }
         if self.file != PRELUDE {
-            for k in 0..4 {
+            for k in 0..5 {
                 let (bit, name) = match k {
                     0 => (2, N_PARTIAL_EQ),
+                    4 => (128, N_DEBUG),
                     1 => (16, N_EQ),
                     2 => (32, N_PARTIAL_ORD),
                     _ => (64, N_ORD),
@@ -1423,6 +1424,7 @@ impl Compiler {
         self.expect(Tok::LBrace);
         let mut n = 0;
         let mut most = 0;
+        let mut number = 0u32; // what `as` gives for the variant that is next
         while !self.take(Tok::RBrace) {
             let name = self.expect_name();
             let m = self.add_member(t, name, Member::Variant, n) as usize;
@@ -1480,6 +1482,29 @@ impl Compiler {
             if size > most {
                 most = size;
             }
+            if self.tok == Tok::Assign {
+                if count != 0 || self.is_made(t) {
+                    self.fail(Why::NotYet);
+                }
+                self.advance();
+                self.clear_notes();
+                let e = self.expr();
+                self.check_value(e, ISIZE);
+                number = self.const_value(e);
+            }
+            if number != n {
+                // the number of the variant is another one
+                self.bound[t as usize] = 1;
+            }
+            if count == 0 {
+                self.member_ty[m] = number;
+                for other in 1..m {
+                    if self.member_of[other] == self.member_of[m] && self.payloads_of(other) == 0 && self.member_ty[other] == number {
+                        self.fail(Why::Twice);
+                    }
+                }
+            }
+            number = number.wrapping_add(1);
             n += 1;
             if !self.take(Tok::Comma) {
                 self.expect(Tok::RBrace);
@@ -1490,6 +1515,9 @@ impl Compiler {
             self.fail(Why::NotYet);
         }
         let i = t as usize;
+        if most != 0 && !self.is_made(t) && self.bound[i] != 0 {
+            self.fail(Why::NotYet);
+        }
         self.count[i] = n;
         self.size[i] = most + 1;
         self.one[i] = most == 0;

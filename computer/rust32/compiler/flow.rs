@@ -178,7 +178,7 @@ impl Compiler {
     }
 
     // The variables of a block are gone.
-    fn leave(&mut self, locals: u32, vars: u32, homes: u32) {
+    pub fn leave(&mut self, locals: u32, vars: u32, homes: u32) {
         self.locals = locals;
         self.vars = vars;
         self.gone(homes, self.deep);

@@ -8,6 +8,8 @@ const PATH: u32 = 1; // what was before an item
 const DERIVE: u32 = 2;
 const OTHER: u32 = 4;
 const PUBLIC: u32 = 8;
+const OF_FN: u32 = 16; // what only a fn can have
+const OF_VALUE: u32 = 32; // or a fn, struct or enum
 
 // What the type parameters stand for that aren't named, in fn_type_params.
 pub const NAMED: u32 = 0; // only their lives are wanted
@@ -72,6 +74,7 @@ impl Compiler {
             file += 1;
         }
         self.check_types();
+        self.check_aliases();
         self.noted = true;
         if self.main as usize >= FNS {
             self.fail(Why::NoMain);
@@ -280,6 +283,7 @@ impl Compiler {
         while self.tok != Tok::End {
             let tok = self.tok;
             let at = self.at;
+            let word = self.num;
             self.advance();
             if tok == Tok::Hash && before & PUBLIC == 0 {
                 if self.take(Tok::Not) {
@@ -301,7 +305,8 @@ impl Compiler {
                 continue;
             }
             if before & DERIVE != 0 && tok != Tok::Struct && tok != Tok::Enum || before & PATH != 0 && tok != Tok::Mod
-                || before & PUBLIC != 0 && tok == Tok::Impl {
+                || before & PUBLIC != 0 && tok == Tok::Impl
+                || before & OF_FN != 0 && tok != Tok::Fn || before & OF_VALUE != 0 && tok != Tok::Fn && tok != Tok::Struct && tok != Tok::Enum {
                 self.fail_at(Why::Item, at);
             }
             self.is_pub = before & PUBLIC != 0;
@@ -344,6 +349,7 @@ impl Compiler {
                     }
                     self.skip_braces();
                 }
+                Tok::Name => if word == N_TYPE { self.alias() } else { self.fail_at(Why::Item, at) },
                 _ => self.fail_at(Why::Item, at),
             }
         }
@@ -364,6 +370,13 @@ impl Compiler {
             self.expect(Tok::RBracket);
             return PATH;
         }
+        if kind == N_INLINE || kind == N_MUST_USE {
+            if self.tok == Tok::LParen && kind == N_INLINE {
+                self.skip_round();
+            }
+            self.expect(Tok::RBracket);
+            return if kind == N_INLINE { OF_FN } else { OF_VALUE };
+        }
         if kind != N_DERIVE && kind != N_ALLOW {
             self.fail(Why::NotYet);
         }
@@ -378,7 +391,8 @@ impl Compiler {
                     N_EQ => 16,
                     N_PARTIAL_ORD => 32,
                     N_ORD => 64,
-                    // Debug and the like give nothing that is here to use
+                    N_DEBUG => 128,
+                    // the others give nothing that is here to use
                     _ => 0,
                 };
                 if self.derives & bit != 0 {
@@ -574,6 +588,64 @@ impl Compiler {
         self.global_ty[name] = IS_CONST | ty | self.home();
     }
 
+    // `type A = B;`: one more name for a type.
+    fn alias(&mut self) {
+        let name = self.num as usize;
+        self.expect_name();
+        if self.global_ty[name] & KIND != NOTHING || name as u32 <= N_LAST {
+            self.fail(Why::Twice);
+        }
+        self.expect(Tok::Assign);
+        let ty = self.read_type();
+        if ty == UNIT || ty == NEVER || self.shape[ty as usize] == Shape::Slice {
+            self.fail(Why::NotYet);
+        }
+        self.expect(Tok::Semi);
+        self.global_ty[name] = IS_TYPE | ALIAS | self.home();
+        self.global_val[name] = ty;
+    }
+
+    // The lifetimes in a type don't show in another name for it. Only now is it known if there are any.
+    fn check_aliases(&mut self) {
+        for i in 1..self.names as usize + 1 {
+            let has = self.global_ty[i];
+            if has & ALIAS != 0 && self.has_life[self.real(self.global_val[i]) as usize] {
+                self.file = has >> HOME & 15;
+                self.fail_at(Why::NotYet, self.name_at[i]);
+            }
+        }
+    }
+
+    // `const N: u32 = 5;` in a trait or an impl, after the `const`. In a trait it can be without a
+    // value. Gives its name, its type and its value, and if it has one.
+    fn its_const(&mut self) -> (u32, u32, u32, bool) {
+        let name = self.expect_name();
+        self.expect(Tok::Colon);
+        let ty = self.read_type();
+        if self.impl_at != 0 || ty == SELF {
+            self.fail(Why::NotYet);
+        }
+        let mut value = 0;
+        let has = self.take(Tok::Assign);
+        if has {
+            self.clear_notes();
+            let e = self.expr();
+            self.check_value(e, ty);
+            value = self.const_value(e);
+        } else if !self.one[ty as usize] || self.has_ref[ty as usize] {
+            self.fail(Why::NotYet);
+        }
+        self.expect(Tok::Semi);
+        (name, ty, value, has)
+    }
+
+    pub fn add_const(&mut self, of: u32, name: u32, ty: u32, value: u32) {
+        let m = self.add_member(of, name, Member::Const, value) as usize;
+        self.member_ty[m] = ty;
+        self.member_stays[m] = false;
+        self.member_link[m] |= self.home();
+    }
+
     // A number known now, for the length of an array.
     pub fn const_word(&mut self) -> u32 {
         let e = self.expr();
@@ -598,17 +670,60 @@ impl Compiler {
             self.fail(Why::NotYet);
         }
         self.traits = true;
-        self.global_ty[name as usize] = IS_TRAIT;
-        self.global_val[name as usize] = self.fns;
+        let head = self.bare_fn(0, self.at, UNIT);
+        if self.take(Tok::Colon) {
+            // What else a type with this trait has to have is looked at where it is used. A trait
+            // of the program has to be there by now, so that they can't go round.
+            loop {
+                let other = self.expect_name();
+                if !self.is_trait(other) {
+                    match other {
+                        N_COPY_TRAIT | N_CLONE | N_PARTIAL_EQ | N_EQ | N_PARTIAL_ORD | N_ORD | N_DEBUG | N_SIZED => {}
+                        _ => self.fail(Why::Order),
+                    }
+                }
+                if !self.take(Tok::Plus) {
+                    break;
+                }
+            }
+        }
         self.this = SELF;
         self.expect(Tok::LBrace);
         while !self.take(Tok::RBrace) {
+            if self.take(Tok::Const) {
+                let is = self.its_const();
+                self.new_in_trait(head, is.0);
+                let f = self.bare_fn(is.0, is.2, is.1);
+                self.fn_at[f] = ITS_CONST;
+                self.fn_params[f] = is.3 as u32;
+                continue;
+            }
             self.expect(Tok::Fn);
-            self.note_fn(UNIT);
-            self.expect(Tok::Semi);
+            self.new_in_trait(head, self.num);
+            let mark = self.mark();
+            let f = self.note_fn(UNIT) as usize;
+            if self.tok == Tok::LBrace {
+                self.reread(&mark);
+                self.in_trait = true;
+                self.fn_at[f] = self.note_fn(UNIT);
+                self.in_trait = false;
+                self.skip_braces();
+            } else {
+                self.expect(Tok::Semi);
+            }
         }
+        self.global_val[name as usize] = head as u32;
         self.global_ty[name as usize] = IS_TRAIT | self.fns;
         self.this = UNIT;
+    }
+
+    // This name can be only once in the trait that starts at `head`.
+    fn new_in_trait(&mut self, head: usize, name: u32) {
+        for f in head..self.fns as usize {
+            if self.fn_name[f] == name {
+                self.fail(Why::Twice);
+            }
+        }
     }
 
     // `impl A {`, or `impl Trait for A {`. With `impl<T> A<T> {`, its functions belong to every
@@ -629,7 +744,7 @@ impl Compiler {
         if self.tok == Tok::Name && self.global_ty[name as usize] & KIND == IS_TRAIT {
             self.advance();
             self.expect(Tok::For);
-            from = self.global_val[name as usize];
+            from = self.global_val[name as usize] + 1;
             to = self.global_ty[name as usize] - IS_TRAIT;
         }
         let iterator = self.is(N_ITERATOR);
@@ -672,8 +787,14 @@ impl Compiler {
             self.add_member(ty, name, Member::Trait, 0);
         }
         let first = self.fns;
+        let members = self.members;
         self.expect(Tok::LBrace);
         while !self.take(Tok::RBrace) {
+            while self.take(Tok::Hash) {
+                if self.attribute() & (PATH | DERIVE) != 0 || self.tok != Tok::Hash && self.tok != Tok::Pub && self.tok != Tok::Fn {
+                    self.fail(Why::Item);
+                }
+            }
             self.is_pub = self.take(Tok::Pub);
             if is_trait && self.is_pub {
                 self.fail(Why::Expected);
@@ -684,6 +805,19 @@ impl Compiler {
                     self.item_type(ty);
                     continue;
                 }
+            }
+            if self.take(Tok::Const) {
+                let is = self.its_const();
+                let mut good = is.3 && !iterator && (!is_trait || is.1 != STR);
+                if to != 0 {
+                    let f = self.of_trait(is.0, from, to);
+                    good &= f != 0 && self.fn_at[f] == ITS_CONST && self.fn_result[f] == is.1;
+                }
+                if !good {
+                    self.fail(Why::Mismatch);
+                }
+                self.add_const(ty, is.0, is.1, is.2);
+                continue;
             }
             self.expect(Tok::Fn);
             let at = self.at;
@@ -700,14 +834,57 @@ impl Compiler {
             }
             self.skip_braces();
         }
-        if iterator && (self.fns - first != 1 || self.find_member(ty, N_ITEM, Member::Type) == 0) || !iterator && is_trait && self.fns - first != to - from {
+        if iterator && (self.fns - first != 1 || self.find_member(ty, N_ITEM, Member::Type) == 0) {
             self.fail(Why::Missing);
+        }
+        if to != 0 {
+            self.is_pub = true;
+            let more = self.members - members;
+            if self.from_trait(ty, from, to, members) != more {
+                self.fail(Why::Mismatch);
+            }
         }
         self.this = UNIT;
         self.impl_at = 0;
         self.life_end = self.life_base;
         self.life_base = lives;
         self.impl_lives = self.life_end;
+    }
+
+    // The fn or const of a trait with this name, or 0.
+    fn of_trait(&self, name: u32, from: u32, to: u32) -> usize {
+        for f in from as usize..to as usize {
+            if self.fn_name[f] == name {
+                return f;
+            }
+        }
+        0
+    }
+
+    // What an impl of a trait doesn't have itself is as the trait says. Gives how much of what the
+    // trait has is in the impl, whose members come after `members`.
+    fn from_trait(&mut self, ty: u32, from: u32, to: u32, members: u32) -> u32 {
+        let mut n = 0;
+        for f in from as usize..to as usize {
+            let at = self.fn_at[f];
+            let name = self.fn_name[f];
+            if at == TEMPLATE {
+                continue;
+            }
+            let is_const = at == ITS_CONST;
+            let m = self.find_member(ty, name, if is_const { Member::Const } else { Member::Method });
+            if m > members {
+                n += 1;
+            } else if is_const && self.fn_params[f] != 0 {
+                self.add_const(ty, name, self.fn_result[f], self.fn_first[f]);
+            } else if !is_const && at != 0 {
+                let m = self.add_member(ty, name, Member::Method, at) as usize;
+                self.member_link[m] |= self.home();
+            } else {
+                self.fail(Why::Missing);
+            }
+        }
+        n
     }
 
     // `type Item = T;` in an impl of Iterator. If that has type parameters, only where the T is
@@ -740,7 +917,7 @@ impl Compiler {
     // Is this fn of an impl like the one with its name in the trait?
     fn in_trait(&self, f: u32, from: u32, to: u32, this: u32) -> bool {
         for t in from..to {
-            if self.fn_name[t as usize] == self.fn_name[f as usize] {
+            if self.fn_name[t as usize] == self.fn_name[f as usize] && self.fn_at[t as usize] != ITS_CONST {
                 let f = f as usize;
                 let t = t as usize;
                 if self.fn_params[f] != self.fn_params[t]
@@ -802,7 +979,7 @@ impl Compiler {
         self.fn_name[f] = name;
         self.fn_params[f] = 0;
         self.fn_taken[f] = self.taken;
-        if !self.making && (self.tok == Tok::Less && !self.only_lives() || self.impl_at != 0 || self.file == PRELUDE) {
+        if !self.making && (self.tok == Tok::Less && !self.only_lives() || self.impl_at != 0 || self.in_trait || self.file == PRELUDE) {
             self.note_template(f, start.at);
             return f as u32;
         }
@@ -1071,6 +1248,7 @@ impl Compiler {
                 Tok::Use | Tok::Mod => self.skip_to(Tok::Semi),
                 Tok::Impl => {
                     let only = self.only_lives();
+                    let mut name = 0;
                     self.life_base = 0;
                     self.life_end = 0;
                     if only {
@@ -1081,10 +1259,14 @@ impl Compiler {
                         // these are made when they are used
                         self.until_brace();
                     } else {
-                        if self.is(N_ITERATOR) || self.global_ty[self.num as usize] & KIND == IS_TRAIT {
+                        if self.is(N_ITERATOR) || self.is_trait(self.num) {
+                            name = self.num;
                             self.skip_to(Tok::For);
                         }
                         self.this = self.read_type();
+                    }
+                    if name != N_ITERATOR && name != 0 {
+                        self.has_others(self.this, name);
                     }
                     self.expect(Tok::LBrace);
                     while !self.take(Tok::RBrace) {
@@ -1092,7 +1274,15 @@ impl Compiler {
                             self.skip_to(Tok::Semi);
                             continue;
                         }
+                        while self.take(Tok::Hash) {
+                            self.skip_to(Tok::RBracket);
+                        }
                         self.take(Tok::Pub);
+                        if self.take(Tok::Const) {
+                            self.skip_to(Tok::Assign);
+                            self.skip_to(Tok::Semi);
+                            continue;
+                        }
                         self.expect(Tok::Fn);
                         f = self.write_next(f);
                     }

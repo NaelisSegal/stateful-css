@@ -38,7 +38,7 @@ export const sources = file => [file, ...[...fs.readFileSync(file, 'utf8').match
 export function result(m, files, place = alone) {
   const [why, at, file, length, data] = m.slice(place.REPORT, place.REPORT + 5);
   if (why) return { error: reasons[why], at, file: path.basename(files[file]), line: fs.readFileSync(files[file], 'latin1').slice(0, at).split('\n').length };
-  return { code: m.slice(place.OUT, place.OUT + length), data, fns: m.slice(place.OUT + length, place.OUT + length + (place.FNS ?? 600)) };
+  return { code: m.slice(place.OUT, place.OUT + length), data, fns: m.slice(place.OUT + length, place.OUT + length + (place.FNS ?? 720)) };
 }
 // The prelude is the text file whose number place.rs gives.
 export const prelude = path.join(home, 'prelude.rs');

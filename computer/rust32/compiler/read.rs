@@ -98,6 +98,8 @@ impl Compiler {
             }
             if c == 47 && text(at + 1) == 47 {
                 at = self.skip_line(at);
+            } else if c == 47 && text(at + 1) == 42 {
+                at = self.skip_comment(at + 2);
             } else if c == 9 || c == 13 {
                 at += 1;
             } else {
@@ -129,6 +131,27 @@ impl Compiler {
         at
     }
 
+    // The rest of a /* */, which can have others in it.
+    fn skip_comment(&mut self, start: u32) -> u32 {
+        let mut at = start;
+        let mut depth = 1u32;
+        while depth != 0 {
+            let two = text(at) << 8 | text(at + 1);
+            at += 1;
+            if two == 0x2F2A {
+                depth += 1;
+                at += 1;
+            } else if two == 0x2A2F {
+                depth -= 1;
+                at += 1;
+            } else if at > self.end {
+                self.at = self.end;
+                self.fail(Why::Expected);
+            }
+        }
+        at
+    }
+
     // Its letters go to `word`, where find_name looks at them. Only the place of a name in the
     // source is kept, and not its letters.
     fn read_name(&mut self, first: u32) {
@@ -150,6 +173,9 @@ impl Compiler {
         // b'a' is a byte
         if c == 39 && at == start + 1 && first == 98 {
             self.next = at + 1;
+            if text(at + 1) == 92 && text(at + 2) == 117 {
+                self.fail(Why::Character);
+            }
             self.read_char();
             self.tok = Tok::Byte;
             return;
@@ -289,7 +315,7 @@ impl Compiler {
                         self.taken += 1;
                     }
                 },
-                47 => if text(at) == 47 { at = self.skip_line(at) },
+                47 => if text(at) == 47 { at = self.skip_line(at) } else if text(at) == 42 { at = self.skip_comment(at + 1) },
                 34 => {
                     self.next = at;
                     self.read_string();
@@ -385,8 +411,36 @@ impl Compiler {
         Tok::Char
     }
 
-    // What a \ and this letter stand for.
-    fn escape(&self, c: u32) -> u32 {
+    // What comes after a \ stands for this.
+    fn escape(&mut self) -> u32 {
+        let c = text(self.next);
+        self.next += 1;
+        let hex = c == 120;
+        if hex || c == 117 {
+            // \x41 or \u{1F40B}
+            if !hex && !self.also(123) {
+                self.fail(Why::Character);
+            }
+            let mut n = 0;
+            let mut digits = 0;
+            loop {
+                let d = digit(text(self.next));
+                if d == 16 {
+                    break;
+                }
+                n = n << 4 | d;
+                digits += 1;
+                self.next += 1;
+                if digits == if hex { 2 } else { 6 } {
+                    break;
+                }
+            }
+            let good = if hex { digits == 2 && n < 128 } else { digits != 0 && self.also(125) && n < 0x110000 && n >> 11 != 27 };
+            if !good {
+                self.fail(Why::Character);
+            }
+            return n;
+        }
         match c {
             110 => 10,
             116 => 9,
@@ -401,12 +455,11 @@ impl Compiler {
         let mut c = text(self.next);
         self.next += 1;
         if c == 92 {
-            c = self.escape(text(self.next));
-            self.next += 1;
-        } else if c == 39 || c < 32 {
+            c = self.escape();
+        } else if c == 39 || c < 32 || c > 126 {
             self.fail(Why::Character);
         }
-        if text(self.next) != 39 || c > 126 {
+        if text(self.next) != 39 {
             self.fail(Why::Character);
         }
         self.next += 1;
@@ -444,10 +497,8 @@ impl Compiler {
                 }
                 return c;
             }
-            let c = text(self.next);
-            self.next += 1;
-            if c != 10 {
-                return self.escape(c);
+            if text(self.next) != 10 {
+                return self.escape();
             }
             // a \ at the end of a line skips to the next character that isn't a space
             while text(self.next) == 32 || text(self.next) == 10 || text(self.next) == 9 {

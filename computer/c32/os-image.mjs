@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { build, compile, preludeText, tmp, withPlace } from '../rust32/build.mjs';
 
 export const map = {
-  TABLE:0x2000, POOL:0x2140, POOL_END:0x10000, COMPILER:0x10000,
+  TABLE:0x2000, POOL:0x2140, POOL_END:0xc000, COMPILER:0xc000,
   REPORT:0x2a000, SOURCE:0x2a005, PROGRAM:0x2a010, PROGRAM_END:0x37cb0,
   BLANK:0x37cb0, SEED:0x37cde, CURSOR:0x37cdf, SCREEN:0x37ce0, NONE:0xffffffff
 };

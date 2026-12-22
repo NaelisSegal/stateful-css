@@ -99,13 +99,81 @@ impl Compiler {
     fn check_template(&mut self, f: usize) {
         self.clear_params();
         self.go_to(self.fn_name[f] >> 12, self.fn_result[f]);
-        let this = self.template(f, NONE);
+        let mut this = self.template(f, NONE);
         self.stand_ins();
         for step in 0..METHODS + 1 {
             self.each_bound(f, 0, step);
         }
+        let name = self.trait_with(f as u32);
+        if name != 0 {
+            // Self is any type that has the trait
+            this = self.opaque(Shape::Struct, 0);
+            for step in 0..METHODS + 1 {
+                self.has_step(this, name, step);
+            }
+            if !self.can_copy[this as usize] && !self.can_clone[this as usize] {
+                // it may not even have a size, so there can't be a value of it
+                self.size[this as usize] = 0;
+                let first = self.fn_first[f - 1];
+                let mut good = self.fn_result[f - 1] != SELF;
+                for k in 0..self.takes(f - 1) {
+                    good &= self.param_ty[(first + k) as usize] != SELF;
+                }
+                if !good {
+                    self.fail(Why::NotYet);
+                }
+            }
+        }
         self.made_fn(f, 0, this, NONE);
         self.tps = 0;
+    }
+
+    // The trait that has this fn, or 0.
+    fn trait_with(&self, f: u32) -> u32 {
+        for name in 1..self.names + 1 {
+            if self.is_trait(name) && f > self.global_val[name as usize] && f < self.global_ty[name as usize] - IS_TRAIT {
+                return name;
+            }
+        }
+        0
+    }
+
+    // One step of what a type with this trait can do, for a trait of the program.
+    fn has_step(&mut self, t: u32, name: u32, step: u32) {
+        if step == ABLE {
+            self.able(t, name);
+        } else if step == METHODS {
+            let m = self.find_member(t, name, Member::Trait) as usize;
+            if self.member_at[m] != 0 {
+                // it was said twice
+                return;
+            }
+            self.member_at[m] = 1;
+            for f in self.global_val[name as usize]..self.global_ty[name as usize] - IS_TRAIT {
+                self.trait_fn(f as usize, t);
+            }
+        }
+        self.others(t, name, step);
+    }
+
+    // Go along what a trait of the program says that a type has to have too.
+    fn others(&mut self, t: u32, name: u32, step: u32) {
+        let back = self.back;
+        self.enter_file(0, self.fn_first[self.global_val[name as usize] as usize], self.tps, t);
+        if self.take(Tok::Colon) {
+            self.bounds(t, step, false);
+        }
+        self.exit();
+        self.back = back;
+    }
+
+    // There is an impl of a trait for this type. Does it have what the trait wants of it?
+    pub fn has_others(&mut self, ty: u32, name: u32) {
+        self.lacks = false;
+        self.others(ty, name, HOLDS);
+        if self.lacks {
+            self.fail(Why::Mismatch);
+        }
     }
 
     fn opaque(&mut self, shape: Shape, inner: u32) -> u32 {
@@ -220,7 +288,9 @@ impl Compiler {
             }
             let name = self.num;
             self.advance();
-            if step == HOLDS {
+            if self.is_trait(name) && step != HOLDS && (!item || step >= ITEMS_ABLE && self.is_opaque(t)) {
+                self.has_step(t, name, if item && step == ITEMS_ABLE { ABLE } else { step });
+            } else if step == HOLDS {
                 if !self.has_trait(t, name) {
                     self.lacks = true;
                 }
@@ -283,7 +353,7 @@ impl Compiler {
         }
     }
 
-    fn is_trait(&self, name: u32) -> bool {
+    pub fn is_trait(&self, name: u32) -> bool {
         self.global_ty[name as usize] & KIND == IS_TRAIT
     }
 
@@ -312,7 +382,10 @@ impl Compiler {
                     };
                 }
             }
-            N_ITERATOR | N_INTO_ITERATOR | N_DOUBLE_ENDED | N_EXACT_SIZE | N_FN | N_FN_MUT | N_FN_ONCE | N_DEFAULT | N_SEND | N_SYNC => {}
+            N_DEBUG => if self.says(t, name) == false {
+                self.add_member(t, name, Member::Trait, 0);
+            },
+            N_ITERATOR | N_INTO_ITERATOR | N_DOUBLE_ENDED | N_EXACT_SIZE | N_FN | N_FN_MUT | N_FN_ONCE | N_DEFAULT | N_SEND | N_SYNC | N_SIZED => {}
             _ => self.fail(Why::NotYet),
         }
     }
@@ -356,11 +429,7 @@ impl Compiler {
     }
 
     fn methods_of(&mut self, t: u32, name: u32) {
-        if self.is_trait(name) {
-            for f in self.global_val[name as usize]..self.global_ty[name as usize] - IS_TRAIT {
-                self.trait_fn(f as usize, t);
-            }
-        } else if name == N_ITERATOR || name == N_DOUBLE_ENDED || name == N_EXACT_SIZE {
+        if name == N_ITERATOR || name == N_DOUBLE_ENDED || name == N_EXACT_SIZE {
             self.any_fn(0, t);
             if name == N_DOUBLE_ENDED {
                 self.any_fn(NEXT_BACK, t);
@@ -410,8 +479,16 @@ impl Compiler {
 
     // One of the fns of a trait, where Self is this type.
     fn trait_fn(&mut self, f: usize, t: u32) {
-        if self.fn_at[f] == TEMPLATE {
-            self.fail(Why::NotYet);
+        let name = self.fn_name[f];
+        if self.fn_at[f] == TEMPLATE || name == 0 {
+            // the body of the one before it, or the start of the trait
+            return;
+        }
+        self.is_pub = true;
+        if self.fn_at[f] == ITS_CONST {
+            self.add_const(t, name, self.fn_result[f], 0);
+            self.member_stays[self.members as usize] = true;
+            return;
         }
         let first = self.params;
         for k in 0..self.takes(f) {
@@ -458,7 +535,7 @@ impl Compiler {
     }
 
     // A fn that has no body, as nothing of this is kept.
-    fn bare_fn(&mut self, name: u32, first: u32, result: u32) -> usize {
+    pub fn bare_fn(&mut self, name: u32, first: u32, result: u32) -> usize {
         let g = self.fns as usize;
         if g + 1 >= FNS {
             self.fail(Why::TooMany);
@@ -468,6 +545,7 @@ impl Compiler {
         self.fn_first[g] = first;
         self.fn_result[g] = result;
         self.fn_taken[g] = self.taken;
+        self.fn_params[g] = 0;
         self.fn_at[g] = 0;
         g
     }
@@ -528,6 +606,9 @@ impl Compiler {
                 };
             }
             N_PARTIAL_EQ | N_EQ | N_PARTIAL_ORD | N_ORD => {}
+            N_DEBUG => if self.is_opaque(ty) {
+                return self.says(ty, name);
+            },
             N_DOUBLE_ENDED | N_EXACT_SIZE => {
                 if !self.iterates(ty) {
                     return false;
@@ -537,7 +618,7 @@ impl Compiler {
                 return self.has_method(ty, self.fn_name[f as usize] & 0xFFF) != 0;
             }
             // these are looked at where they say what another type parameter is
-            N_ITERATOR | N_INTO_ITERATOR | N_FROM_ITERATOR | N_FN | N_FN_MUT | N_FN_ONCE | N_DEFAULT | N_SEND | N_SYNC => return true,
+            N_ITERATOR | N_INTO_ITERATOR | N_FROM_ITERATOR | N_FN | N_FN_MUT | N_FN_ONCE | N_DEFAULT | N_SEND | N_SYNC | N_SIZED => return true,
             _ => self.fail(Why::NotYet),
         }
         if self.is_opaque(ty) {

@@ -434,7 +434,11 @@ impl Compiler {
             self.fail(Why::Mismatch);
         }
         self.hint = ty;
+        let alias = self.global_ty[self.num as usize] & ALIAS != 0;
         let of = self.read_type();
+        if alias && self.tok != Tok::PathSep && self.tok != Tok::LBrace {
+            self.fail(Why::Mismatch);
+        }
         if self.real(of) != ty {
             self.fail(Why::Mismatch);
         }
@@ -813,7 +817,7 @@ impl Compiler {
     }
 
     // What a reference points to: patterns go through it.
-    fn behind(&self, ty: u32) -> u32 {
+    pub fn behind(&self, ty: u32) -> u32 {
         let mut ty = self.real(ty);
         while self.is_ref(ty) {
             ty = self.real(self.inner[ty as usize]);

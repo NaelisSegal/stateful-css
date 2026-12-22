@@ -1,0 +1,97 @@
+=== default method
+trait T { fn a(&self) -> u32; fn b(&self) -> u32 { self.a() * 2 } } struct S(u32); struct U; impl T for S { fn a(&self) -> u32 { self.0 } } impl T for U { fn a(&self) -> u32 { 9 } fn b(&self) -> u32 { 1 } } fn g<X: T>(x: &X) -> u32 { x.b() + x.a() } fn main() { store(0xd000, S(4).b()); store(0xd001, U.b()); store(0xd002, g(&S(3)) + g(&U)); halt(); }
+=== default calls default and mut
+trait T { fn n(&mut self) -> &mut u32; fn up(&mut self) { *self.n() += 1; } fn two(&mut self) { self.up(); self.up(); } } struct S { n: u32 } impl T for S { fn n(&mut self) -> &mut u32 { &mut self.n } } fn main() { let mut s = S { n: 1 }; s.two(); store(0xd000, s.n); halt(); }
+=== default on number and generic struct
+trait T { fn a(&self) -> u32; fn b(&self, k: u32) -> u32 { self.a() + k } } impl T for u32 { fn a(&self) -> u32 { *self } } struct W<X> { x: X } impl<X: T> T for W<X> { fn a(&self) -> u32 { self.x.b(1) } } fn main() { store(0xd000, 5u32.b(3)); store(0xd001, W { x: W { x: 3u32 } }.b(10)); halt(); }
+=== supertrait
+trait A { fn a(&self) -> u32; } trait B: A { fn b(&self) -> u32 { self.a() + 1 } } trait C: A + B + Copy { fn c(self) -> u32 { let t = self; t.a() + self.b() } } #[derive(Clone, Copy)] struct S(u32); impl A for S { fn a(&self) -> u32 { self.0 } } impl B for S {} impl C for S {} fn g<X: C>(x: X) -> u32 { x.a() + x.b() + x.c() } fn main() { store(0xd000, g(S(5))); halt(); }
+=== supertrait before impl
+trait A { fn a(&self) -> u32; } trait B: A { fn b(&self) -> u32 { self.a() + 1 } } struct S(u32); impl B for S {} impl A for S { fn a(&self) -> u32 { self.0 } } fn main() { store(0xd000, S(5).b()); halt(); }
+=== assoc const
+trait Shape { const SIDES: u32; const NAME: u32 = 7; fn sides(&self) -> u32 { Self::SIDES * 10 + Self::NAME } } struct Tri; struct Sq; impl Shape for Tri { const SIDES: u32 = 3; } impl Shape for Sq { const SIDES: u32 = 4; const NAME: u32 = 1; } fn f<T: Shape>(t: T) -> u32 { T::SIDES + t.sides() } fn main() { store(0xd000, f(Tri)); store(0xd001, f(Sq)); store(0xd002, Sq::SIDES); halt(); }
+=== inherent const
+struct S { a: [u32; 4] } impl S { const MAX: usize = 4; pub const TOP: u32 = Self::MAX as u32 * 2; fn new() -> S { S { a: [1; S::MAX] } } } fn main() { let s = S::new(); store(0xd000, s.a[Self_()] + S::TOP); halt(); } fn Self_() -> usize { S::MAX - 1 }
+=== alias
+type Id = u32; type Row = [Id; 3]; type V = Vec<Id>; struct S { a: Id } type T = S; type P = (Id, u8); fn f(x: Id) -> Id { x + 1 } fn main() { let r: Row = [1, 2, 3]; let mut v: V = V::new(); v.push(f(r[1])); let t = T { a: Id::MAX }; let p: P = (4, 5); store(0xd000, v[0]); store(0xd001, t.a); store(0xd002, p.0 + p.1 as u32); halt(); }
+=== alias later
+fn f() -> usize { let s = make(); s.len() } type S = String; fn make() -> S { S::from("abc") } fn main() { store(0xd000, f() as u32); halt(); }
+=== discriminants
+#[derive(Clone, Copy, PartialEq)] enum E { A = 10, B, C = 3, D = -1 } fn n(e: E) -> i32 { e as i32 } fn main() { store(0xd000, n(E::A) as u32); store(0xd001, n(E::B) as u32); store(0xd002, n(E::C) as u32); store(0xd003, n(E::D) as u32); store(0xd004, E::B as u32); let all = [E::D, E::A]; store(0xd005, all[0] as u8 as u32); store(0xd006, match all[1] { E::A => 1, _ => 0 }); halt(); }
+=== assert_eq
+#[derive(Debug, PartialEq, Clone, Copy)] struct P { x: u32 } fn main() { let v = vec![1u32, 2]; assert_eq!(v.len(), 2); assert_eq!(v[0] + 1, v[1], "why {}", 3); assert_ne!(P { x: 1 }, P { x: 2 }); assert_eq!(&v[0], &1); assert_eq!("ab", "ab"); store(0xd000, 1); halt(); }
+=== assert_eq fails
+fn main() { let a = 3; assert_eq!(a, 4); halt(); }
+=== matches
+enum E { A(u32), B } fn main() { let e = E::A(4); store(0xd000, matches!(e, E::A(_)) as u32); store(0xd001, matches!(e, E::A(n) if n > 5) as u32); store(0xd002, matches!('c', 'a'..='z' | 'A'..='Z') as u32); let b = &E::B; if matches!(b, E::A(..)) { store(0xd003, 2); } if !matches!(b, E::A(..)) && matches!(3, 1..=4) { store(0xd004, 2); } halt(); }
+=== unreachable
+fn f(x: u32) -> u32 { match x { 1 => 2, 2 => 3, _ => unreachable!() } } fn g() -> u32 { todo!() } fn main() { store(0xd000, f(1)); halt(); }
+=== unreachable hit
+fn f(x: u32) -> u32 { match x { 1 => 2, _ => unreachable!("no {}", x) } } fn main() { store(0xd000, f(3)); halt(); }
+=== attributes and comments
+/* a /* nested */ comment " */
+#[inline(always)] fn f() -> u32 { /* here } */ 4 } struct S; impl S { #[inline] #[must_use] pub fn g(&self) -> u32 { 3 } } #[must_use] fn h() -> u32 { 1 } fn main() { store(0xd000, f() + S.g() + h()); halt(); }
+=== escapes
+fn main() { store(0xd000, '\x41' as u32 + '\u{e9}' as u32); store(0xd001, b'\x7f' as u32); let s = "a\x42"; store(0xd002, s.as_bytes()[1] as u32); halt(); }
+=== R missing super
+trait A { fn a(&self) -> u32; } trait B: A { fn b(&self) -> u32 { 1 } } struct S(u32); impl B for S {} fn main() { store(0xd000, S(5).b()); halt(); }
+=== R missing super copy
+trait B: Copy { fn b(&self) -> u32 { 1 } } struct S(u32); impl B for S {} fn main() { store(0xd000, S(5).b()); halt(); }
+=== R default needs more
+trait T { fn a(&self) -> u32; fn b(&self) -> u32 { self.c() } } struct S(u32); impl S { fn c(&self) -> u32 { 1 } } impl T for S { fn a(&self) -> u32 { self.0 } } fn main() { store(0xd000, S(4).b()); halt(); }
+=== R default field
+trait T { fn b(&self) -> u32 { self.0 } } struct S(u32); impl T for S {} fn main() { store(0xd000, S(4).b()); halt(); }
+=== R default by value
+trait T { fn b(self) -> u32 { 1 } } struct S(u32); impl T for S {} fn main() { store(0xd000, S(4).b()); halt(); }
+=== R default makes self
+trait T { fn m() -> Self; fn b(&self) -> u32 { let x = Self::m(); 1 } } struct S(u32); impl T for S { fn m() -> S { S(1) } } fn main() { store(0xd000, S(4).b()); halt(); }
+=== R missing method
+trait T { fn a(&self) -> u32; fn b(&self) -> u32 { 1 } } struct S(u32); impl T for S { fn b(&self) -> u32 { 1 } } fn main() { halt(); }
+=== R extra method
+trait T { fn b(&self) -> u32 { 1 } } struct S(u32); impl T for S { fn c(&self) -> u32 { 1 } } fn main() { halt(); }
+=== R extra method generic
+trait T { fn b(&self) -> u32 { 1 } } struct S<X>(X); impl<X> T for S<X> { fn c(&self) -> u32 { 1 } } fn main() { halt(); }
+=== R inherent is not the trait's
+trait T { fn b(&self) -> u32; } struct S(u32); impl S { fn b(&self) -> u32 { 1 } } impl T for S { } fn main() { halt(); }
+=== R wrong override
+trait T { fn b(&self) -> u32 { 1 } } struct S(u32); impl T for S { fn b(&self) -> u8 { 1 } } fn main() { halt(); }
+=== R missing const
+trait T { const N: u32; } struct S(u32); impl T for S { } fn main() { halt(); }
+=== R wrong const
+trait T { const N: u32; } struct S(u32); impl T for S { const N: u8 = 1; } fn main() { halt(); }
+=== R extra const
+trait T { } struct S(u32); impl T for S { const N: u8 = 1; } fn main() { halt(); }
+=== R twice in trait
+trait T { fn a(&self); fn a(&self) {} } fn main() { halt(); }
+=== R alias twice
+type A = u32; type A = u8; fn main() { halt(); }
+=== R alias ctor
+struct S(u32); type A = S; fn main() { let a = A(3); halt(); }
+=== R alias unit ctor
+struct S; type A = S; fn main() { let a = A; halt(); }
+=== R alias life
+type A = B; struct B<'a> { a: &'a u32 } fn f(a: A) {} fn main() { halt(); }
+=== R alias ref
+type A = &u32; fn main() { halt(); }
+=== R discriminant twice
+enum E { A = 1, B = 0, C } fn main() { halt(); }
+=== R discriminant payload
+enum E { A(u32) = 1, B } fn main() { halt(); }
+=== R assert_eq no debug
+#[derive(PartialEq)] struct P { x: u32 } fn main() { assert_eq!(P { x: 1 }, P { x: 1 }); halt(); }
+=== R assert_eq type
+fn main() { assert_eq!(1u32, 1u8); halt(); }
+=== R assert_eq no debug generic
+fn f<T: PartialEq>(a: T, b: T) { assert_eq!(a, b); } fn main() { f(1, 1); halt(); }
+=== R assert missing comma
+fn main() { assert!(true false); halt(); }
+=== R inline struct
+#[inline] struct A; fn main() { halt(); }
+=== R x escape
+fn main() { let c = '\xff'; halt(); }
+=== R b u escape
+fn main() { let c = b'\u{41}'; halt(); }
+=== R surrogate
+fn main() { let c = '\u{d800}'; halt(); }
+=== R moved in matches
+fn main() { let s = Some(String::new()); if matches!(s, Some(t) if t.len() == 0) { } let u = s; halt(); }

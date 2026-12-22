@@ -44,8 +44,8 @@ const BUCKETS: usize = 256; // find_name counts on this
 const TYPES: usize = 1024;
 const MEMBERS: usize = 2048;
 const PAYLOADS: usize = 160;
-const FNS: usize = 600;
-const PARAMS: usize = 1800;
+const FNS: usize = 720;
+const PARAMS: usize = 2100;
 const TAKEN: usize = 224;
 const LOCALS: usize = 64;
 const STRINGS: usize = 96;
@@ -76,11 +76,13 @@ const NONE: u32 = 0xFFFFFFFF; // no type
 const IS_ENUM: u32 = 8; // with what a struct or enum with type parameters derives: it is an enum
 const STALE: u32 = 0xFFFFFFFF; // the size of a type that was made from something that has changed
 const TEMPLATE: u32 = 0xFFFFFFFF; // the place of a fn with type parameters, which has no code of its own
+const ITS_CONST: u32 = 0xFFFFFFFE; // in fn_at, for a const of a trait. Its value is in fn_first, if fn_params says it has one
 const PLACED: u32 = 0x80000000; // in fn_at: the rest is where the fn is, and not the calls that wait for that
 const WITH_SELF: u32 = 0x8000; // in fn_params
 const MADE: u32 = 0x8000; // in fn_taken: the fn was made from the one whose number is the rest
 const CLOSURE: u32 = 0x10000; // and then it is the one of a closure, and the rest is the fn around that
 const IMPLIED: u32 = 0x10000000; // the name of a type parameter written as `impl Fn()`, with its place
+const ALIAS: u32 = 0x100000; // with a name: `type A = B`
 const HOME: u32 = 12; // with a name or member: from this bit on there are four for its file
 const PUB: u32 = 0x10000; // and then one that says it is pub
 const MACHINE: u32 = 0x8000; // the bit of the machine in `sees`
@@ -253,8 +255,18 @@ const N_MIN: u32 = 124;
 const N_MAX: u32 = 125;
 const N_BITS: u32 = 126;
 const N_SLICE: u32 = 127; // what the methods of slices belong to, in the prelude
-const N_0: u32 = 128; // from here on the names of the fields of `struct A(u32, u32)`
-const N_WORDS: u32 = 139; // how many there are
+const N_DEBUG: u32 = 128;
+const N_ASSERT_EQ: u32 = 129;
+const N_ASSERT_NE: u32 = 130;
+const N_UNREACHABLE: u32 = 131;
+const N_TODO: u32 = 132;
+const N_UNIMPLEMENTED: u32 = 133;
+const N_MATCHES: u32 = 134;
+const N_INLINE: u32 = 135;
+const N_MUST_USE: u32 = 136;
+const N_SIZED: u32 = 137;
+const N_0: u32 = 138; // from here on the names of the fields of `struct A(u32, u32)`
+const N_WORDS: u32 = 149; // how many there are
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tok {
@@ -336,7 +348,7 @@ const KIND: u32 = 0xE0000;
 // What a name can be inside a type. `at` is a field's place, a variant's number, or a method's
 // number among the functions.
 #[derive(Clone, Copy, PartialEq)]
-enum Member { Field, Variant, Method, Type, Trait }
+enum Member { Field, Variant, Method, Type, Trait, Const }
 
 // Where a value is.
 #[derive(Clone, Copy)]
@@ -666,6 +678,7 @@ struct Compiler {
     renewed: u32,
     at_once: bool, // a &mut for the value before a ( is one from the start
     implied: u32, // 1 where `impl Fn()` can stand for a type parameter, and 2 if it did
+    in_trait: bool, // the fn that is noted is the body of one in a trait
     bare: bool, // a call has no ( and )
     squares: bool, // or [a; b] instead
     by_bound: u32, // this type parameter, less one, says what the fn that is called gives
@@ -705,7 +718,7 @@ struct Compiler {
     payloads: u32,
     params: u32,
     taken: u32,
-    derives: u32, // 1 for Copy, 2 for PartialEq, 4 for Clone, and from 16 on Eq, PartialOrd and Ord
+    derives: u32, // 1 for Copy, 2 for PartialEq, 4 for Clone, and from 16 on Eq, PartialOrd, Ord and Debug
     checking: bool, // the fns with type parameters are checked first
     lacks: bool, // a type doesn't have what a bound says
     main_bound: u32, // where in a list of bounds the one is that says most, or 0
@@ -746,8 +759,12 @@ struct Compiler {
     payload_ty: [u32; PAYLOADS],
     payload_name: [u32; PAYLOADS], // 0 for one without a name
     payload_stays: [bool; PAYLOADS], // it says 'static
-    member_stays: [bool; MEMBERS], // and for a field
+    member_stays: [bool; MEMBERS], // and for a field. A const of a type parameter has it too: its value isn't known
 
+    // A trait starts with one that isn't a fn: fn_first says where in the source what comes after
+    // its name is. For a fn that has a body there, fn_at is the number of the next one, which is
+    // that body. That one is made for each type like a fn with type parameters.
+    //
     // A fn with type parameters has no types here. It keeps where its impl's type parameters are
     // in fn_first, where its name is in the source in fn_result, and its file above its name.
     fn_first: [u32; FNS], // its parameters in param_ty. A made fn has two more: Self, and its types in `bind`
@@ -824,7 +841,7 @@ fn main() {
             stamp: 0, region_stamp: 0, why: Why::None, for_ever: false, quiet: false, maybe: false, extend_at: NONE, extend_ref: false, extends: false, longer: false, soon: false, deep: 1, let_deep: 1, out_outer: 0, out_inner: 0,
             life_region: [0; 16], life_name: [0; LIVES], life_same: [[0; 3]; LIVES], life_base: 0, life_end: 0, impl_lives: 0, life_outer: 0, life_inner: 0, life_named: 0, life_list: 0, elided: 0,
             pat: no_pat(), pats: [no_pat(); PATS], pats_used: 1, row: [0; ROWS], rows_used: 0, cell_item: [0; CELLS], cell_next: [0; CELLS], cells_used: 0, alt: 0, alt_end: 0, alt_names: 0, draft: false, draft_fns: 0, draft_params: 0, draft_prelude: false, pass_types: 0, in_body: false, after_ref: false, single: false, pat_first: 0,
-            caps: 0, cap_name: [0; CAPS], cap_ty: [0; CAPS], cap_is: [0; CAPS], signature: no_signature(), caught: [0; 16], caught_count: 0, closures: 0, stale: [0; 8], stale_count: 0, renewed: NONE, at_once: false, implied: 0, bare: false, squares: false, by_bound: 0,
+            caps: 0, cap_name: [0; CAPS], cap_ty: [0; CAPS], cap_is: [0; CAPS], signature: no_signature(), caught: [0; 16], caught_count: 0, closures: 0, stale: [0; 8], stale_count: 0, renewed: NONE, at_once: false, implied: 0, in_trait: false, bare: false, squares: false, by_bound: 0,
             loops: 0, loop_base: 0, label: 0, loop_label: [0; LOOPS], loop_kind: [0; LOOPS], loop_breaks: [0; LOOPS], loop_continues: [0; LOOPS], loop_deep: [0; LOOPS], loop_lives: [(0, 0); LOOPS],
             loop_ty: [0; LOOPS], loop_want: [0; LOOPS], loop_mark: [no_mark(); LOOPS],
             noted: false, machine: false, library: false, modules: [0; 16], uses: [0; 16], shares: [0; 16],
