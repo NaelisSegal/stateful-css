@@ -58,9 +58,30 @@ It adds what people who write Rust would miss first:
 * **`vec![]`**, extend, retain, sort_by_key, windows, chunks, chars, bytes, and the methods of
   Option and Result that take a closure.
 
-`-> impl Iterator`, `sort_by` and Ordering, a variant as a function (`.map(Some)`), extending a
-Vec of numbers with references, and a closure that gives a chain with a closure in it are not
-there yet. The compiler says so.
+* **More of traits**: methods with a body in the trait, `trait A: B`, consts in traits and impls,
+  and bounds that are checked for every use, those of the library too.
+* **Operators of your own**: an impl of the traits in `std::ops`, from Add to IndexMut, and
+  `T: Add<Output = T>`. `use std::…` works for names in ops, cmp, mem and fmt, and so do paths
+  like `std::mem::swap(&mut a, &mut b)`.
+* **Comparison**: == and < on everything that rustc can compare, `cmp`, Ordering, sort_by, and
+  an impl of PartialEq, PartialOrd and Ord. **derive** gives Debug, Clone, Copy, PartialEq, Eq,
+  PartialOrd, Ord and Default. What it does is in the prelude, once for all types.
+* **Text**: `&s[a..b]`, split, splitn, split_once, lines, split_whitespace, trim, find, rfind,
+  replace, strip_prefix, parse, repeat, join, char_indices, and more. What is looked for can be
+  a `&str`, a `&String` or a char, and not a closure. The ascii methods of char and u8 are there,
+  and those that need the tables of Unicode, like is_alphabetic, aren't.
+* **`format!`, `write!` and `writeln!`**, with `{}`, `{:?}`, `{x}`, `{0}`, `{a}` for `a = 1`, and fill,
+  side, `+`, `#`, `0`, width, `width$`, precision, and x, X, b and o. `impl fmt::Display`, `impl
+  fmt::Debug`, and to_string(). Not there: `{:#?}`, `{:.*}`, `.precision$`, `print!`, and Formatter's
+  debug_struct and the like. `{:?}` of text with a letter from U+0300 on is a panic here, as which of
+  them rustc shows is in a big table.
+* **Small things**: type aliases, numbers for variants (`A = 3`), assert_eq!, matches!, todo!,
+  unreachable!, `/* */`, and `\x41` and `\u{e9}` in text. A letter that isn't ASCII can't be in the
+  source as itself.
+
+`-> impl Iterator`, a variant as a function (`.map(Some)`), extending a Vec of numbers with
+references, and a closure that gives a chain with a closure in it are not there yet. The
+compiler says so. Names that start with `__` are the compiler's own.
 
 A closure can't give another closure yet, and `dyn Fn`, `-> impl Fn` and `fn(A) -> B` as a type
 are not there. Its parameters need a type if they are patterns and nothing says what they are.
@@ -77,17 +98,19 @@ what the chain gives, so `all.iter().filter(|p| p.far > min).next()` can't be re
 
 A fn with type parameters is [checked by itself](compiler/check.rs) first, with types that can
 only do what its bounds say, and so are structs and enums. Bounds can be traits of the program,
-Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Iterator, DoubleEndedIterator, ExactSizeIterator,
+Copy, Clone, Default, Debug, Display, PartialEq, Eq, PartialOrd, Ord, those of std::ops, Iterator, DoubleEndedIterator, ExactSizeIterator,
 IntoIterator, Fn, FnMut, FnOnce, and `where I::Item: Copy`. If there is anything to check, the
 compiler reads the program twice as often.
+
+A line that is never reached and that can only panic, like `[1, 2][5]` after a return, is an error
+here, and rustc lets some of those be.
 
 Two things are known to differ. How often a closure before a `zip` is called, when the other side
 ends first, is not something the standard library promises, and it can be once more here. And a
 shift of a closure's parameter whose type only shows later, put in a Vec of numbers without a
 type, can be a type error in rustc and not here.
 
-A part of a `&str` (`&s[1..3]`) is not there yet, and neither are patterns for slices, `<` on
-tuples, and tuples of which a part is `()`.
+Patterns for slices are not there yet, and neither are tuples of which a part is `()`.
 
 abs_diff and the rotates are only there for types without a sign. If a trait of the program
 gives a number type a method that numbers have already, the compiler says it can't do that.
@@ -103,9 +126,11 @@ gives a number type a method that numbers have already, the compiler says it can
 | 38000–3FFFE | stack |
 | 3FFFF | output panel |
 
-The [layout](compiler/place.rs) leaves about 8,000 words free below the report
-with the current 61,612 words of code and 77,817 words of tables. The
+The [layout](compiler/place.rs) leaves about 6,700 words free below the report
+with the current 72,248 words of code and 68,522 words of tables. The
 compiler can grow until either the first region or the output region fills.
+The tables in main.rs can be made smaller: when it compiles itself it uses a third of its types and
+half of its notes. But 1,961 of the 2,304 names are taken.
 The OS has a [separate layout](../c32/os-image.mjs).
 
 A forward jump awaiting a target uses its second word as a link. That link
@@ -113,14 +138,14 @@ can now exceed B000 and look like a short jump. Pending short instructions
 carry a tag outside the address range until patched. Placed functions store
 absolute addresses, so a call to a library below a high program origin
 works too. Name and member links have 12 bits each. The current tables
-allow 2,048 slots each, 600 functions and 1,024 types. A type's number can have
+allow 2,304 names, 1,664 members, 900 functions and 640 types. A type's number can have
 12 bits. These are separate limits from RAM.
 
 ## What has run
 
 * `node computer/tests/c32.mjs model` builds A with the host version,
   executes A on the model using the same source files and compares B with A.
-  The model reproduced all 61,612 words in 181,119,825 instructions.
+  The model reproduced all 72,248 words in 233,623,367 instructions.
 * `node computer/tests/c32.mjs compiler` boots A in Chrome with a short Rust
   program as input. It compares the result to the host compiler and checks
   the CSS machine against the model, including all 262,144 memory words.
@@ -140,6 +165,12 @@ allow 2,048 slots each, 600 functions and 1,024 types. A type's number can have
   or changes each of their bounds. The compiler agrees with rustc about all of the 600 that gives.
 * `node computer/tests/rust32.mjs iterators` makes random chains of iterators, over every
   number type, and compares what they leave in memory.
+* `node computer/tests/rust32.mjs features` takes small programs for each thing above that came last:
+  100 that are right, and 180 that rustc and the compiler both have to turn down.
+* `node computer/tests/rust32.mjs values text format` makes random programs: types made of other types,
+  that are compared, sorted and cloned; calls of the methods of text and lists; and values put in
+  text by format!. They have to leave the same memory as with rustc. Of the last 150 for format! two
+  were too big, and the others were the same, as were 180 for text and 80 for values.
 * `C32=1 node computer/tests/os.mjs` types at the operating system on the model: random keys
   in the editor, random files, and programs compared with rustc.
 * `node computer/tests/c32.mjs itself` runs the full self-build in Chrome.
@@ -151,4 +182,5 @@ These changes are future work. Keep testing each addition both with rustc
 and with the compiler compiling itself. An unsupported case should produce
 a diagnostic before a program runs.
 
-1. `-> impl Iterator` and `-> impl Fn`, `sort_by` with Ordering, `ref mut`, `'b: 'a`.
+1. `-> impl Iterator` and `-> impl Fn`, `ref mut`, `'b: 'a`.
+2. HashMap and VecDeque, From and Into, types that belong to a trait, patterns for slices.
