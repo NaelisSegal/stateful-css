@@ -6,13 +6,16 @@ new data from the old. There's no JavaScript.
     old data + a click = new data
 
 You write that rule in CSS, and the engine in this repo does the remembering, which CSS can't
-normally do. With that one idea you can build a database, a chess opponent, or a small computer that
-runs its own assembler. All three are here. The goal is [a Rust compiler that runs in CSS and
-compiles itself](#the-goal-a-rust-compiler-that-compiles-itself-in-css).
+normally do. With that one idea you can build a database, a chess opponent, or a whole computer. All
+three are here. The computer has its own small operating system, with files, a text editor and a
+[compiler for part of Rust](#a-rust-compiler-that-compiles-itself-in-css). The compiler is written in
+the same Rust it compiles, and it has compiled itself on the CSS computer.
 
 **[Try the database](https://naelissegal.github.io/stateful-css/database/library/library.xhtml)**,
 **[play chess](https://naelissegal.github.io/stateful-css/chess/chess.html)** or
-**[program the computer](https://naelissegal.github.io/stateful-css/computer/c12/index.xhtml)** in Chrome.
+**[use the computer](https://naelissegal.github.io/stateful-css/computer/os/index.html)** in Chrome. On the
+computer, click the keys for `run hello` and Enter. It compiles a Rust program and runs it, in about a
+minute.
 
 ## What's here
 
@@ -43,53 +46,51 @@ where every move is checked against the rules and the computer's replies are wor
 
 ### A computer
 
-`computer/` is a processor with 4,096 words of memory, worked out in CSS. You type a program in its
-assembly language with on-screen keys. An assembler, written in the computer's own machine code,
-turns it into machine code, and the computer runs it. Each click runs up to 216 instructions. A test
-compares every word of memory and every register with a plain JavaScript version after each click.
-Last run: 554 clicks, 0 wrong.
+`computer/` is a processor and its memory, worked out in CSS. There are three main versions:
 
-More in [`computer/README.md`](computer/README.md).
+- **[The one with the operating system](computer/os/README.md)** has 65,536 words of memory and keeps
+  running by itself after a click. It has a command line, files, an editor and a Rust compiler. You
+  write a program with the on-screen keys, compile it and run it, all on the page.
+- **[The 32-bit one](computer/c32/README.md)** is the newest, with 262,144 words of memory and a
+  [bigger Rust compiler](computer/rust32/README.md). It isn't online: you build the page yourself with
+  one command.
+- **[The click-driven one](computer/c12/README.md)** came first of the three. You program it in
+  assembly language, and each click runs up to 216 instructions.
+  [Try it](https://naelissegal.github.io/stateful-css/computer/c12/index.xhtml).
+
+Tests compare the memory and registers on the page with a plain JavaScript version of the same
+processor. More in [`computer/README.md`](computer/README.md).
 
 All of these need a recent version of Chrome (tested on Chrome 158). This code doesn't work in Firefox or
 Safari, although it can with different code that's less clean (not in this repo). You can also
 download this repo (Code > Download ZIP) and open the pages from it.
 
-## The goal: a Rust compiler that compiles itself, in CSS
+## A Rust compiler that compiles itself, in CSS
 
-The long-term goal is a Rust compiler that runs on the CSS computer. It would be written in the same
-Rust that it compiles, so it could compile its own source code into a working copy of itself. That's
-called self-hosting. Its source would be real Rust, so the normal Rust compiler can check it.
+The goal was a Rust compiler that runs on the CSS computer and is written in the same Rust that it
+compiles, so it can compile its own source code into a working copy of itself. That's called
+self-hosting. **It worked on 17 December 2026.** On the page, the compiler compiled its own source into
+the same machine code, word for word. It took 8 hours.
 
-**The minimum** is enough Rust for the compiler to be written in, including what makes it feel like
-Rust and not just C with different spelling:
+It compiles part of Rust, not all of it. The source is real Rust, so the normal Rust compiler can
+check it.
 
-- **real enums**, which can carry data
-- **`match`**, which refuses to compile if you miss a case
-- **traits**, at least simple ones
+There are two compilers:
 
-**After that, as much of Rust as will fit.** The big ones are generics, and ownership with a borrow
-checker: the part of Rust that catches memory mistakes before a program runs. Here that checking
-would be done by a processor made of CSS. Once the compiler can compile itself, each new feature can
-be written in Rust and compiled on the page.
+- **[The small one](computer/rust/README.md)** is the one in the operating system. It has enums that
+  carry data, `match` that refuses to compile if you miss a case, traits, generics, `Option` and
+  `Result`, `Box`, `Vec` and `String`, and values that move.
+- **[The 32-bit one](computer/rust32/README.md)** adds a borrow checker, the part of Rust that
+  catches memory mistakes before a program runs. It also adds closures, iterators, slices, all the
+  number types up to 32 bits, panics on overflow, your own operators, and `format!`.
 
-### Milestones
+**What hasn't been done yet:**
 
-1. A computer in CSS, with memory and function calls. *Done.*
-2. An assembler that runs on it. *Done.*
-3. The assembler rebuilds itself. *Done*, on the [clocked computer](computer/c12-clock/README.md).
-4. More memory, and a way to run for much longer. *Done*, on the same one: 65,536 words, and no
-   fixed limit on how long it runs.
-5. The Rust compiler, and then the compiler compiling itself. *Done* for a
-   [small compiler](computer/rust/README.md): it runs on a normal computer and on the CSS page, and
-   on the page it compiles its own source into the same code, word for word (8 hours).
-6. More of Rust. *Partly done*, on a model of the processor and not yet on the page: generics,
-   `Option` and `Result`, `Box`, `Vec` and `String`, and values that move. Borrow checking,
-   closures and iterators came next, in the 32-bit compiler below.
-7. [A 32-bit CSS computer](computer/c32/README.md) with 262,144 words of memory.
-   Its [Rust compiler](computer/rust32/README.md) rebuilt itself word for word on the model.
-   In Chrome the CSS machine has compiled and run Rust from the shell. A full C32 self-build
-   in Chrome remains unverified.
+- The small compiler has grown since it compiled itself on the page. The newer version has only
+  done it on a JavaScript model of the processor.
+- The 32-bit compiler has also only compiled itself on the model. In Chrome it has compiled and run
+  smaller programs. Compiling itself there may take more than a day.
+- Some of Rust is still missing. Each compiler's README says what.
 
 CSS can't save a file. So a small tool may copy the finished machine code from one page into the
 next. It only copies. All the compiling has to happen in CSS. [`GOAL.md`](computer/c12/GOAL.md) says
@@ -110,7 +111,7 @@ every change that happened, in order, and work out the current data from that li
 works like this: the bank keeps the list of payments, and your balance is worked out from it.
 
 Here the list of changes is the page's clicks. Each click opens a `<details>` element, and it stays
-open. (The computer ticks checkboxes instead.) HTML only remembers which ones are open. CSS reads them in order and works out the data after
+open. (The click-driven computer ticks checkboxes instead.) HTML only remembers which ones are open. CSS reads them in order and works out the data after
 each one: which rows a table has, or where every chess piece is. CSS also decides which clicks count.
 A click that breaks a rule changes nothing. The list of clicks lasts as long as the page does, so a
 reload clears it.
@@ -241,7 +242,7 @@ without building again, but a full build will replace your changes. Add `--page-
 - **Data is stored as whole numbers** from -999,999 to 999,999. Each one can have up to 1,000,000
   different values.
 - **Input is clicks**, including on-screen keys. CSS can't read what's typed in a normal text box.
-- **Saving a copy** (chess and the database; the computer can't do this yet). The open `<details>` elements hold the data, so a saved copy of the page's live HTML keeps it. We tested this by reopening a copy, not through
+- **Saving a copy** (chess, the database and the computer with the operating system; the click-driven computer can't do this). The open `<details>` elements hold the data, so a saved copy of the page's live HTML keeps it. We tested this by reopening a copy, not through
   Chrome's Save menu. There, use "Webpage, Complete". "HTML Only" and "Single File" aren't expected
   to keep the data. A reload loads the original page, where they're all closed.
 - **Keeping data after a reload is easy to add, but not with CSS alone.** A few lines of JavaScript
@@ -255,7 +256,7 @@ without building again, but a full build will replace your changes. Add `--page-
 
 - `database/`: the database (see its README)
 - `engine/`: the engine, the page's basic styles and the build script
-- `computer/`: the computer (see its README)
+- `computer/`: the computers, the operating system and the Rust compilers (see its README)
 - `chess/chess.html`: the game
 - `chess/games/chess/rules.css`: the rules of chess and the computer player
 - `chess/games/chess/eval.css`: the numbers the computer uses to choose moves

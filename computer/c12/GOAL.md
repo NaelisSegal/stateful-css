@@ -2,9 +2,8 @@
 
 Build a compiler written in the Rust subset it accepts. Run it on the
 HTML/CSS computer and use it to compile its own source to a new executable.
-This is the long-term target. The first step towards it works: on the
-[clocked computer](../c12-clock/PROCESSOR.md#assembling-itself), the assembler
-rebuilds itself.
+It worked on 17 December 2026: the [small compiler](../rust/README.md#compiling-itself) compiled
+its own source on the [clocked computer](../c12-clock/README.md)'s page, word for word.
 
 ## Language target
 
