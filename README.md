@@ -69,28 +69,23 @@ download this repo (Code > Download ZIP) and open the pages from it.
 
 The goal was a Rust compiler that runs on the CSS computer and is written in the same Rust that it
 compiles, so it can compile its own source code into a working copy of itself. That's called
-self-hosting. **It worked on 17 December 2026.** On the page, the compiler compiled its own source into
-the same machine code, word for word. It took 8 hours.
+self-hosting. **It worked on 17 December 2026.** On the page, the small compiler below compiled its
+own source into the same machine code, word for word. It took 8 hours.
 
 It compiles part of Rust, not all of it. The source is real Rust, so the normal Rust compiler can
 check it.
 
 There are two compilers:
 
-- **[The small one](computer/rust/README.md)** is the one in the operating system. It has enums that
-  carry data, `match` that refuses to compile if you miss a case, traits, generics, `Option` and
-  `Result`, `Box`, `Vec` and `String`, and values that move.
+- **[The small one](computer/rust/README.md)** is the one that compiled itself on the page, and an
+  adapted copy is in the operating system. It has enums that carry data, `match` that refuses to
+  compile if you miss a case, traits, generics, `Option` and `Result`, `Box`, `Vec` and `String`,
+  and values that move.
 - **[The 32-bit one](computer/rust32/README.md)** adds a borrow checker, the part of Rust that
   catches memory mistakes before a program runs. It also adds closures, iterators, slices, all the
   number types up to 32 bits, panics on overflow, your own operators, and `format!`.
 
-**What hasn't been done yet:**
-
-- The small compiler has grown since it compiled itself on the page. The newer version has only
-  done it on a JavaScript model of the processor.
-- The 32-bit compiler has also only compiled itself on the model. In Chrome it has compiled and run
-  smaller programs. Compiling itself there may take more than a day.
-- Some of Rust is still missing. Each compiler's README says what.
+Each one's README says what it can and can't compile.
 
 CSS can't save a file. So a small tool may copy the finished machine code from one page into the
 next. It only copies. All the compiling has to happen in CSS. [`GOAL.md`](computer/c12/GOAL.md) says

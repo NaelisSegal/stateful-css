@@ -23,8 +23,7 @@ and the database. The clocked machine uses view timelines to advance automatical
   every click.
 
 The [goal](c12/GOAL.md) was a Rust compiler that runs on this computer and can compile itself. The
-[small compiler](rust/README.md) did that on the clocked computer's page on 17 December 2026. The
-32-bit one has compiled itself on a JavaScript model of the processor, and not in Chrome yet.
+[small compiler](rust/README.md) did that on the clocked computer's page on 17 December 2026.
 
 It isn't the first processor in CSS: Lyra Rebane's [x86CSS](https://lyra.horse/x86css/) runs
 compiled 8086 programs. It keeps going by itself with an animation clock. Here you can undo each input.
